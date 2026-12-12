@@ -27,6 +27,7 @@ from aftershock.town.state import (
     ResourceKind,
     TownState,
 )
+from aftershock.town.work import INFLIGHT_MARKER
 
 # Dispatch delay (ticks) added when the district road is blocked
 BLOCKED_DISPATCH_DELAY = 2
@@ -95,6 +96,14 @@ class DispatchHandler(DecisionHandler):
         if pool.available < params.qty:
             return f"pool {params.resource!r} has {pool.available} available, need {params.qty}"
         return None
+
+    def authorize(self, world: Any, params: BaseModel, actor: str) -> str | None:
+        # Ownership layer only: the dispatch must be for the mission's current owner.
+        work = getattr(world, "work", None)
+        if work is None:
+            return None
+        assert isinstance(params, DispatchParams)
+        return work.ledger.authority_error(params.mission_id, actor, work.tick)
 
     def apply(
         self,
@@ -267,10 +276,29 @@ class RepairRoadHandler(DecisionHandler):
             return f"district {params.district_id!r} not found"
         if not district.road_blocked:
             return f"road in district {params.district_id!r} is not blocked"
+        work = getattr(world, "work", None)
+        if work is not None and work.inflight_guard:
+            due = work.repair_due(state, params.district_id)
+            if due is not None:
+                return (
+                    f"a repair of the road in {params.district_id!r} is already under way "
+                    f"(due tick {due}); {INFLIGHT_MARKER}"
+                )
         pool = state.pools.get(ResourceKind.repair_crew)
         if pool is None or pool.available < 1:
             return "no repair_crew available"
         return None
+
+    def authorize(self, world: Any, params: BaseModel, actor: str) -> str | None:
+        # Ownership layer only: the repair must be by the owner of the road's open item.
+        work = getattr(world, "work", None)
+        if work is None:
+            return None
+        assert isinstance(params, RepairRoadParams)
+        item_id = work.road_items.get(params.district_id)
+        if item_id is None:
+            return f"no open road work item for district {params.district_id!r}"
+        return work.ledger.authority_error(item_id, actor, work.tick)
 
     def apply(
         self,

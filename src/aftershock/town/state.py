@@ -197,10 +197,13 @@ class TownState:
     lives_saved: int
     lives_lost: int
     next_mission_no: int
+    # Opt-in ownership layer (``aftershock.town.work.TownWork``). None — the
+    # default — leaves every recorded byte exactly as the published benchmark.
+    work: Any = None
 
     def to_dict(self) -> dict[str, Any]:
         """Canonical, sorted dict for hashing."""
-        return {
+        out: dict[str, Any] = {
             "tick": self.tick,
             "seed": self.seed,
             "panic": self.panic,
@@ -253,6 +256,9 @@ class TownState:
                 for pa in self.pending
             ],
         }
+        if self.work is not None:
+            out["ownership"] = self.work.to_dict()
+        return out
 
 
 # ---------------------------------------------------------------------------

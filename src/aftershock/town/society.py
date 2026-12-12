@@ -21,6 +21,7 @@ from aftershock.kernel.protocol import (
 from aftershock.town.events import scheduled_events as _scheduled_events
 from aftershock.town.scoring import score as _score
 from aftershock.town.state import MissionStatus, TownState
+from aftershock.town.work import INFLIGHT_MARKER
 
 # Valid injectable event kinds and their mapping to timeline entry kinds
 _INJECT_KINDS = frozenset({"fire", "aftershock", "road_block"})
@@ -113,7 +114,7 @@ class TownSociety:
             "lives_lost": state.lives_lost,
         }
 
-        return {
+        view: dict[str, Any] = {
             "tick": tick,
             "panic": state.panic,
             "open_missions": open_missions,
@@ -121,6 +122,13 @@ class TownSociety:
             "blocked_districts": blocked_districts,
             "totals": totals,
         }
+        work = state.work
+        if work is not None:
+            # Ownership layer only. Phase 1 of every tick passes here first, so this is
+            # where the layer learns which tick its actor checks are judged at.
+            work.tick = tick
+            view["work_items"] = work.view(state, tick)
+        return view
 
     def inject_event(self, kind: str, district_id: str) -> str:
         """Queue an external event to be spawned at the start of the next timeline step.
@@ -157,7 +165,10 @@ class TownSociety:
         # Drain the injection queue and pass it through; events.py will process it
         injections = self._injection_queue[:]
         self._injection_queue.clear()
-        return _scheduled_events(state, tick, rng, injections=injections)
+        events = _scheduled_events(state, tick, rng, injections=injections)
+        if state.work is not None:
+            events.extend(state.work.step(state, tick, events))
+        return events
 
     def score(self, world: Any, tick: int) -> dict[str, float]:
         return _score(world, tick)
@@ -211,6 +222,7 @@ class TownResolver:
 
         rulings: list[ProposalRuling] = []
         grants: list[Decision] = []
+        work = state.work  # ownership layer; None leaves the auction exactly as published
 
         # --- Auction for RESOURCE_REQUEST ---
         # Group by resource kind
@@ -252,6 +264,19 @@ class TownResolver:
                 mission_id = prop.body.get("mission_id", "")
                 qty = prop.body.get("qty", 1)
 
+                if work is not None:
+                    # Ownership layer: only the mission's current owner may request
+                    # for it; anyone else is declined and reserves nothing.
+                    authority = work.ledger.authority_error(mission_id, prop.sender, tick)
+                    if authority is not None:
+                        rulings.append(ProposalRuling(
+                            proposal_id=prop.proposal_id,
+                            accepted=False,
+                            decided_by="kernel:auction",
+                            reason=authority,
+                        ))
+                        continue
+
                 # Cap qty by how much the mission still needs beyond already-granted
                 mission = state.missions.get(mission_id)
                 already_assigned = (
@@ -260,15 +285,26 @@ class TownResolver:
                 already_granted = granted_to_mission.get(mission_id, 0)
                 required = mission.required.get(resource, 0) if mission else 0
                 still_needed = max(0, required - already_assigned - already_granted)
+                en_route = 0
+                if work is not None and work.inflight_guard and still_needed > 0:
+                    # Work in flight: units already en route count against the need.
+                    en_route = work.en_route(state, mission_id, resource)
+                    still_needed = max(0, still_needed - en_route)
                 effective_qty = min(qty, still_needed)
 
                 if effective_qty <= 0:
                     # Mission already satisfied — decline as redundant
+                    reason = f"mission {mission_id!r} already has sufficient {resource!r}"
+                    if en_route > 0:
+                        reason = (
+                            f"mission {mission_id!r} already has {en_route} {resource!r} "
+                            f"en route; {INFLIGHT_MARKER}"
+                        )
                     rulings.append(ProposalRuling(
                         proposal_id=prop.proposal_id,
                         accepted=False,
                         decided_by="kernel:auction",
-                        reason=f"mission {mission_id!r} already has sufficient {resource!r}",
+                        reason=reason,
                     ))
                     continue
 
@@ -325,6 +361,29 @@ class TownResolver:
             )
             rulings.extend(default_rulings)
             grants.extend(default_grants)
+
+        if work is not None:
+            # An accepted task_handoff naming a work item grants a transfer, authorised
+            # (at apply) as the sender — who must still own the item at that moment.
+            for prop, response in answered:
+                body = prop.body
+                if (
+                    prop.kind == ProposalKind.TASK_HANDOFF
+                    and response.accept
+                    and prop.recipient is not None
+                    and isinstance(body.get("item_id"), str)
+                    and isinstance(body.get("expected_version"), int)
+                ):
+                    grants.append(Decision(
+                        decision_id=f"{prop.proposal_id}-grant",
+                        agent_id=prop.sender,
+                        decision_type="transfer_work",
+                        params={
+                            "item_id": body["item_id"],
+                            "to": prop.recipient,
+                            "expected_version": body["expected_version"],
+                        },
+                    ))
 
         return rulings, grants
 
