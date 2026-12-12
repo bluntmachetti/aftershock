@@ -48,6 +48,21 @@ def _run_files(run_dir: Path) -> list[Path]:
             if path.is_file() or path.is_symlink()]
 
 
+def _check_run_id(run_id: str) -> None:
+    """A run id names one directory inside the output directory, and nothing else.
+
+    The run directory is the output directory joined with the id, and an overwrite
+    removes the files in it: an id that is a path (``..``, ``a/b``, an absolute path)
+    would point that at a directory the run does not own.
+    """
+    if (run_id in {".", ".."} or "/" in run_id or "\\" in run_id or "\0" in run_id
+            or Path(run_id).is_absolute()):
+        raise ValueError(
+            f"run id {run_id!r} is not the name of one directory: it may not be "
+            "'.' or '..' or contain a path separator"
+        )
+
+
 class ControllerMismatch(ValueError):
     """The seats a run was built with are not the controllers its manifest declares."""
 
@@ -113,7 +128,9 @@ def run_domain(
     file in the run directory is removed before anything is prepared or recorded,
     so no file of the replaced run (its observations, an ``aborted.json``, an
     analysis written beside it) is hashed into the new manifest or read as the new
-    run's. Subdirectories are left alone.
+    run's. Subdirectories are left alone. ``run_id`` must be the name of one
+    directory (no path separator, not ``.`` or ``..``), so the directory a run
+    writes to, and an overwrite clears, is always inside ``out_dir``.
     ``options`` must be JSON-serialisable; it is recorded verbatim in the manifest,
     so it must never carry a secret. The resolved configuration (code hash, domain,
     scenario, controllers with model and prompt hashes, options, protocol, budget,
@@ -144,6 +161,7 @@ def run_domain(
     policy = policy_for(protocol)
 
     run_id = run_id or default_run_id(dom.id, scenario, controller, seed)
+    _check_run_id(run_id)
     run_dir = out_dir / run_id
     if not overwrite:
         if (run_dir / "run.json").exists():

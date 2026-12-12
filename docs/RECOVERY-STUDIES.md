@@ -135,7 +135,7 @@ averaged into it.
 |---|---|---|
 | `inspect-run` | reads a recorded run | never |
 | `resimulate` | feeds the recorded decisions through a rebuilt world and compares | never (a refusing provider is installed) |
-| `resample` | rebuilds the run and lets the controllers decide again | only if a provider is supplied; the CLI never supplies one |
+| `resample` | rebuilds the run and lets the controllers decide again; refused if the seats it rebuilds are not the seats the source recorded | only if a provider is supplied; the CLI never supplies one. The result reports the calls it made |
 
 `resimulate` reports *reproduced* only when the source's files match its own
 manifest, the tick records agree, every regenerated evidence file is

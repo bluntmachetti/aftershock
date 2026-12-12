@@ -320,6 +320,35 @@ def test_an_overwrite_removes_only_the_files_of_the_run_directory(tmp_path: Path
     assert (kept / "note.txt").read_text(encoding="utf-8") == "kept"
 
 
+@pytest.mark.parametrize("run_id", ["..", ".", "a/b", "../elsewhere", "a\\b"])
+def test_a_run_id_that_is_not_one_directory_name_is_refused(tmp_path: Path, run_id: str) -> None:
+    """An overwrite removes the files of the run directory, so the run id must name a
+    directory inside the output directory and nothing else."""
+    out = tmp_path / "runs"
+    out.mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    kept = [tmp_path / "keep.txt", out / "keep.txt", tmp_path / "elsewhere" / "keep.txt"]
+    for path in kept:
+        path.write_text("not a run file", encoding="utf-8")
+    for overwrite in (True, False):
+        with pytest.raises(ValueError, match="run id"):
+            run_domain(domain="counter-test", seed=5, ticks=2, out_dir=out,
+                       run_id=run_id, overwrite=overwrite)
+    assert [path.read_text(encoding="utf-8") for path in kept] == ["not a run file"] * 3
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["elsewhere", "keep.txt", "runs"]
+    assert sorted(p.name for p in out.iterdir()) == ["keep.txt"]
+
+
+def test_an_absolute_run_id_is_refused(tmp_path: Path) -> None:
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "keep.txt").write_text("not a run file", encoding="utf-8")
+    with pytest.raises(ValueError, match="run id"):
+        run_domain(domain="counter-test", seed=5, ticks=2, out_dir=tmp_path / "runs",
+                   run_id=str(target), overwrite=True)
+    assert sorted(p.name for p in target.iterdir()) == ["keep.txt"]
+
+
 def test_invalid_requests_fail_before_anything_is_written(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unknown scenario"):
         run_domain(domain="counter-test", scenario="nope", seed=1, ticks=3, out_dir=tmp_path)

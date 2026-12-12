@@ -113,7 +113,9 @@ holds a `run.json` *or any other file*. With `overwrite`, once the request has p
 every check that can refuse it, it removes each file in the directory before the domain's
 prepare hook and the recorder run. A run recorded without observations therefore never
 carries, hashes or serves the `observations.ndjson` of a run it replaced, nor that run's
-`aborted.json` or analysis files. Subdirectories are not touched.
+`aborted.json` or analysis files. Subdirectories are not touched. A run id must be the
+name of one directory (`ValueError` for `.`, `..` or anything with a path separator), so
+the directory that is cleared is always inside the output directory.
 
 ### ledger.py
 
