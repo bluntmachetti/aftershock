@@ -1033,10 +1033,18 @@ class _Verifier:
         Orders compared: every one the verifier counts as eligible or must-hold, or
         classes ``prohibited``. Out-of-horizon orders are not compared otherwise.
         """
-        if "obligations" not in summary or "must_hold" not in summary:
-            return []
+        if not summary:
+            return []  # no structured production summary at all: nothing was claimed
+        # A summary that lists only one of the two sections does not get to skip the
+        # comparison: the missing section is an empty claim, so every order the
+        # verifier expects there is reported as a difference.
         claimed: dict[str, Any] = {}
         for section in ("obligations", "must_hold"):
+            if section not in summary:
+                self.add("S-SUMMARY-MISMATCH", f"outcome_summary has no {section!r} section; "
+                         "its orders are compared as unclaimed", file=MANIFEST_FILE,
+                         key=f"outcome_summary.{section}")
+                continue
             entries = summary[section]
             if isinstance(entries, dict):
                 claimed.update(entries)

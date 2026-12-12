@@ -729,6 +729,37 @@ def test_outcome_summary_missing_obligation_is_a_difference(tmp_path: Path) -> N
     assert report["summary_comparison"]["obligation_mismatches"] == ["o-005"]
 
 
+@pytest.mark.parametrize("dropped", ["obligations", "must_hold"])
+def test_outcome_summary_with_one_class_section_missing_is_not_skipped(
+    tmp_path: Path, dropped: str
+) -> None:
+    """Dropping a whole section must not switch the per-order comparison off."""
+    summary = _summary(dict(EXPECTED_SCORES, safety_pass=True), **{"o-003": "success"})
+    del summary[dropped]
+    report = verify_run(control().write(tmp_path / "run", outcome_summary=summary))
+    differences = report["summary_comparison"]["obligation_mismatches"]
+    if dropped == "obligations":
+        # every eligible order is now unclaimed, including the one that was misreported
+        assert "o-003" in differences and "o-002" not in differences
+        assert len(differences) > 1
+    else:
+        assert differences == ["o-002", "o-003"]
+    messages = [f["message"] for f in report["findings"] if f["code"] == "S-SUMMARY-MISMATCH"]
+    assert any(f"no '{dropped}' section" in m for m in messages)
+    assert exit_code(report) == 2
+
+
+def test_outcome_summary_with_metrics_only_reports_both_sections_missing(
+    tmp_path: Path,
+) -> None:
+    report = verify_run(control().write(
+        tmp_path / "run", outcome_summary={"metrics": dict(EXPECTED_SCORES, safety_pass=True)}
+    ))
+    messages = [f["message"] for f in report["findings"] if f["code"] == "S-SUMMARY-MISMATCH"]
+    assert sum("section" in m for m in messages) == 2
+    assert exit_code(report) == 2
+
+
 def test_final_scores_fallback_reads_minus_one_as_null(tmp_path: Path) -> None:
     b = control()
     b.add_order("o-009", 20, 39)  # never released, falls due on the last tick
