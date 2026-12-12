@@ -47,6 +47,13 @@ Aftershock is two things:
    small models with a negotiation protocol. Scored on lives saved, response latency, and
    cost per run.
 
+> **Research update (December 2026).** The harness now runs two domains on one engine and
+> carries three pre-registered, fully scripted studies of team recovery: what happens when the
+> owner of critical work goes silent, and what an out-of-date playbook does. Summary and limits in
+> [Recovery studies](#recovery-studies-scripted-december-2026); full note in
+> [docs/RECOVERY-STUDIES.md](docs/RECOVERY-STUDIES.md). No live model was run for this work, and
+> the hackathon results below are unchanged.
+
 Built for the Global AI Hackathon Series with Qwen Cloud (Agent Society track), where it was
 named a Winner — Top 10 Honorable Mention Projects.
 
@@ -224,7 +231,45 @@ Shipped packs (see each pack's `README.md` and `docs/DESIGN.md` §"Real-data sce
 Scenario packs are demo/observatory surfaces only; the published 4-arm benchmark above stays
 synthetic-seed (`aftershock bench` refuses `--scenario`).
 
+## Recovery studies (scripted, December 2026)
+
+Three studies, each with a specification committed before its runs, validity gates checked
+before any outcome is tabulated, and a recorded result file that one offline command regenerates
+and compares. **Every controller in them is a deterministic script; no model was called.** They
+show what the mechanisms can do under ideal seats, not how language models behave.
+
+| study | question | result |
+|---|---|---|
+| Owner loss, Town ([spec](docs/studies/owner-loss-town.md)) | The seat that owns critical repairs goes silent. Does handing its work on recover the loss? | Mean lives 111.0 → 85.3 with no takeover; 103.2 with any takeover (56–86% of the loss recovered per seed, 6 seeds) |
+| Owner loss, order release ([spec](docs/studies/owner-loss-enterprise.md)) | Same question in a synthetic enterprise incident, outcome recomputed by an offline verifier | On-time verified releases 0.997 → 0.257 with no takeover; fully recovered when the remaining work is short, 0.742 vs 0.879 when it is long; a routine outage could not discriminate |
+| Stale playbook ([spec](docs/studies/playbook-enterprise.md)) | Is an out-of-date shared procedure worse than none? | Trusted and obsolete: prohibited releases on 24 of 24 seed-cells in the changed world. Checked against the current revision: identical to no playbook. A current playbook changed nothing measurable |
+
+Three things to keep in mind when reading those numbers:
+
+- **Timer, commander and peer takeover tie exactly on every seed.** That is designed in (matched
+  clocks, scripted seats with no attention limit), and it means the simplest mechanism was
+  sufficient here. It does not say which is best with real agents.
+- **Negative and null results are kept:** two of four enterprise scenarios cannot show recovery
+  at all, a current playbook buys nothing at the ceiling, and under the stricter validity check
+  26 of the 30 archived model-tier society runs are invalid (2–9 unrouted escalations each; the
+  other four predate the completeness marker and cannot be assessed). Their published numbers
+  are left as recorded.
+- **A live-model pilot is prepared, budgeted and not run** ([docs/live-pilot.md](docs/live-pilot.md)).
+
+```bash
+uv run aftershock study owner-loss            --out /tmp/s-town --compare bench/studies/owner-loss-town/results.json
+uv run aftershock study owner-loss-enterprise --out /tmp/s-ent  --compare bench/studies/owner-loss-enterprise/results.json
+uv run aftershock study playbook-enterprise   --out /tmp/s-pb   --compare bench/studies/playbook-enterprise/results.json
+```
+
+Each exits 0 only if every regenerated run equals the recorded one. Details, limits and the
+harness defects that had to be repaired first: [docs/RECOVERY-STUDIES.md](docs/RECOVERY-STUDIES.md).
+What comes next: [docs/ROADMAP.md](docs/ROADMAP.md).
+
 ## Future work
+
+The research roadmap that follows from the recovery studies is in
+[docs/ROADMAP.md](docs/ROADMAP.md). The directions set out during the hackathon still stand:
 
 Aftershock is meant to become a broader benchmark harness for agent societies, not just a single
 disaster demo. Planned directions:
