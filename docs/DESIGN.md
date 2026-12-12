@@ -172,7 +172,8 @@ between processes.
   being written is not deleted either: the study is refused, but by then part of the
   earlier output is gone. The live pilot holds its
   `--out` and the run directory of every planned cell from before the provider is built
-  until `pilot.json` is in place (`docs/live-pilot.md`).
+  until `pilot.json` is in place (`docs/live-pilot.md`). `bench`, the ablations and
+  repeated seeds hold every cell of their plan ("One writer per cell" below).
 - *`overwrite`.* Replaces a run that is there. It does not replace one that is still being
   written: that request is refused like any other while the directory is held.
 - *What is occupied.* A destination is in the way when it holds something: a directory
@@ -187,11 +188,8 @@ between processes.
   taken on, not what is inside: a study does not hold each of its hundreds of finished run
   directories until it ends, so a run aimed with `overwrite` at a finished cell of a study
   that is still running replaces that cell (the study's `--compare` and the recorded file
-  hashes show it); the pilot, with a handful of paid cells, does hold them all. `bench`
-  clears a stale cell
-  before re-running it without taking the hold, as before; its recorder still refuses a
-  second writer. On a platform without `fcntl`, or a filesystem that keeps no such lock on
-  a directory (NFS), only the per-process table exists: threads are ordered, separate
+  hashes show it); the pilot, with a handful of paid cells, does hold them all.
+  On a platform without `fcntl`, or a filesystem that keeps no such lock on a directory (NFS), only the per-process table exists: threads are ordered, separate
   processes are not (the tidying of empty directories included), and a run is not stopped
   for the lack. Tidying holds an empty parent for the moment it takes to remove it; a
   reservation of that parent made in that moment is refused although no run is using it.
@@ -828,7 +826,8 @@ out: runs/bench
 
 ```python
 def run_bench(manifest: dict, provider: Provider | None, out_dir: Path, ...,
-              *, protocol: str = "current", on_conflict: str = "error") -> list[dict]
+              *, protocol: str = "current", on_conflict: str = "error",
+              fresh: bool = False) -> list[dict]
     # Runs each (arm, seed) cell sequentially via build_arm + Engine (verified resume
     # below); each cell writes its full NDJSON run dir + summary.json
     # {arm, seed, ticks_requested, ticks_run, scores, cost, wall_s, models,
@@ -897,11 +896,33 @@ built before the check (cheap: no engine run, no provider call) so its prompts a
 controllers can be fingerprinted. The same kernel serves `run_bench`, both ablation
 kinds and `run_repeat_seeds`.
 
+#### One writer per cell
+
+`run_bench`, both ablation kinds and `run_repeat_seeds` reserve every cell directory of
+their plan together (`recorder.Reservation`) before the first one is inspected, and hold
+them until the plan is done. The hold covers the resume check, any clearing, the run
+(lent to its `Recorder`), the conformance check and `summary.json`. If another execution
+holds any of the cells, the whole plan is refused with `DestinationBusy` (CLI: exit 1)
+before a file is cleared or a provider is called; `--fresh` and `--overwrite-mismatched`
+do not change that. Finished cells stay held, so the summaries a plan returns are the
+ones on disk when it ends.
+
+A stale cell is emptied in place (`fingerprint.clear_cell`): removing the directory would
+remove the thing that is held. `run.json` is deleted last, so a clearing that is cut short
+leaves a cell that is still recognised, unless its `run.json` was already unreadable (it
+is then a `legacy` cell and is protected). If the directory is removed or replaced by hand
+during a run, that run fails without writing a summary. `--fresh` empties the cells once all are held.
+Nothing is cleared through a link. Plans that share an output directory but no cell run
+side by side as before; the report files beside the cells (`results.json`, `RESULTS.md`
+and the like) are written by the command after the plan and are not reserved. A plan
+keeps one file descriptor open per cell; one too large for the process limit is refused
+before any cell runs.
+
 #### Run-id collision guards
 
 `Recorder(..., exist_ok=False)` raises `FileExistsError` instead of truncating a
 directory that already holds a run.json; the bench cell path (after the resume check)
-and `run_counterfactual` use it. The check is made under the recorder's reservation of
+and `run_counterfactual` use it. The check is made under a reservation of
 the directory, so two recorders cannot both find it free. Counterfactual run ids are
 `…-cf-{kind}[-{target}]-at{N}[-r{k}]-{hash}` (`town.counterfactual.counterfactual_tag`;
 the hash covers kind, target, tick, params and replicate), so two branches of one

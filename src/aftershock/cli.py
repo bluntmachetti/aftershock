@@ -17,7 +17,6 @@ import argparse
 import asyncio
 import json
 import os
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -582,21 +581,14 @@ def cmd_bench(args: argparse.Namespace) -> int:
         )
 
         seeds_list = manifest.get("seeds", [])
-        if args.fresh:
-            for arm in requested_arms:
-                for seed in seeds_list:
-                    for k in range(repeat):
-                        cell_dir = out_dir / f"{arm}-seed{seed}-r{k}"
-                        if cell_dir.exists():
-                            shutil.rmtree(cell_dir)
         try:
             cells = run_repeat_seeds(
                 requested_arms, seeds_list, repeat, manifest["ticks"],
                 provider, out_dir, society_tools=society_tools, seed_sampler=seed_sampler,
                 pool_sizes=pool_sizes, role_models=role_models,
-                protocol=protocol, on_conflict=on_conflict,
+                protocol=protocol, on_conflict=on_conflict, fresh=args.fresh,
             )
-        except CellConflictError as exc:
+        except (CellConflictError, DestinationBusy) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
         rep = analyze_repeats(cells, model_endpoint=_endpoint_label_for_provider(provider))
@@ -609,21 +601,14 @@ def cmd_bench(args: argparse.Namespace) -> int:
         (out_dir / "REPEATS.md").write_text(md, encoding="utf-8")
         return 0
 
-    # --fresh: wipe each cell directory before running
-    if args.fresh:
-        for arm in requested_arms:
-            for seed in manifest.get("seeds", []):
-                cell_dir = out_dir / f"{arm}-seed{seed}"
-                if cell_dir.exists():
-                    shutil.rmtree(cell_dir)
-
     try:
         cells = run_bench(
             manifest, provider=provider, out_dir=out_dir,
             society_tools=society_tools, seed_sampler=seed_sampler, pool_sizes=pool_sizes,
             role_models=role_models, protocol=protocol, on_conflict=on_conflict,
+            fresh=args.fresh,
         )
-    except CellConflictError as exc:
+    except (CellConflictError, DestinationBusy) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     agg = aggregate(cells, model_endpoint=_endpoint_label_for_provider(provider))
@@ -966,7 +951,7 @@ def cmd_ablation(args: argparse.Namespace) -> int:
             protocol=getattr(args, "protocol", "current"),
             on_conflict="rerun" if getattr(args, "overwrite_mismatched", False) else "error",
         )
-    except CellConflictError as exc:
+    except (CellConflictError, DestinationBusy) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     md = render_ablation_markdown(result)

@@ -32,7 +32,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from aftershock.kernel.recorder import canonical_json, verify_run_files
+from aftershock.kernel.recorder import Reservation, canonical_json, verify_run_files
 
 FINGERPRINT_SCHEMA = 1
 
@@ -386,10 +386,35 @@ def cell_state(
     return CellState.COMPLETE
 
 
+def clear_cell(cell_dir: Path, reservation: Reservation) -> None:
+    """Empty a cell directory under the caller's hold on it, keeping the directory.
+
+    The hold is on the directory itself: removing it and making another by the same
+    name would leave the new one unheld. ``run.json`` goes last, so a clearing that is
+    cut short leaves a cell whose configuration can still be told (if ``run.json``
+    was readable to begin with). Nothing is cleared
+    through a link.
+    """
+    if cell_dir.is_symlink():
+        raise ValueError(f"{cell_dir} is a link, not a directory: nothing is cleared through it")
+    if not reservation.holds(cell_dir):
+        raise ValueError(f"the reservation given is not a live hold on {cell_dir}")
+    for entry in sorted(cell_dir.iterdir(), key=lambda p: (p.name == "run.json", p.name)):
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+
+
 def prepare_cell(
-    cell_dir: Path, config: Mapping[str, Any], *, on_conflict: str = "error"
+    cell_dir: Path, config: Mapping[str, Any], *, reservation: Reservation,
+    on_conflict: str = "error",
 ) -> CellState:
     """Apply the resume policy to ``cell_dir`` for ``config``; returns the state found.
+
+    The caller holds the directory (``reservation``) before it is looked at and keeps
+    the hold until the cell's last file is written, so what is found here is not being
+    written by anyone else and what is cleared is nobody's work in progress.
 
     ``complete`` -> reuse (the directory is left as is). ``absent``, ``partial``,
     ``corrupt`` -> the directory is cleared so the cell runs again. ``mismatch`` and
@@ -398,6 +423,8 @@ def prepare_cell(
     """
     if on_conflict not in ON_CONFLICT_CHOICES:
         raise ValueError(f"on_conflict must be one of {ON_CONFLICT_CHOICES}, got {on_conflict!r}")
+    if not reservation.holds(cell_dir):
+        raise ValueError(f"the reservation given is not a live hold on {cell_dir}")
     state = cell_state(cell_dir, fingerprint(config))
     if state is CellState.COMPLETE:
         return state
@@ -407,6 +434,5 @@ def prepare_cell(
         raise CellConflictError(
             cell_dir, state, diff_keys(config, recorded if isinstance(recorded, dict) else None)
         )
-    if cell_dir.exists():
-        shutil.rmtree(cell_dir)
+    clear_cell(cell_dir, reservation)
     return state

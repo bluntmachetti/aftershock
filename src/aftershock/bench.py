@@ -5,6 +5,8 @@ Resume: a cell is reused only when it is complete, its files verify, and its
 recorded configuration fingerprint equals the requested one (aftershock.fingerprint);
 a cell from another configuration or from before fingerprints is never overwritten
 unless the caller passes on_conflict="rerun".
+One writer per cell: every cell of a plan is reserved before any of them is looked at,
+cleared or run, and held until the plan is done (_reserved_cells).
 Per-cell run dir holds ticks.ndjson + run.json (via Recorder) + summary.json.
 
 Wall-clock timing uses time.monotonic() ONLY for the wall_s measurement field.
@@ -14,18 +16,27 @@ It never feeds simulation state, preserving Invariant 1 (determinism).
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import errno
 import hashlib
 import json
 import math
 import subprocess
 import time
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
 from aftershock import stats
-from aftershock.fingerprint import CellState, effective_config, fingerprint, prepare_cell
+from aftershock.fingerprint import (
+    CellState,
+    clear_cell,
+    effective_config,
+    fingerprint,
+    prepare_cell,
+)
 from aftershock.kernel.engine import Engine
-from aftershock.kernel.recorder import Recorder
+from aftershock.kernel.recorder import DestinationBusy, Recorder, Reservation
 from aftershock.kernel.routing import ProtocolPolicy, policy_for
 from aftershock.kernel.versions import TICK_ACCOUNTING_VERSION
 from aftershock.llm.provider import cost_report
@@ -176,6 +187,49 @@ def _cell_dir(out_dir: Path, arm: str, seed: int) -> Path:
     return out_dir / f"{arm}-seed{seed}"
 
 
+@contextlib.contextmanager
+def _reserved_cells(
+    out_dir: Path, run_ids: Iterable[str], *, fresh: bool = False
+) -> Iterator[dict[str, Reservation]]:
+    """Hold every cell directory of a plan, from before the first is looked at until
+    the plan is done.
+
+    If another execution holds any of them the whole plan is refused here
+    (``DestinationBusy``): no cell has been cleared and no provider asked. The hold
+    covers the resume check, the run, its conformance check and its summary, and is
+    kept on finished cells too, so the summaries a plan returns are still the ones on
+    disk when it ends. ``fresh`` empties the cells, once all of them are held. One
+    open file per cell is used while the plan runs.
+    """
+    with contextlib.ExitStack() as stack:
+        holds: dict[str, Reservation] = {}
+        for run_id in dict.fromkeys(run_ids):
+            cell_dir = out_dir / run_id
+            if cell_dir.is_symlink() and not cell_dir.exists():
+                raise ValueError(f"{cell_dir} is a link that leads nowhere")
+            try:
+                holds[run_id] = stack.enter_context(Reservation(cell_dir))
+            except DestinationBusy as busy:
+                raise DestinationBusy(
+                    f"{cell_dir} is being written by another execution; nothing of it is "
+                    "touched and no cell was run. Wait for it to end, or use another "
+                    "output directory"
+                ) from busy
+            except OSError as exc:
+                if exc.errno != errno.EMFILE:
+                    raise
+                raise OSError(
+                    errno.EMFILE,
+                    "a plan keeps one open file per cell, and this one has more cells than "
+                    "the process may open files (no cell was run); raise the limit "
+                    "(ulimit -n) or split the plan", str(cell_dir),
+                ) from exc
+        if fresh:
+            for run_id, hold in holds.items():
+                clear_cell(out_dir / run_id, hold)
+        yield holds
+
+
 _SYNTHETIC_SCENARIO = {"kind": "synthetic", "generator": "town.new_town"}
 
 
@@ -236,6 +290,7 @@ def _execute_cell(
     setup: Any,
     config: dict[str, Any],
     policy: ProtocolPolicy,
+    hold: Reservation,
     *,
     replicate: int = 0,
     extra_fields: dict[str, Any] | None = None,
@@ -244,9 +299,10 @@ def _execute_cell(
 
     ``run_id`` is the cell directory name (``{arm}-seed{seed}`` for bench,
     ``...-r{k}`` for repeats). The directory must be clear (prepare_cell does that):
-    the recorder refuses to truncate an existing run. The effective configuration
-    and its fingerprint go into run.json at creation and the fingerprint into
-    summary.json. Conformance failure is logged but never blocks summary.json.
+    the recorder refuses to truncate an existing run. It is the caller's, through
+    ``hold``, until after summary.json is written; the recorder works under it. The
+    effective configuration and its fingerprint go into run.json at creation and the
+    fingerprint into summary.json. Conformance failure is logged but never blocks summary.json.
     """
     config_fp = fingerprint(config)
     manifest_rec: dict[str, Any] = {
@@ -259,7 +315,7 @@ def _execute_cell(
         "config_fingerprint": config_fp,
         "effective_config": config,
     }
-    recorder = Recorder(out_dir, run_id, manifest_rec, exist_ok=False)
+    recorder = Recorder(out_dir, run_id, manifest_rec, exist_ok=False, reservation=hold)
 
     # Capture the final-tick world_digest as it is recorded, so the provenance stamp
     # can reuse the scripted cell's digest WITHOUT a second `verify` run. The listener
@@ -315,6 +371,17 @@ def _execute_cell(
         cell_summary.update(extra_fields)
 
     cell_dir = out_dir / run_id
+
+    def _still_ours() -> None:
+        # Files are written by path. If the directory was removed or replaced by hand,
+        # what is there now is not this run's and must not get its summary.
+        if not hold.still_names():
+            raise RuntimeError(
+                f"{cell_dir} was moved or replaced while its run was being written; "
+                "no summary is written for it"
+            )
+
+    _still_ours()
     # Conformance metrics: attach team_alignment / role_conformance. Failure must
     # never prevent summary.json from being written.
     try:
@@ -331,6 +398,7 @@ def _execute_cell(
             file=sys.stderr,
         )
 
+    _still_ours()
     (cell_dir / "summary.json").write_text(
         json.dumps(cell_summary, indent=2, sort_keys=True),
         encoding="utf-8",
@@ -345,6 +413,7 @@ def _run_or_resume_cell(
     ticks: int,
     provider: Any | None,
     run_id: str,
+    hold: Reservation,
     *,
     society_tools: bool = False,
     seed_sampler: bool = False,
@@ -366,6 +435,7 @@ def _run_or_resume_cell(
     with the same fingerprint is reused; our own partial/corrupt cell is re-run; a
     cell from another configuration or from before fingerprints raises
     CellConflictError unless ``on_conflict="rerun"`` (fingerprint.prepare_cell).
+    ``hold`` is the plan's reservation of the cell directory (_reserved_cells).
     """
     policy = policy_for(protocol)
     setup = build_arm(
@@ -379,7 +449,7 @@ def _run_or_resume_cell(
         doctrine=doctrine, role_models=role_models, contract_trim=contract_trim,
     )
     cell_dir = out_dir / run_id
-    state = prepare_cell(cell_dir, config, on_conflict=on_conflict)
+    state = prepare_cell(cell_dir, config, reservation=hold, on_conflict=on_conflict)
     if state is CellState.COMPLETE:
         cached: dict[str, Any] = json.loads(
             (cell_dir / "summary.json").read_text(encoding="utf-8")
@@ -388,7 +458,7 @@ def _run_or_resume_cell(
     if state is not CellState.ABSENT:
         print(f"warning: {state.value} cell at {cell_dir}; re-running", flush=True)
     return _execute_cell(
-        out_dir, arm, seed, ticks, run_id, setup, config, policy,
+        out_dir, arm, seed, ticks, run_id, setup, config, policy, hold,
         replicate=replicate, extra_fields=extra_fields,
     )
 
@@ -404,6 +474,7 @@ def run_bench(
     *,
     protocol: str = "current",
     on_conflict: str = "error",
+    fresh: bool = False,
 ) -> list[dict[str, Any]]:
     """Run all (arm, seed) cells from *manifest*, writing results under *out_dir*.
 
@@ -415,6 +486,11 @@ def run_bench(
     from before fingerprints raises CellConflictError unless ``on_conflict="rerun"``.
     ``protocol`` ("current"/"legacy") selects the society protocol for the arms and
     the engine; reproducing a published 2026 result requires "legacy".
+    ``fresh`` empties the plan's cells first, so every one of them runs.
+
+    The plan's cells are reserved together before any is inspected and held until all
+    are done; if another execution is writing one, ``DestinationBusy`` is raised
+    before anything is cleared or a provider is called (_reserved_cells).
     """
     ticks: int = manifest["ticks"]
     seeds: list[int] = manifest["seeds"]
@@ -423,8 +499,9 @@ def run_bench(
 
     cells: list[dict[str, Any]] = []
 
-    for arm in arms:
-        for seed in seeds:
+    plan = [(arm, seed, f"{arm}-seed{seed}") for arm in arms for seed in seeds]
+    with _reserved_cells(out_dir, (run_id for *_, run_id in plan), fresh=fresh) as holds:
+        for arm, seed, run_id in plan:
             # Resume-or-run via the shared verified-resume kernel.
             cell_summary = _run_or_resume_cell(
                 out_dir,
@@ -432,7 +509,8 @@ def run_bench(
                 seed,
                 ticks,
                 provider,
-                run_id=f"{arm}-seed{seed}",
+                run_id=run_id,
+                hold=holds[run_id],
                 society_tools=society_tools,
                 seed_sampler=seed_sampler,
                 pool_sizes=pool_sizes,
@@ -1174,21 +1252,17 @@ def _run_knob_ablation(
         return {"doctrine": True, "contract_trim": on}
 
     cells: list[dict[str, Any]] = []
-    for seed in seeds:
-        on = _run_or_resume_cell(
-            out_dir, arm, seed, ticks, provider, run_id=f"{arm}-seed{seed}",
-            society_tools=society_tools, seed_sampler=seed_sampler,
-            pool_sizes=pool_sizes, protocol=protocol, on_conflict=on_conflict,
-            **_flags(on=True),
-        )
-        cells.append({**on, "label": treatment_label})
-        off = _run_or_resume_cell(
-            out_dir, arm, seed, ticks, provider, run_id=f"{control_label}-seed{seed}",
-            society_tools=society_tools, seed_sampler=seed_sampler,
-            pool_sizes=pool_sizes, protocol=protocol, on_conflict=on_conflict,
-            **_flags(on=False),
-        )
-        cells.append({**off, "label": control_label})
+    plan = [(seed, label, on, f"{label}-seed{seed}") for seed in seeds
+            for label, on in ((treatment_label, True), (control_label, False))]
+    with _reserved_cells(out_dir, (run_id for *_, run_id in plan)) as holds:
+        for seed, label, on, run_id in plan:
+            cell = _run_or_resume_cell(
+                out_dir, arm, seed, ticks, provider, run_id=run_id, hold=holds[run_id],
+                society_tools=society_tools, seed_sampler=seed_sampler,
+                pool_sizes=pool_sizes, protocol=protocol, on_conflict=on_conflict,
+                **_flags(on=on),
+            )
+            cells.append({**cell, "label": label})
 
     result = analyze_ablation(
         cells, control_label, treatment_label, key="label",
@@ -1436,6 +1510,7 @@ def run_repeat_seeds(
     role_models: dict[str, str] | None = None,
     protocol: str = "current",
     on_conflict: str = "error",
+    fresh: bool = False,
 ) -> list[dict[str, Any]]:
     """Run each (arm, seed) ``repeats`` times into ``{arm}-seed{seed}-r{k}`` cells.
 
@@ -1443,7 +1518,8 @@ def run_repeat_seeds(
     and the only variation is LLM sampling — exactly the within-seed component M2
     isolates. Resume goes through the shared verified-resume kernel; the replicate
     index is part of each cell's id and fingerprint. For scripted, every
-    repeat is identical (within-variance = 0) — a free correctness check.
+    repeat is identical (within-variance = 0) — a free correctness check. The cells are
+    reserved together, and ``fresh`` empties them, as in run_bench.
 
     ``seed_sampler`` (M1) is rejected: it sends an identical per-tick provider seed
     to every repeat, collapsing the within-seed variance this function measures.
@@ -1455,18 +1531,19 @@ def run_repeat_seeds(
         )
     out_dir.mkdir(parents=True, exist_ok=True)
     cells: list[dict[str, Any]] = []
-    for arm in arms:
-        for seed in seeds:
-            for k in range(repeats):
-                cells.append(
-                    _run_or_resume_cell(
-                        out_dir, arm, seed, ticks, provider, run_id=f"{arm}-seed{seed}-r{k}",
-                        society_tools=society_tools, seed_sampler=seed_sampler,
-                        pool_sizes=pool_sizes, role_models=role_models,
-                        protocol=protocol, replicate=k, on_conflict=on_conflict,
-                        extra_fields={"repeat": k},
-                    )
+    plan = [(arm, seed, k, f"{arm}-seed{seed}-r{k}")
+            for arm in arms for seed in seeds for k in range(repeats)]
+    with _reserved_cells(out_dir, (run_id for *_, run_id in plan), fresh=fresh) as holds:
+        for arm, seed, k, run_id in plan:
+            cells.append(
+                _run_or_resume_cell(
+                    out_dir, arm, seed, ticks, provider, run_id=run_id, hold=holds[run_id],
+                    society_tools=society_tools, seed_sampler=seed_sampler,
+                    pool_sizes=pool_sizes, role_models=role_models,
+                    protocol=protocol, replicate=k, on_conflict=on_conflict,
+                    extra_fields={"repeat": k},
                 )
+            )
     return cells
 
 
