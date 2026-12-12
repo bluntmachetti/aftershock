@@ -44,6 +44,8 @@ from aftershock.kernel.versions import RUN_FORMAT_VERSION, TICK_ACCOUNTING_VERSI
 
 # decision_type carried by a Rejection fed back for a refused proposal reply
 REPLY_REJECTION_TYPE = "proposal_response"
+# Most rejections shown to an agent in one observation (a prompt budget).
+REJECTION_FEEDBACK_CAP = 12
 
 
 @runtime_checkable
@@ -77,6 +79,13 @@ class _Pending:
     deliver_tick: int
     last_response_tick: int
     submitted_eid: str
+
+
+def _dump(item: Any) -> dict[str, Any]:
+    """A submitted item exactly as the agent sent it. The tick record keeps only what
+    survived the kernel's checks, so the trace carries what was refused; together
+    they are everything a seat submitted, in order (``index``)."""
+    return item.model_dump(mode="json")
 
 
 class Engine:
@@ -241,7 +250,7 @@ class Engine:
                 if t < cutoff:
                     break
                 recent.append(rej)
-                if len(recent) == 12:
+                if len(recent) == REJECTION_FEEDBACK_CAP:
                     break
             obs = Observation(
                 tick=tick,
@@ -275,6 +284,15 @@ class Engine:
                     trace.emit(
                         "feedback.delivered", [cause],
                         kind="rejection", ref=rej.decision_id, to=agent_id,
+                    )
+                else:
+                    # Never drop feedback silently: the cap is a prompt budget, and a
+                    # rejection it cuts is feedback the agent did not receive.
+                    trace.emit(
+                        "feedback.dropped", [cause],
+                        kind="rejection", ref=rej.decision_id, to=agent_id,
+                        reason=f"more than {REJECTION_FEEDBACK_CAP} rejections in the "
+                               "feedback window; only the most recent are shown",
                     )
 
         # ---------------------------------------------------------------
@@ -377,7 +395,7 @@ class Engine:
 
             # Filter decisions: identity + duplicate
             valid_decisions: list[Decision] = []
-            for dec in raw.decisions:
+            for d_index, dec in enumerate(raw.decisions):
                 d_eid = trace.emit(
                     "decision.submitted", decision_id=dec.decision_id, agent=agent_id,
                     decision_type=dec.decision_type,
@@ -393,7 +411,7 @@ class Engine:
                     rejection_cause[id(rej)] = trace.emit(
                         "decision.rejected", [d_eid], decision_id=dec.decision_id,
                         agent=agent_id, decision_type=dec.decision_type, stage="identity",
-                        reason=rej.reason,
+                        reason=rej.reason, index=d_index, submitted=_dump(dec),
                     )
                     continue
                 if dec.decision_id in tick_decision_ids:
@@ -407,7 +425,7 @@ class Engine:
                     rejection_cause[id(rej)] = trace.emit(
                         "decision.rejected", [d_eid], decision_id=dec.decision_id,
                         agent=agent_id, decision_type=dec.decision_type, stage="duplicate",
-                        reason=rej.reason,
+                        reason=rej.reason, index=d_index, submitted=_dump(dec),
                     )
                     continue
                 tick_decision_ids.add(dec.decision_id)
@@ -417,7 +435,7 @@ class Engine:
             # Filter proposals: identity (sender mismatch → declined ruling), then
             # route; CURRENT also refuses unroutable and duplicate-id proposals.
             valid_proposals: list[Proposal] = []
-            for prop in raw.proposals:
+            for p_index, prop in enumerate(raw.proposals):
                 route: Route | None = None
                 reason: str | None = None
                 if prop.sender == agent_id:
@@ -447,6 +465,7 @@ class Engine:
                     ruling_cause[id(ruling)] = trace.emit(
                         "proposal.rejected", [p_eid], proposal_id=prop.proposal_id,
                         sender=agent_id, by="kernel:identity", reason=ruling.reason,
+                        index=p_index, submitted=_dump(prop),
                     )
                     continue
                 if route is None:
@@ -460,6 +479,7 @@ class Engine:
                     ruling_cause[id(ruling)] = trace.emit(
                         "proposal.rejected", [p_eid], proposal_id=prop.proposal_id,
                         sender=agent_id, by="kernel:addressing", reason=ruling.reason,
+                        index=p_index, submitted=_dump(prop),
                     )
                     continue
                 seen_proposal_ids.add(prop.proposal_id)
@@ -470,7 +490,7 @@ class Engine:
 
             # Filter responses: responder mismatch → declined ruling on the proposal
             valid_responses: list[ProposalResponse] = []
-            for resp in raw.responses:
+            for r_index, resp in enumerate(raw.responses):
                 r_eid = trace.emit(
                     "reply.submitted", proposal_id=resp.proposal_id,
                     responder=resp.responder, accept=resp.accept,
@@ -487,6 +507,7 @@ class Engine:
                     ruling_cause[id(ruling)] = trace.emit(
                         "reply.rejected", [r_eid], proposal_id=resp.proposal_id,
                         responder=agent_id, reason=ruling.reason,
+                        index=r_index, submitted=_dump(resp),
                     )
                     continue
                 valid_responses.append(resp)

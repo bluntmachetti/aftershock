@@ -338,6 +338,11 @@ def _check_trace(
         if e.get("type") == "feedback.delivered":
             for cause in e.get("cause", []) or []:
                 delivered.add((str(e.get("to")), cause))
+    dropped: dict[tuple[str, str], str] = {}
+    for e in trace:
+        if e.get("type") == "feedback.dropped":
+            for cause in e.get("cause", []) or []:
+                dropped[(str(e.get("to")), cause)] = str(e.get("reason") or "dropped")
 
     outcomes = 0
     for e in trace:
@@ -395,7 +400,12 @@ def _check_trace(
             findings.problem(
                 "MISSING_FEEDBACK",
                 "an outcome never reached the agent it belongs to",
-                tick=tick, agent=recipient, event=eid, detail=etype,
+                tick=tick, agent=recipient, event=eid,
+                detail=(
+                    f"{etype} (dropped by the kernel: {dropped[(str(recipient), str(eid))]})"
+                    if (str(recipient), str(eid)) in dropped
+                    else etype
+                ),
             )
     return {"outcomes": outcomes, "trace_events": len(trace)}
 

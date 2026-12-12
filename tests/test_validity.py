@@ -349,6 +349,8 @@ def test_rejections_beyond_the_feedback_cap_are_missing_feedback(tmp_path: Path)
     assert "MISSING_FEEDBACK" in codes(result)
     entry = next(e for e in result["problems"] if e["code"] == "MISSING_FEEDBACK")
     assert entry["count"] == 1
+    # the drop is not silent: the trace says the kernel cut it, and the verdict repeats why
+    assert "dropped by the kernel" in json.dumps(entry)
 
 
 def _escalate_unaddressed(obs: Observation) -> AgentResponse:

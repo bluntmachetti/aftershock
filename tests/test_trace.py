@@ -184,3 +184,63 @@ def test_observation_records(tmp_path: Path, enabled: bool) -> None:
     beta = [r["rendered"] for r in obs if r["agent_id"] == "beta"]
     assert beta == [{"prompt_sha": "beta-1"}, {"prompt_sha": "beta-2"}]
     assert all(r["rendered"] is None for r in obs if r["agent_id"] != "beta")
+
+
+def test_refused_submissions_are_recorded_in_full_with_their_position(tmp_path: Path) -> None:
+    """The tick record keeps a response as it stood after the kernel's checks; the
+    trace must carry whatever was refused, or the record cannot be replayed."""
+    from aftershock.kernel.protocol import Proposal, ProposalKind, ProposalResponse
+
+    def act(obs: Observation) -> AgentResponse:
+        if obs.tick:
+            return AgentResponse(agent_id="alpha")
+        return AgentResponse(
+            agent_id="alpha",
+            proposals=(
+                Proposal(proposal_id="ok", sender="alpha", recipient=None,
+                         kind=ProposalKind.INFO_SHARE, body={"n": 1}),
+                Proposal(proposal_id="bad", sender="alpha", recipient="ghost",
+                         kind=ProposalKind.ESCALATION, body={"why": "x"}),
+            ),
+            responses=(ProposalResponse(proposal_id="p9", responder="someone-else",
+                                        accept=True, note="forged"),),
+        )
+
+    engine, _agents, _ = make_engine(tmp_path, {"alpha": act}, max_ticks=2)
+    asyncio.run(engine.run())
+    events = load_trace(tmp_path / "run")
+    assert events is not None
+    refused = {e["type"]: e for e in events
+               if e["type"] in ("proposal.rejected", "reply.rejected")}
+    assert refused["proposal.rejected"]["index"] == 1
+    assert refused["proposal.rejected"]["submitted"]["body"] == {"why": "x"}
+    assert refused["proposal.rejected"]["submitted"]["recipient"] == "ghost"
+    assert refused["reply.rejected"]["index"] == 0
+    assert refused["reply.rejected"]["submitted"]["note"] == "forged"
+    tick0 = json.loads((tmp_path / "run" / "ticks.ndjson").read_text().splitlines()[0])
+    recorded = next(r for r in tick0["responses"] if r["agent_id"] == "alpha")
+    assert [p["proposal_id"] for p in recorded["proposals"]] == ["ok"]
+    assert recorded["responses"] == []
+
+
+def test_capped_rejection_feedback_leaves_a_trace_event(tmp_path: Path) -> None:
+    from aftershock.kernel.engine import REJECTION_FEEDBACK_CAP
+
+    def act(obs: Observation) -> AgentResponse:
+        if obs.tick:
+            return AgentResponse(agent_id="alpha")
+        return AgentResponse(agent_id="alpha", decisions=tuple(
+            Decision(decision_id=f"d{i:02d}", agent_id="alpha", decision_type="unknown",
+                     params={}) for i in range(REJECTION_FEEDBACK_CAP + 2)))
+
+    engine, agents, _ = make_engine(tmp_path, {"alpha": act}, max_ticks=3)
+    asyncio.run(engine.run())
+    events = load_trace(tmp_path / "run")
+    assert events is not None
+    dropped = [e for e in events if e["type"] == "feedback.dropped"]
+    delivered = [e for e in events if e["type"] == "feedback.delivered"
+                 and e["kind"] == "rejection"]
+    assert len(delivered) == REJECTION_FEEDBACK_CAP and len(dropped) == 2
+    assert all(e["to"] == "alpha" and e["cause"] and "only the most recent" in e["reason"]
+               for e in dropped)
+    assert len(agents["alpha"].seen[1].rejections) == REJECTION_FEEDBACK_CAP
