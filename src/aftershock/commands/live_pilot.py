@@ -79,7 +79,11 @@ DEFAULT_MODEL = "qwen3.5-flash"
 DEFAULT_MAX_TOKENS_PER_CALL = 10_000
 DEFAULT_MAX_OUTPUT_TOKENS = 1000
 DEFAULT_TIMEOUT_S = 45.0
-PROBE_TICKS = 4
+# The offline probe must reach what an owner-loss cell is there to exercise. With the
+# owner silent from tick 3, its work changes hands on tick 5, the new owner first
+# works it on tick 6 and is shown the result on tick 7: eight ticks, 0 to 7. A probe
+# that does not get that far fails the preflight (see ``takeover_path``).
+PROBE_TICKS = 8
 
 EXIT_OK = 0
 EXIT_STOPPED = 1
@@ -267,13 +271,31 @@ def _build_setup(plan: dict[str, Any], cell: dict[str, Any], provider: Any) -> A
     return dataclasses.replace(setup, agents=factory(setup))
 
 
+def _ndjson(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()]
+
+
 def run_preflight(plan: dict[str, Any]) -> dict[str, Any]:
-    """Offline preflight of one cell per arm, every model replaced by the reference probe."""
+    """Offline preflight of one cell per arm, every model replaced by the reference probe.
+
+    Besides the general checks (controllers, executable actions, feedback, the probe
+    run's validity), each arm's probe must go through the takeover the pilot is for:
+    the silenced owner's work changes hands by the arm's rule, the new owner works
+    it, and on its next turn the new owner is shown the result, in the rendered
+    input when it is model-backed. A step that is not reached is a preflight
+    problem, so ``--live`` is refused.
+    """
+    import hashlib
+    import tempfile
+
     from aftershock.enterprise_llm import intended_controllers
     from aftershock.enterprise_llm.probe import reference_probe_provider
+    from aftershock.enterprise_llm.takeover_path import takeover_path
     from aftershock.llm.budget import input_token_bound
-    from aftershock.preflight import preflight
+    from aftershock.preflight import PROBE_RUN_ID, preflight
 
+    owner = plan["silenced_owner"]
     by_arm: dict[str, Any] = {}
     max_chars = 0
     max_bound = 0
@@ -282,20 +304,34 @@ def run_preflight(plan: dict[str, Any]) -> dict[str, Any]:
         if cell["arm"] in seen:
             continue
         seen.add(cell["arm"])
-        probe = reference_probe_provider(cell["options"]["ownership_policy"])
+        policy = cell["options"]["ownership_policy"]
+        probe = reference_probe_provider(policy)
         setup = _build_setup(plan, cell, probe)
-        report = preflight(
-            setup, protocol="current", ticks=PROBE_TICKS,
-            expected=intended_controllers(plan["role_models"]),
-            provider_prompts=probe, seed=cell["seed"],
-        )
+        # The probe run is kept only long enough to read what happened in it.
+        with tempfile.TemporaryDirectory(prefix="aftershock-pilot-preflight-") as scratch:
+            report = preflight(
+                setup, protocol="current", ticks=PROBE_TICKS,
+                expected=intended_controllers(plan["role_models"]),
+                provider_prompts=probe, seed=cell["seed"], out_dir=Path(scratch),
+            )
+            probe_dir = Path(scratch) / PROBE_RUN_ID
+            recorded = (probe_dir / "ticks.ndjson").is_file()
+            path = takeover_path(
+                _ndjson(probe_dir / "ticks.ndjson") if recorded else [],
+                _ndjson(probe_dir / "observations.ndjson") if recorded else [],
+                owner=owner["agent"], silent_from=owner["from_tick"], policy=policy,
+                prompts={hashlib.sha256(u.encode("utf-8")).hexdigest(): u
+                         for _m, _s, u in probe.calls},
+            )
         max_chars = max([max_chars] + [len(s) + len(u) for _m, s, u in probe.calls])
         max_bound = max([max_bound] + [input_token_bound(s, u) for _m, s, u in probe.calls])
         by_arm[cell["arm"]] = {
-            "ok": report.ok,
-            "problems": [f"{p['code']}: {p['message']}" for p in report.problems],
+            "ok": report.ok and not path["problems"],
+            "problems": [f"{p['code']}: {p['message']}"
+                         for p in [*report.problems, *path["problems"]]],
             "warnings": sorted({w["code"] for w in report.warnings}),
             "probe_model_calls": len(probe.calls),
+            "takeover_path": path,
         }
     return {
         "ok": all(v["ok"] for v in by_arm.values()),
@@ -692,6 +728,24 @@ def _abort_file(args: argparse.Namespace) -> Path:
     return Path(args.abort_file) if args.abort_file else Path(args.out) / "ABORT"
 
 
+def _path_line(path: dict[str, Any]) -> str:
+    """One line on how far an arm's probe got through the takeover."""
+    take, work, shown = path["takeover"], path["replacement_work"], path["feedback"]
+    if take is None:
+        if path["expected"]:
+            return "takeover: NOT REACHED"
+        return ("takeover: none expected ("
+                + ("this ownership rule allows none" if path["held"] != []
+                   else f"{path['owner']} holds no open work when it falls silent") + ")")
+    line = (f"takeover tick {take['tick']} ({take['mechanism']}, {path['owner']} -> "
+            f"{take['to']})")
+    line += (f", replacement work tick {work['tick']}" if work
+             else ", replacement work NOT REACHED")
+    if work:
+        line += f", shown back tick {shown['tick']}" if shown else ", shown back NOT REACHED"
+    return line
+
+
 def print_plan(plan: dict[str, Any], pre: dict[str, Any], abort_file: Path) -> None:
     print(f"live pilot plan ({plan['pilot']} v{plan['pilot_version']})")
     print(f"  domain {plan['domain']}  scenario {plan['scenario']}  ticks {plan['ticks']}  "
@@ -722,6 +776,7 @@ def print_plan(plan: dict[str, Any], pre: dict[str, Any], abort_file: Path) -> N
     for arm, info in pre["by_arm"].items():
         print(f"    arm {arm}: {'ok' if info['ok'] else 'NOT OK'}"
               + (f"  warnings: {', '.join(info['warnings'])}" if info["warnings"] else ""))
+        print(f"      {_path_line(info['takeover_path'])}")
         for problem in info["problems"]:
             print(f"      PROBLEM {problem}")
     print(f"  largest probe prompt: {pre['probe_max_prompt_chars']} chars, token bound "

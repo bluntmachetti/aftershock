@@ -700,3 +700,205 @@ def test_scores_are_compared_with_the_structured_outcome_only_where_both_speak()
     manifest["final_scores"].update(a=0.46, ok=0.0, never=4.0, n=2.0)
     assert live_pilot.score_disagreements(manifest) == ["a", "n", "never", "ok"]
     assert live_pilot.score_disagreements({"final_scores": {"a": 1.0}}) == []
+
+
+# --- the offline preflight goes through the takeover ------------------------------------------
+
+ITEM = "W-restore-primary"
+
+
+def _preflight(**overrides: object) -> dict:
+    return live_pilot.run_preflight(live_pilot.build_plan(_args(Path("unused"), **overrides)))
+
+
+def _path_codes(pre: dict, arm: str) -> list[str]:
+    return [p["code"] for p in pre["by_arm"][arm]["takeover_path"]["problems"]]
+
+
+def test_the_preflight_goes_through_takeover_replacement_work_and_its_feedback() -> None:
+    """Positive control: the scripted stand-in takes the silent owner's work over on
+    tick 5, first works it on tick 6 and is shown the result on tick 7, in every arm."""
+    pre = _preflight(arms="B,C,D")
+    assert pre["ok"] and pre["ticks"] == live_pilot.PROBE_TICKS == 8
+    expected = {"B": ("timeout", "system:timeout"), "C": ("commander_assign", "incident_command"),
+                "D": ("peer_claim", "application")}
+    for arm, (mechanism, initiator) in expected.items():
+        info = pre["by_arm"][arm]
+        path = info["takeover_path"]
+        assert info["ok"] and path["problems"] == [], (arm, info["problems"])
+        assert path["expected"] is True and path["owner"] == "platform"
+        assert path["held"] == [ITEM]
+        assert path["takeover"] == {"tick": 5, "item": ITEM, "to": "application",
+                                    "mechanism": mechanism, "initiator": initiator}
+        assert path["replacement_work"] == {"tick": 6, "by": "application",
+                                            "event": "work.advanced", "progress": 3}
+        # application is model-backed: the outcome must be in the prompt it was sent.
+        assert path["feedback"] == {"tick": 7, "to": "application", "progress": 3,
+                                    "shown_in": "rendered input"}
+        # The last probe tick is the feedback tick: nothing shorter covers the path.
+        assert path["feedback"]["tick"] == pre["ticks"] - 1
+
+
+def test_a_scripted_new_owner_is_checked_against_its_observation() -> None:
+    pre = _preflight(arms="D", llm_roles="incident_command")
+    path = pre["by_arm"]["D"]["takeover_path"]
+    assert pre["ok"] and path["takeover"]["to"] == "application"
+    assert path["feedback"]["shown_in"] == "observation"
+
+
+def test_the_plan_printout_shows_the_takeover_path(monkeypatch, capsys, tmp_path) -> None:
+    assert _cli(monkeypatch, "--out", str(tmp_path / "pilot"), "--arms", "D") == 0
+    text = capsys.readouterr().out
+    assert "8 ticks per arm" in text
+    assert ("takeover tick 5 (peer_claim, platform -> application), replacement work "
+            "tick 6, shown back tick 7") in text
+
+
+def test_a_probe_that_ends_before_the_takeover_fails_the_preflight(
+    monkeypatch, capsys, tmp_path, _no_real_provider,
+) -> None:
+    """Broken control: four ticks end at tick 3, two ticks before anything changes hands."""
+    monkeypatch.setattr(live_pilot, "PROBE_TICKS", 4)
+    pre = _preflight(arms="B,C,D")
+    assert not pre["ok"]
+    for arm in "BCD":
+        assert _path_codes(pre, arm) == ["TAKEOVER_NOT_EXERCISED"]
+        assert any(p.startswith("TAKEOVER_NOT_EXERCISED") for p in pre["by_arm"][arm]["problems"])
+    err = _refused(monkeypatch, capsys, tmp_path, "--max-usd", "5", "--max-calls", "500")
+    assert "the offline preflight failed" in err and _no_real_provider == []
+
+
+def test_a_stand_in_that_never_takes_over_fails_the_preflight(monkeypatch) -> None:
+    """Broken control: seats that answer as if ownership were fixed never claim or assign."""
+    real = probe_module.reference_probe_provider
+    monkeypatch.setattr(probe_module, "reference_probe_provider",
+                        lambda _policy, **kw: real("fixed", **kw))
+    pre = _preflight(arms="B,C,D")
+    assert not pre["ok"]
+    assert _path_codes(pre, "C") == ["TAKEOVER_NOT_EXERCISED"]
+    assert _path_codes(pre, "D") == ["TAKEOVER_NOT_EXERCISED"]
+    # Under the timeout rule the world reassigns the work itself, and its new owner works it.
+    assert _path_codes(pre, "B") == [] and pre["by_arm"]["B"]["ok"]
+
+
+def _without_work_on_the_item(policy: str, **_kw: object) -> MockProvider:
+    """The reference stand-in, minus every piece of work on the item it took over."""
+    from aftershock.enterprise.controllers import EnterpriseSeat
+
+    seats: dict[str, EnterpriseSeat] = {}
+
+    def respond(model: str, system: str, user: str) -> str:  # noqa: ARG001
+        observation = probe_module.parse_rendered(user)
+        seat = seats.setdefault(observation.agent_id,
+                                EnterpriseSeat(observation.agent_id, "reference", policy))
+        answer = probe_module.response_json(seat.act_sync(observation))
+        answer["decisions"] = [
+            d for d in answer["decisions"]
+            if not (d["decision_type"] in ("start_work", "advance_work", "complete_work")
+                    and d["params"].get("item_id") == ITEM)
+        ]
+        return json.dumps(answer, sort_keys=True)
+
+    return MockProvider(respond)
+
+
+def test_a_new_owner_that_never_works_the_item_fails_the_preflight(monkeypatch) -> None:
+    """Broken control: the work changes hands and then nothing is done with it."""
+    monkeypatch.setattr(probe_module, "reference_probe_provider", _without_work_on_the_item)
+    pre = _preflight(arms="D")
+    path = pre["by_arm"]["D"]["takeover_path"]
+    assert not pre["ok"]
+    assert path["takeover"]["tick"] == 5 and path["replacement_work"] is None
+    assert _path_codes(pre, "D") == ["REPLACEMENT_WORK_NOT_EXERCISED"]
+
+
+def test_a_result_hidden_from_the_models_input_fails_the_preflight(monkeypatch) -> None:
+    """Broken control: on the turn after its first work, the prompt still shows the old
+    progress. The seat's observation is right; what the model is sent is not."""
+    from aftershock.enterprise_llm import seats as seats_module
+
+    real = seats_module.render_enterprise
+
+    def stale(obs):
+        text = real(obs)
+        if obs.tick == 7 and obs.agent_id == "application":
+            lines = text.splitlines()
+            lines = [line.replace('"progress":3', '"progress":2') if ITEM in line else line
+                     for line in lines]
+            text = "\n".join(lines)
+        return text
+
+    monkeypatch.setattr(seats_module, "render_enterprise", stale)
+    pre = _preflight(arms="D")
+    path = pre["by_arm"]["D"]["takeover_path"]
+    assert not pre["ok"]
+    assert path["replacement_work"]["tick"] == 6 and path["feedback"] is None
+    assert _path_codes(pre, "D") == ["REPLACEMENT_FEEDBACK_MISSING"]
+    assert "rendered input" in path["problems"][0]["message"]
+
+
+def test_fixed_ownership_expects_no_takeover() -> None:
+    pre = _preflight(arms="A")
+    path = pre["by_arm"]["A"]["takeover_path"]
+    assert pre["ok"] and path["expected"] is False and path["takeover"] is None
+    assert path["held"] == [ITEM] and path["problems"] == []
+
+
+def test_a_scenario_in_which_the_owner_holds_no_work_has_nothing_to_take_over() -> None:
+    pre = _preflight(arms="D", scenario="healthy")
+    path = pre["by_arm"]["D"]["takeover_path"]
+    assert pre["ok"] and path["expected"] is False and path["held"] == []
+
+
+# The same check on hand-made records, for the branches a pilot arm cannot reach.
+
+
+def _tick(tick: int, *events: tuple[str, dict]) -> dict:
+    return {"tick": tick, "events": [{"kind": kind, "payload": payload, "tick": tick}
+                                     for kind, payload in events]}
+
+
+def _shown(tick: int, agent: str, owner: str, progress: int) -> dict:
+    return {"tick": tick, "agent_id": agent, "rendered": None, "observation": {"view": {"org": {
+        "work": [{"id": ITEM, "owner": owner, "open": True, "progress": progress}]}}}}
+
+
+def _records(mechanism: str = "peer_claim", *, last: int = 7) -> tuple[list[dict], list[dict]]:
+    ticks = [_tick(t) for t in range(5)]
+    ticks.append(_tick(5, ("ownership.changed", {
+        "item_id": ITEM, "previous_owner": "platform", "owner": "application",
+        "mechanism": mechanism, "initiator": "application"})))
+    ticks.append(_tick(6, ("work.advanced", {"item_id": ITEM, "actor": "application",
+                                             "progress": 3})))
+    ticks.append(_tick(7))
+    observations = [_shown(3, "application", "platform", 2), _shown(7, "application",
+                                                                    "application", 3)]
+    return ticks[:last + 1], [o for o in observations if o["tick"] <= last]
+
+
+def _path(ticks: list[dict], observations: list[dict], policy: str = "peer") -> dict:
+    from aftershock.enterprise_llm.takeover_path import takeover_path
+
+    return takeover_path(ticks, observations, owner="platform", silent_from=3, policy=policy)
+
+
+def test_takeover_path_on_hand_made_records() -> None:
+    good = _path(*_records())
+    assert good["problems"] == [] and good["feedback"]["shown_in"] == "observation"
+    codes = lambda path: [p["code"] for p in path["problems"]]  # noqa: E731
+    # The work changed hands, but not by the rule of the arm under test.
+    assert codes(_path(*_records("timeout"))) == ["TAKEOVER_MECHANISM"]
+    # Fixed ownership: any change of hands is one that must not happen.
+    assert codes(_path(*_records(), policy="fixed")) == ["UNEXPECTED_TAKEOVER"]
+    # The probe stops on the tick of the first replacement work: its result is never shown.
+    assert codes(_path(*_records(last=6))) == ["REPLACEMENT_FEEDBACK_NOT_EXERCISED"]
+    # The next observation shows the old owner: the result did not reach the seat.
+    ticks, observations = _records()
+    observations[-1] = _shown(7, "application", "platform", 2)
+    wrong = _path(ticks, observations)
+    assert codes(wrong) == ["REPLACEMENT_FEEDBACK_MISSING"]
+    assert "observation" in wrong["problems"][0]["message"]
+    # A model-backed seat whose prompt is not available cannot be shown to have seen it.
+    ticks, observations = _records()
+    observations[-1]["rendered"] = {"user_sha256": "0" * 64}
+    assert codes(_path(ticks, observations)) == ["REPLACEMENT_FEEDBACK_MISSING"]

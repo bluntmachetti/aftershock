@@ -7,6 +7,11 @@ reference seats.
 **This pilot has not been run.** No result from it exists in this repository. Everything about it
 has been exercised offline only, with scripted stand-ins in place of every model.
 
+**It is a smoke test, not a comparative trial.** A completed pilot shows that model-backed seats
+run end to end under a budget and leave valid, independently verified records. It cannot show that
+one ownership rule works better than another; see
+[A smoke test, not a comparative trial](#a-smoke-test-not-a-comparative-trial).
+
 ## What it runs
 
 The design is the owner-loss study (`docs/studies/owner-loss-enterprise.md`): the `platform` seat,
@@ -41,6 +46,44 @@ which model, each seat's prompt hash, the worst-case number of model calls and t
 cost, and whether every model has a known price. It then runs the offline preflight for one cell
 per arm, with a scripted stand-in answering for every model-backed seat, and says whether `--live`
 would be accepted with the limits given.
+
+### What the offline preflight covers
+
+The stand-in reads only the prompt a seat was sent and answers as the scripted reference seat
+would, so the whole model-backed path is exercised: system prompt, rendered observation, JSON
+parsing, the kernel's validation, and the feedback a seat receives. The probe runs eight ticks
+per arm (ticks 0 to 7), because what the pilot is for happens after the owner has fallen silent
+at tick 3:
+
+| tick | what must happen in the probe |
+|---|---|
+| 5 | the silent owner's work changes hands, by the rule of the arm: a timeout (`B`), an assignment by the incident commander (`C`), or a claim by a qualified peer (`D`) |
+| 6 | the new owner does its first piece of work on it |
+| 7 | the new owner is shown the result on its next turn: in its observation and, when the seat is model-backed, in the prompt it is actually sent |
+
+The dry run prints the tick of each step per arm. A step that is not reached is a preflight
+problem and `--live` is refused:
+
+| code | meaning |
+|---|---|
+| `TAKEOVER_NOT_EXERCISED` | the owner's work never changed hands in the probe |
+| `TAKEOVER_MECHANISM` | it changed hands, but not by the arm's rule |
+| `UNEXPECTED_TAKEOVER` | it changed hands under fixed ownership (arm `A`), which allows none |
+| `REPLACEMENT_WORK_NOT_EXERCISED` | the new owner never worked the item |
+| `REPLACEMENT_FEEDBACK_NOT_EXERCISED` | the probe ended before the new owner's next turn |
+| `REPLACEMENT_FEEDBACK_MISSING` | the next turn does not show the result, in the observation or in the rendered prompt |
+
+Under arm `A`, or in a scenario in which the owner holds no open work when it falls silent, no
+takeover is expected and the dry run says so.
+
+The check has controls in the test suite (`tests/test_live_pilot.py`). The positive control is
+the reference stand-in, which must reach ticks 5, 6 and 7 in arms `B`, `C` and `D`. The broken
+controls must each fail the preflight with their own code: a probe cut to four ticks, which ends
+at tick 3; a stand-in that never claims or assigns; a new owner that takes the work and never
+works it; and a prompt that still shows the old progress on the turn after the work.
+
+This is still a scripted stand-in. It shows the path works when a seat decides as the reference
+does. It does not show that a model will take the work over, or when.
 
 ## What it costs at most
 
@@ -190,6 +233,33 @@ each call.
 
 Exit codes: `0` every cell ran and was accepted (or the dry run finished), `1` the pilot stopped
 early, `2` refused or invalid arguments.
+
+## A smoke test, not a comparative trial
+
+The pilot answers one question: does the model-backed path run end to end, within a stated
+budget, leaving records that pass the run-validity assessment and the offline verifier? Three
+cells, one seed and one sample per cell cannot answer more than that. In particular the pilot
+does not compare the ownership rules with each other, and a difference between two of its cells
+is not evidence that one rule is better.
+
+A comparative trial would need, at least:
+
+- **Owner-present controls for false takeover.** Every pilot cell silences the owner, so a seat
+  that takes work over whenever it can looks correct in all of them. Cells in which the owner
+  keeps working are needed to see whether a model takes work from an owner that is still there.
+- **A fixed-ownership baseline.** The default pilot leaves out arm `A`, in which ownership cannot
+  move. Without that arm, run with the same model-backed seats, there is nothing to measure a
+  takeover's benefit against.
+- **Paired silent conditions.** The same scenario and seed, with the owner silent and with the
+  owner present, under each rule, so that a difference is a paired difference. A model's answers
+  are not reproducible, so each condition also needs repeated samples; one sample per cell gives
+  no estimate of the variation between samples.
+- **Scenarios with headroom.** If the scripted reference seats already reach the best (or the
+  worst) possible outcome in a scenario, a different controller can only tie or lose there. The
+  scenarios of a trial must leave room for a controller to do better and to do worse.
+
+Such a trial is a separate experiment with its own design, budget and analysis, fixed before
+it is run. No live-model trial of that kind exists in this repository.
 
 ## How results would be reported
 
