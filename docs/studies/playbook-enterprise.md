@@ -192,4 +192,31 @@ contents after results, no selection of seeds.
 
 ## Amendment log
 
-(none)
+**1. Implementation clarifications, recorded before the full study was run.** At
+this point the harness had been exercised on a two-seed subset to check the
+gates (one harness defect fixed: G2 reference runs had been included in the G3
+observation sample); no outcome of that subset was read. Nothing above changed.
+
+- G2: an `absent` run is made with an explicit `playbook: null` option, so its
+  views carry `org.playbook` (null) and `public.architecture_revision`, while runs
+  made without the option keep their views unchanged so that earlier recorded runs
+  reproduce byte for byte; observation digests therefore legitimately differ, and
+  G2 compares every other tick-record field (world digests, responses, rulings,
+  accepted decisions, rejections, events, scores) plus `world.ndjson` and
+  `receipts.ndjson` against a reference run of the same scenario, seed and block
+  made with no playbook option (48 extra runs, not part of the 288).
+- G3: observations are recorded for seed 11 in every design cell.
+- Predictions, made checkable: (2) "outcome equal" = every order's verifier
+  outcome class and the endpoint equal those of `absent` under `check`; (3)
+  "fewer on-time releases" = lower total successes over the seeds than `absent`
+  under `trust`, per block, and "little or no difference" = absolute mean paired
+  endpoint difference at most 0.02, per block; (4) "identical outcomes" = outcome
+  classes and endpoint equal and neither run approves the secondary route, under
+  each handling; (5) "earlier" = on every seed, never approving counting as later
+  than any tick; (6) `ticks.ndjson`, `world.ndjson` and `receipts.ndjson`
+  byte-identical.
+- Revision cycle: run on the base pair, responding block. The promotion gate is
+  evaluated in the changed world under both handlings, per handling and seed
+  against the parent. The wrong candidate is version 3, a child of the promoted
+  version, and its gate compares it with that version; rollback monitoring runs
+  it under `check`. The force-promotion is a recorded `force_promote` action.

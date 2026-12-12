@@ -62,6 +62,22 @@ def register(sub: Any) -> dict[str, Handler]:
     e.add_argument("--compare", default=None, metavar="RESULTS_JSON",
                    help="After the run, compare results.json with a recorded copy; exit 3 "
                         "if they differ")
+
+    from aftershock.studies import playbook_enterprise as pbe
+
+    b = studies.add_parser(
+        "playbook-enterprise",
+        help=f"Stale-playbook study ({pbe.SPEC_PATH}): playbook absent/current/obsolete x "
+             "world stable/changed x handling trust/check, 2 blocks x 2 pairs, gates, "
+             "predictions, one revision cycle; results.json + RESULTS.md + registry.json",
+    )
+    b.add_argument("--out", required=True, help="Output directory for the study")
+    b.add_argument("--seeds", type=_seeds, default=pbe.SEEDS,
+                   help="Comma-separated seeds (default: the frozen six)")
+    b.add_argument("--overwrite", action="store_true", help="Replace runs already in --out")
+    b.add_argument("--compare", default=None, metavar="RESULTS_JSON",
+                   help="After the run, compare results.json with a recorded copy; exit 3 "
+                        "if they differ")
     return {"study": cmd_study}
 
 
@@ -111,6 +127,8 @@ def cmd_study(args: argparse.Namespace) -> int:
         return _town(args)
     if args.study_name == "owner-loss-enterprise":
         return _enterprise(args)
+    if args.study_name == "playbook-enterprise":
+        return _playbook(args)
     print(f"error: unknown study {args.study_name!r}", file=sys.stderr)
     return 2
 
@@ -157,4 +175,30 @@ def _enterprise(args: argparse.Namespace) -> int:
     if not result["gates_passed"]:
         print("VALIDITY GATE FAILURE: the outcome tables are not to be read.")
         return 1
+    return _compare(args.compare, out / "results.json")
+
+
+def _playbook(args: argparse.Namespace) -> int:
+    from aftershock.studies import playbook_enterprise as pbe
+
+    out = Path(args.out)
+    try:
+        result = pbe.run_study(out, seeds=tuple(args.seeds), overwrite=args.overwrite)
+    except FileExistsError as exc:
+        print(f"error: {exc} (use --overwrite or a fresh --out)", file=sys.stderr)
+        return 2
+    for gate, info in result["gates"].items():
+        print(f"{gate} {info['name']}: {'pass' if info['passed'] else 'FAIL'}")
+        for failure in info["failures"][:5]:
+            print(f"   {failure}")
+    design = result["design"]
+    print(f"wrote {out / 'results.json'}, {out / 'RESULTS.md'} and {out / 'registry.json'} "
+          f"({design['runs']} design runs, {design['g2_reference_runs']} G2 reference runs, "
+          f"{design['lifecycle_runs']} revision-cycle runs)")
+    if not result["gates_passed"]:
+        print("VALIDITY GATE FAILURE: outcomes, predictions and the revision cycle are not "
+              "to be read.")
+        return 1
+    for key, info in result["predictions"].items():
+        print(f"{key}: {'held' if info['held'] else 'FAILED'}")
     return _compare(args.compare, out / "results.json")
