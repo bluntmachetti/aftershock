@@ -67,7 +67,11 @@ def test_the_specification_is_tracked_and_names_this_design() -> None:
 
 def test_subset_passes_every_gate(subset: dict) -> None:
     assert subset["gates_passed"], subset["gates"]
-    assert set(subset["gates"]) == {"G1", "G2", "G3", "G4", "G5", "G6"}
+    assert set(subset["gates"]) == {"G0", "G1", "G2", "G3", "G4", "G5", "G6"}
+    # every gate says how many checks it made, and none of them made none
+    runs, cells = len(subset["runs"]), 2 * 4  # (seed, arm) pairs of the one scenario
+    assert {g: info["checked"] for g, info in subset["gates"].items()} == {
+        "G0": runs, "G1": cells, "G2": cells, "G3": cells, "G4": runs, "G5": runs, "G6": 2}
     assert subset["analysis"] is not None
     assert subset["model_calls"] == 0 and subset["controllers"] == "scripted"
 
@@ -127,12 +131,87 @@ def _row(rows: list[dict], run_id: str) -> dict:
     return next(r for r in rows if r["run_id"] == run_id)
 
 
+def _cells() -> list[dict]:
+    return study.plan(SUBSET_SEEDS, SUBSET_SCENARIOS)
+
+
 def _failed(rows: list[dict]) -> set[str]:
-    return {gate for gate, info in study.check_gates(rows).items() if not info["passed"]}
+    gates = study.check_gates(rows, _cells())
+    return {gate for gate, info in gates.items() if not info["passed"]}
+
+
+ALL_GATES = {"G0", "G1", "G2", "G3", "G4", "G5", "G6"}
 
 
 def test_gates_pass_on_untouched_rows(subset: dict) -> None:
     assert _failed(_rows(subset)) == set()
+
+
+def test_no_gate_passes_without_runs(subset: dict) -> None:
+    """Gates speak for the planned design, not for whatever rows they are handed."""
+    assert _failed([]) == ALL_GATES
+    nothing = study.check_gates([], [])
+    assert {g for g, info in nothing.items() if not info["passed"]} == ALL_GATES
+    assert nothing["G0"]["failures"] == ["the design has no cells"]
+    # rows without a design are not a study either
+    unplanned = study.check_gates(_rows(subset), [])
+    assert not any(info["passed"] for info in unplanned.values())
+
+
+def test_g0_catches_missing_repeated_and_unplanned_runs(subset: dict) -> None:
+    rows = _rows(subset)
+    dropped = rows[0]["run_id"]
+    gates = study.check_gates(rows[1:], _cells())
+    assert gates["G0"]["failures"] == [f"{dropped}: planned but not measured"]
+    # nothing else is evaluated on an incomplete design, and nothing else passes
+    for gate in ALL_GATES - {"G0"}:
+        assert gates[gate]["passed"] is False
+        assert gates[gate]["failures"] == [study.NOT_EVALUATED]
+
+    assert "G0" in _failed(rows + [copy.deepcopy(rows[0])])  # measured twice
+    extra = copy.deepcopy(rows[0])
+    extra["run_id"] = "not-in-the-plan"
+    assert "G0" in _failed(rows + [extra])
+    # a whole seed missing is the case a per-row gate cannot see
+    assert _failed([r for r in rows if r["seed"] != SUBSET_SEEDS[0]]) == ALL_GATES
+
+
+def test_g0_catches_a_run_made_under_other_conditions(subset: dict) -> None:
+    for field, value in (("ownership_policy", "peer"), ("seed", 999),
+                         ("scenario", "routine-outage"),
+                         ("silence", [{"agent": "platform", "from_tick": 9}])):
+        rows = _rows(subset)
+        row = _row(rows, "integrity-shared-A-silent-seed11")
+        assert row["made_with"] == {
+            "scenario": "integrity-shared", "seed": 11, "ownership_policy": "fixed",
+            "silence": [{"agent": "platform", "from_tick": 3}]}
+        row["made_with"][field] = value
+        gates = study.check_gates(rows, _cells())
+        assert gates["G0"]["passed"] is False, field
+        assert "manifest records" in gates["G0"]["failures"][0]
+    rows = _rows(subset)
+    del _row(rows, "integrity-shared-A-silent-seed11")["made_with"]
+    assert "G0" in _failed(rows)
+    # the row itself must also be reported under its own cell
+    rows = _rows(subset)
+    _row(rows, "integrity-shared-A-silent-seed11")["arm"] = "B"
+    assert "G0" in _failed(rows)
+
+
+def test_made_with_is_read_from_the_manifest(tmp_path: Path) -> None:
+    run = run_domain(domain="enterprise", scenario="integrity-shared", controller="reference",
+                     seed=11, ticks=6, out_dir=tmp_path, run_id="r",
+                     options={"ownership_policy": "commander",
+                              "silence": [{"agent": "platform", "from_tick": 3}]})
+    row = study.measure(run.run_dir)
+    assert row["made_with"] == {
+        "scenario": "integrity-shared", "seed": 11, "ownership_policy": "commander",
+        "silence": [{"agent": "platform", "from_tick": 3}]}
+    manifest_path = run.run_dir / "run.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["options"]["ownership_policy"] = "peer"
+    manifest_path.write_text(json.dumps(manifest))
+    assert study.measure(run.run_dir)["made_with"]["ownership_policy"] == "peer"
 
 
 def test_g1_catches_a_takeover_with_the_owner_present(subset: dict) -> None:
@@ -148,6 +227,21 @@ def test_g1_catches_a_takeover_with_the_owner_present(subset: dict) -> None:
 def test_g2_catches_a_prefix_that_differs(subset: dict) -> None:
     rows = _rows(subset)
     _row(rows, "integrity-shared-C-silent-seed11")["prefix_digests"][1] = "f" * 64
+    assert _failed(rows) == {"G2"}
+
+
+def test_g2_does_not_pass_on_two_empty_prefixes(subset: dict) -> None:
+    """Two runs that recorded nothing before the loss agree about nothing."""
+    rows = _rows(subset)
+    for row in rows:
+        row["prefix_digests"] = []
+    gates = study.check_gates(rows, _cells())
+    assert gates["G2"]["passed"] is False
+    assert all("fewer than 3 ticks" in f for f in gates["G2"]["failures"])
+    assert len(gates["G2"]["failures"]) == gates["G2"]["checked"]
+    # one short prefix on one side is caught as well
+    rows = _rows(subset)
+    _row(rows, "integrity-shared-B-present-seed11")["prefix_digests"].pop()
     assert _failed(rows) == {"G2"}
 
 
@@ -320,7 +414,7 @@ def test_a_failed_gate_suppresses_the_outcome_tables(subset: dict) -> None:
     result["analysis"] = None
     result["gates_passed"] = False
     result["gates"]["G4"] = {"name": "independent verification", "passed": False,
-                             "failures": ["x: findings ['E-CHAIN']"]}
+                             "checked": 1, "failures": ["x: findings ['E-CHAIN']"]}
     text = study.render_markdown(result)
     assert "Outcomes are not tabulated" in text and "E-CHAIN" in text
     assert "Primary endpoint" not in text

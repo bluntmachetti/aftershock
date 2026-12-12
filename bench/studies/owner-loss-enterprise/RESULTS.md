@@ -4,14 +4,17 @@ Specification: `docs/studies/owner-loss-enterprise.md` (frozen before these runs
 
 ## Validity gates
 
-| gate | check | result | failures |
-|---|---|---|---|
-| G1 | no false takeover | pass | 0 |
-| G2 | prefix identity | pass | 0 |
-| G3 | channel exclusivity | pass | 0 |
-| G4 | independent verification | pass | 0 |
-| G5 | run validity | pass | 0 |
-| G6 | equal first opportunity | pass | 0 |
+| gate | check | result | checks made | failures |
+|---|---|---|---|---|
+| G0 | complete design | pass | 270 | 0 |
+| G1 | no false takeover | pass | 96 | 0 |
+| G2 | prefix identity | pass | 96 | 0 |
+| G3 | channel exclusivity | pass | 96 | 0 |
+| G4 | independent verification | pass | 270 | 0 |
+| G5 | run validity | pass | 270 | 0 |
+| G6 | equal first opportunity | pass | 24 | 0 |
+
+G0 holds the measured runs to the planned design: every planned run measured once, nothing else measured, and each run's own manifest recording the scenario, seed, ownership policy and silences of its cell. A gate that made no check has not passed.
 
 ## integrity-shared
 

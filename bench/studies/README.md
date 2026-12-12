@@ -16,9 +16,23 @@ these studies are scripted.
 | `playbook-enterprise/` (also `registry.json`, the playbook registry log) | `docs/studies/playbook-enterprise.md` | `uv run aftershock study playbook-enterprise --out /tmp/playbook-enterprise --compare bench/studies/playbook-enterprise/results.json` |
 
 `--compare` exits 0 when the regenerated `results.json` equals the recorded copy
-and 3 when it does not, naming the first value that differs. Each result
-document carries the SHA-256 of every run's evidence files, so equality of the
-documents means the runs themselves were reproduced.
+and 3 when it does not, naming the first value that differs.
+
+What equality of the documents establishes, per study:
+
+- `owner-loss-enterprise/` and `playbook-enterprise/`: every run's row carries
+  the SHA-256 of every file the run wrote except its manifest (`fixture.json`,
+  `ticks.ndjson`, `world.ndjson`, `receipts.ndjson`, `trace.ndjson`, and
+  `observations.ndjson` where recorded), so the runs themselves were reproduced
+  byte for byte. The manifest (`run.json`) is not hashed because it carries a
+  fingerprint of the source code and changes with any edit; what it says the run
+  was made with is recorded in each row and checked by gate G0.
+- `owner-loss-town/`: the 60 runs of the main comparison carry the hashes of
+  their `ticks.ndjson` and `world.ndjson`. The 158 diagnostic and reference runs
+  are compared through their measured values, not through file hashes.
+
+`aftershock resimulate` is the stricter, per-run check: it rebuilds one run from
+its recorded decisions and compares every regenerated file.
 
 A study whose validity gates fail writes no outcome tables and exits 1.
 

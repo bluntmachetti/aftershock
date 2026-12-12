@@ -203,3 +203,38 @@ re-verified under the stricter checks: every gate passes, and every recorded
 value of every original run is unchanged (only the two new verification fields
 were added to each row). The new diagnostic is reported in the results file. The
 recorded bundle was regenerated and is marked study version 2.
+
+**2. Gates held to the planned design — 2026-12-12, after a third external
+review.** What was known: every result of this study as recorded under
+amendment 1. No design choice, scenario, seed, arm, endpoint, eligibility rule or
+analysis changed, and no recorded value of any run changed.
+
+The review showed that the gates still spoke only for the rows they were handed:
+with no rows at all every gate passed; with a seed's rows removed the remaining
+ones passed; and G2 compared two tick prefixes without requiring that either had
+recorded the three ticks before the loss, so two empty prefixes were "identical".
+
+1. **Gate G0 added: complete design.** Before any other gate is read, the
+   measured runs must be exactly the planned ones: at least one cell, every
+   planned run measured once, nothing measured that was not planned, and each
+   run's own manifest recording the scenario, seed, ownership policy and
+   silences of the cell it is reported under (each row now carries that record
+   as `made_with`). When G0 fails, no other gate is evaluated and none passes.
+   The scenarios and seeds the gates loop over come from the plan, not from the
+   rows.
+2. **Every gate reports how many checks it made** (`checked`), and a gate that
+   made none has not passed.
+3. **G2 requires the full prefix.** Both runs must have recorded ticks 0–2 before
+   their digests are compared.
+4. **More files are hashed.** Each row's table of evidence hashes now also
+   covers `trace.ndjson` (and `observations.ndjson` where a run records it): every
+   file of a run except the manifest, which carries the code fingerprint and so
+   changes with any source edit. The manifest's content is covered through the
+   measured values and `made_with` instead.
+
+**Effect on the recorded results.** All 270 runs were re-run: G0–G6 pass
+(checks made: 270, 96, 96, 96, 270, 270, 24), the analysis is identical, and
+every previously recorded value of every run is unchanged. Each row gained
+`made_with` and one more file hash. The recorded bundle was regenerated and is
+marked study version 3.
+

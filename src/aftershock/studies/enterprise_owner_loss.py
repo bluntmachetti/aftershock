@@ -29,7 +29,7 @@ STUDY_ID = "owner-loss-enterprise"
 # 2: after external review. Gates G4 and G6 no longer pass on absent evidence, every
 # run's fixture is pinned to an independently regenerated hash, and an open-item
 # stale-return diagnostic was added. See the specification's amendment log.
-STUDY_VERSION = 2
+STUDY_VERSION = 3
 SPEC_PATH = "docs/studies/owner-loss-enterprise.md"
 
 DOMAIN = "enterprise"
@@ -68,7 +68,13 @@ PREFIX_TICKS = SILENT_FROM  # ticks 0..2 must be identical with and without the 
 
 WORK_KINDS = ("work.started", "work.advanced", "work.completed")
 EFFECT_KINDS = ("anchor.restored", "route.enabled")
-EVIDENCE_FILES = ("fixture.json", "ticks.ndjson", "world.ndjson", "receipts.ndjson")
+# Every file of a run except the manifest, which carries the code fingerprint and so
+# changes with any source edit. A file a run did not write (observations are optional)
+# is simply absent from that run's table.
+EVIDENCE_FILES = ("fixture.json", "ticks.ndjson", "world.ndjson", "receipts.ndjson",
+                  "trace.ndjson", "observations.ndjson")
+# What identifies a planned cell; a measured row must carry the same values.
+CELL_FIELDS = ("scenario", "arm", "seed", "silence", "group", "condition")
 
 
 # --- running --------------------------------------------------------------------------------
@@ -260,7 +266,30 @@ def measure(run_dir: Path, fixture_sha256: str | None = None) -> dict[str, Any]:
         },
         "files": {name: manifest["files"][name] for name in EVIDENCE_FILES
                   if name in manifest["files"]},
+        # What the run's own manifest says it was made with, so that a row can be
+        # held to the cell it is reported under.
+        "made_with": made_with(manifest),
     }
+
+
+def made_with(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Scenario, seed, ownership policy and silences recorded in a run's manifest."""
+    options = manifest.get("options") or {}
+    return {
+        "scenario": manifest.get("scenario_id"),
+        "seed": manifest.get("seed"),
+        "ownership_policy": options.get("ownership_policy"),
+        "silence": options.get("silence") or [],
+    }
+
+
+def condition_failures(row: dict[str, Any], expected: dict[str, Any]) -> list[str]:
+    """Why a run was not made under the conditions its cell names (empty when it was)."""
+    got = row.get("made_with")
+    if got == expected:
+        return []
+    return [f"{row.get('run_id')}: the run's manifest records {got}, the design requires "
+            f"{expected}"]
 
 
 def run_cells(cells: list[dict[str, Any]], runs_dir: Path, *, overwrite: bool = False,
@@ -324,11 +353,90 @@ def verification_failures(row: dict[str, Any]) -> list[str]:
     return out
 
 
-def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+GATE_NAMES = {
+    "G0": "complete design",
+    "G1": "no false takeover", "G2": "prefix identity", "G3": "channel exclusivity",
+    "G4": "independent verification", "G5": "run validity",
+    "G6": "equal first opportunity",
+}
+NOT_EVALUATED = "not evaluated: the measured runs are not the planned design (G0)"
+
+
+def coverage_failures(rows: list[dict[str, Any]], cells: list[dict[str, Any]],
+                      fields: tuple[str, ...]) -> list[str]:
+    """Why the measured rows are not exactly the planned design (empty when they are).
+
+    Shared by every study in this domain. A gate can only speak for the runs it was
+    given, so the design itself has to be checked first: at least one cell, every
+    planned cell measured exactly once, nothing measured that was not planned, and
+    each row measured under the conditions its cell names.
+    """
+    if not cells:
+        return ["the design has no cells"]
+    planned = Counter(c["run_id"] for c in cells)
+    measured = Counter(r.get("run_id") for r in rows)
+    out = [f"{run_id}: planned {n} times" for run_id, n in sorted(planned.items()) if n > 1]
+    out += [f"{run_id}: planned but not measured"
+            for run_id in sorted(planned) if run_id not in measured]
+    out += [f"{run_id}: measured but not planned"
+            for run_id in sorted(measured, key=str) if run_id not in planned]
+    out += [f"{run_id}: measured {n} times"
+            for run_id, n in sorted(measured.items(), key=lambda kv: str(kv[0]))
+            if n > 1 and run_id in planned]
+    by_id = {c["run_id"]: c for c in cells}
+    for row in rows:
+        cell = by_id.get(row.get("run_id"))
+        if cell is None:
+            continue
+        wrong = [f for f in fields if row.get(f) != cell.get(f)]
+        if wrong:
+            out.append(f"{row['run_id']}: measured with {wrong} = "
+                       f"{[row.get(f) for f in wrong]}, planned {[cell.get(f) for f in wrong]}")
+    return out
+
+
+def gate_report(names: dict[str, str], failures: dict[str, list[str]],
+                checked: dict[str, int]) -> dict[str, dict[str, Any]]:
+    """One entry per gate. A gate that checked nothing has not passed."""
+    report = {}
+    for gate, name in names.items():
+        problems = list(failures[gate])
+        if not problems and checked[gate] < 1:
+            problems.append("nothing was checked")
+        report[gate] = {"name": name, "passed": not problems, "checked": checked[gate],
+                        "failures": problems}
+    return report
+
+
+def check_gates(rows: list[dict[str, Any]],
+                cells: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The validity gates over ``rows``, which must be the measured ``cells`` of the plan.
+
+    ``cells`` is the design the rows are held to (``plan(...)``): the scenarios and
+    seeds come from it, never from whatever rows happen to be present.
+    """
+    failures: dict[str, list[str]] = {gate: [] for gate in GATE_NAMES}
+    checked: dict[str, int] = dict.fromkeys(GATE_NAMES, 0)
+
+    failures["G0"] = coverage_failures(rows, cells, CELL_FIELDS)
+    policies = dict(ARMS)
+    for row in rows:
+        if row.get("arm") in policies:
+            failures["G0"] += condition_failures(row, {
+                "scenario": row.get("scenario"), "seed": row.get("seed"),
+                "ownership_policy": policies[row["arm"]], "silence": row.get("silence"),
+            })
+    checked["G0"] = len(cells)
+    if failures["G0"]:
+        for gate in GATE_NAMES:
+            if gate != "G0":
+                failures[gate].append(NOT_EVALUATED)
+        return gate_report(GATE_NAMES, failures, checked)
+
     main = _index(rows)
-    scenarios = sorted({k[0] for k in main})
-    seeds = sorted({k[3] for k in main})
-    failures: dict[str, list[str]] = {f"G{i}": [] for i in range(1, 7)}
+    main_cells = [c for c in cells if c["group"] == "main"]
+    scenarios = sorted({c["scenario"] for c in main_cells})
+    seeds = sorted({c["seed"] for c in main_cells})
 
     for scenario in scenarios:
         for seed in seeds:
@@ -336,20 +444,30 @@ def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             for arm, _policy in ARMS:
                 present = main[(scenario, arm, "present", seed)]
                 silent = main[(scenario, arm, "silent", seed)]
+                checked["G1"] += 1
                 if present["ownership_changes"]:
                     failures["G1"].append(f"{present['run_id']}: ownership changed with the "
                                           "owner present")
                 if present["classes_sha256"] != reference["classes_sha256"]:
                     failures["G1"].append(f"{present['run_id']}: outcome classes differ from "
                                           "arm A with the owner present")
-                if present["prefix_digests"] != silent["prefix_digests"]:
+                checked["G2"] += 1
+                # Two empty prefixes are equal; that is not agreement about anything.
+                short = [r["run_id"] for r in (present, silent)
+                         if len(r["prefix_digests"]) != PREFIX_TICKS]
+                if short:
+                    failures["G2"].append(f"{', '.join(short)}: fewer than {PREFIX_TICKS} "
+                                          "ticks recorded before the loss")
+                elif present["prefix_digests"] != silent["prefix_digests"]:
                     failures["G2"].append(f"{silent['run_id']}: ticks 0-{PREFIX_TICKS - 1} "
                                           "differ from the owner-present run")
+                checked["G3"] += 1
                 allowed = ARM_MECHANISM[arm]
                 seen = sorted({c["mechanism"] for c in silent["ownership_changes"]})
                 if [m for m in seen if m != allowed]:
                     failures["G3"].append(f"{silent['run_id']}: ownership changed through "
                                           f"{seen}, arm allows {allowed}")
+            checked["G6"] += 1
             takeovers = {
                 arm: (main[(scenario, arm, "silent", seed)]["takeover_tick"],
                       main[(scenario, arm, "silent", seed)]["replacement_first_work_tick"])
@@ -367,19 +485,13 @@ def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 failures["G6"].append(f"{scenario} seed {seed}: (takeover tick, first work "
                                       f"tick) differs by arm: {takeovers}")
     for row in rows:
+        checked["G4"] += 1
         failures["G4"].extend(verification_failures(row))
+        checked["G5"] += 1
         if row["validity"]["verdict"] != "valid":
             failures["G5"].append(f"{row['run_id']}: {row['validity']['verdict']} "
                                   f"{row['validity']['problems']}")
-    names = {
-        "G1": "no false takeover", "G2": "prefix identity", "G3": "channel exclusivity",
-        "G4": "independent verification", "G5": "run validity",
-        "G6": "equal first opportunity",
-    }
-    return {
-        gate: {"name": names[gate], "passed": not problems, "failures": problems}
-        for gate, problems in failures.items()
-    }
+    return gate_report(GATE_NAMES, failures, checked)
 
 
 # --- analysis -------------------------------------------------------------------------------
@@ -526,7 +638,7 @@ def run_study(out_dir: Path, *, seeds: tuple[int, ...] = SEEDS,
     out_dir = Path(out_dir)
     cells = plan(seeds, scenarios)
     rows = run_cells(cells, out_dir / "runs", overwrite=overwrite, progress=progress)
-    gates = check_gates(rows)
+    gates = check_gates(rows, cells)
     result = {
         "study": STUDY_ID,
         "study_version": STUDY_VERSION,
@@ -592,15 +704,19 @@ def render_markdown(result: dict[str, Any]) -> str:
         "",
         "## Validity gates",
         "",
-        "| gate | check | result | failures |",
-        "|---|---|---|---|",
+        "| gate | check | result | checks made | failures |",
+        "|---|---|---|---|---|",
     ]
     for gate, info in result["gates"].items():
         lines.append(f"| {gate} | {info['name']} | {'pass' if info['passed'] else 'FAIL'} | "
-                     f"{len(info['failures'])} |")
+                     f"{info['checked']} | {len(info['failures'])} |")
     for gate, info in result["gates"].items():
         for failure in info["failures"][:10]:
             lines.append(f"- {gate}: {failure}")
+    lines += ["", "G0 holds the measured runs to the planned design: every planned run "
+                  "measured once, nothing else measured, and each run's own manifest "
+                  "recording the scenario, seed, ownership policy and silences of its "
+                  "cell. A gate that made no check has not passed."]
     if result["analysis"] is None:
         lines += ["", "**A validity gate failed. Outcomes are not tabulated; the affected "
                       "runs are invalid until the cause is fixed.**"]

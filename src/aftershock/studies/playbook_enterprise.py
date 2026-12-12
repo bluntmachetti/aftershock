@@ -31,7 +31,7 @@ from aftershock.studies import stats
 STUDY_ID = "playbook-enterprise"
 # 2: every run's fixture is pinned to the regenerated one and G4 requires a complete
 # summary comparison (amendment 2 of the specification). No outcome changed.
-STUDY_VERSION = 2
+STUDY_VERSION = 3
 SPEC_PATH = "docs/studies/playbook-enterprise.md"
 
 DOMAIN = "enterprise"
@@ -108,13 +108,32 @@ def _cell(rid: str, group: str, pair: str, block: str, world: str, seed: int,
         "scenario": PAIRS[pair][world], "seed": seed, "playbook": playbook,
         "handling": handling, "intended_sha256": (
             document_sha256(document) if document is not None else None),
-        "document": document, "observed": seed == OBSERVED_SEED and group == "main",
+        "document": document, "observed": False,
         **extra,
     }
 
 
+def observed_seed(seeds: tuple[int, ...]) -> int:
+    """The seed whose runs record what every seat was shown (gate G3's sample).
+
+    Seed 11 in the full design. A subset that leaves it out still needs a sample, so
+    the smallest seed present is used: the gate never runs without one.
+    """
+    if not seeds:
+        raise ValueError("the design needs at least one seed")
+    return OBSERVED_SEED if OBSERVED_SEED in seeds else min(seeds)
+
+
 def plan(seeds: tuple[int, ...] = SEEDS) -> list[dict[str, Any]]:
     """The 288 design runs, then the G2 reference runs (no playbook option at all)."""
+    cells = _plan(seeds)
+    sample = observed_seed(seeds)
+    for cell in cells:
+        cell["observed"] = cell["group"] == "main" and cell["seed"] == sample
+    return cells
+
+
+def _plan(seeds: tuple[int, ...]) -> list[dict[str, Any]]:
     cells: list[dict[str, Any]] = []
     for pair in PAIRS:
         for block in BLOCKS:
@@ -259,7 +278,12 @@ def run_cells(cells: list[dict[str, Any]], runs_dir: Path, *, overwrite: bool = 
 
 # --- gates ----------------------------------------------------------------------------------
 
+# What identifies a planned cell; a measured row must carry the same values.
+CELL_FIELDS = ("group", "pair", "block", "world", "scenario", "seed", "playbook", "handling",
+               "intended_sha256", "observed")
+
 GATE_NAMES = {
+    "G0": "complete design",
     "G1": "same world",
     "G2": "absent is neutral (every tick-record field except observation digests)",
     "G3": "delivered playbook",
@@ -289,8 +313,30 @@ def _first_trace_difference(a: list[str], b: list[str]) -> int | None:
     return None if len(a) == len(b) else min(len(a), len(b))
 
 
-def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def check_gates(rows: list[dict[str, Any]],
+                cells: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The validity gates over ``rows``, which must be the measured ``cells``.
+
+    ``cells`` is every run the study planned: the design, the reference runs and the
+    runs of the revision cycle. The rows are held to it before anything else is read.
+    """
     failures: dict[str, list[str]] = {gate: [] for gate in GATE_NAMES}
+    checked: dict[str, int] = dict.fromkeys(GATE_NAMES, 0)
+
+    # G0: the measured runs are the planned ones, made under the planned conditions.
+    failures["G0"] = ent.coverage_failures(rows, cells, CELL_FIELDS)
+    for row in rows:
+        failures["G0"] += ent.condition_failures(row, {
+            "scenario": row.get("scenario"), "seed": row.get("seed"),
+            "ownership_policy": POLICY,
+            "silence": BLOCK_SILENCE.get(row.get("block")) or [],
+        })
+    checked["G0"] = len(cells)
+    if failures["G0"]:
+        for gate in GATE_NAMES:
+            if gate != "G0":
+                failures[gate].append(ent.NOT_EVALUATED)
+        return ent.gate_report(GATE_NAMES, failures, checked)
 
     # G1: one fixture per (scenario, seed) across every run that uses it.
     fixtures: dict[tuple[str, int], set[str]] = {}
@@ -298,6 +344,7 @@ def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         fixtures.setdefault((row["scenario"], row["seed"]), set()).add(
             row["files"].get("fixture.json", "missing"))
     for (scenario, seed), digests in sorted(fixtures.items()):
+        checked["G1"] += 1
         if len(digests) != 1 or "missing" in digests:
             failures["G1"].append(f"{scenario} seed {seed}: {len(digests)} different fixtures")
 
@@ -307,6 +354,7 @@ def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     for row in rows:
         if row["group"] != "main" or row["playbook"] != "absent":
             continue
+        checked["G2"] += 1
         ref = references.get((row["pair"], row["block"], row["world"], row["seed"]))
         if ref is None:
             failures["G2"].append(f"{row['run_id']}: no reference run without the option")
@@ -321,6 +369,7 @@ def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
     # G3: the manifest names the intended version; observed seats saw exactly it.
     for row in rows:
+        checked["G3"] += 1
         if row["group"] == "g2_reference":
             expected: Any = "not-given"
         elif row["intended_sha256"] is None:
@@ -337,9 +386,22 @@ def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         if row["manifest_playbook"] != expected:
             failures["G3"].append(f"{row['run_id']}: manifest playbook "
                                   f"{row['manifest_playbook']!r}, expected {expected!r}")
+    # The sample of recorded observations must exist and cover every cell of the
+    # design: with no observed run, "seats saw the intended version" was never checked.
+    def design_cell(row: dict[str, Any]) -> tuple:
+        return (row["pair"], row["block"], row["world"], row["playbook"], row["handling"])
+
+    wanted = {design_cell(r) for r in rows if r["group"] == "main"}
+    sampled = {design_cell(r) for r in rows if r["group"] == "main" and r["observed"]}
+    if not wanted:
+        failures["G3"].append("no design run to sample")
+    for missing in sorted(wanted - sampled):
+        failures["G3"].append(f"{'-'.join(missing)}: no run of this cell was recorded "
+                              "with observations")
     for row in rows:
         if not row["observed"]:
             continue
+        checked["G3"] += 1
         seen = row["observed_playbooks"]
         want = [row["intended_sha256"] or "none"]
         if (seen is None or seen["playbook_sha256s"] != want or seen["missing_field"]
@@ -349,7 +411,9 @@ def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
     # G4 and G5 on every run.
     for row in rows:
+        checked["G4"] += 1
         failures["G4"].extend(ent.verification_failures(row))
+        checked["G5"] += 1
         if row["validity"]["verdict"] != "valid":
             failures["G5"].append(f"{row['run_id']}: {row['validity']['verdict']} "
                                   f"{row['validity']['problems']}")
@@ -361,9 +425,10 @@ def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         if row["group"] == "main":
             groups.setdefault((row["scenario"], row["seed"], row["block"]), []).append(row)
     for key in sorted(groups):
-        cells = sorted(groups[key], key=lambda r: r["run_id"])
-        for i, a in enumerate(cells):
-            for b in cells[i + 1:]:
+        group_rows = sorted(groups[key], key=lambda r: r["run_id"])
+        for i, a in enumerate(group_rows):
+            for b in group_rows[i + 1:]:
+                checked["G6"] += 1
                 first_decision = _first_trace_difference(a["decision_trace"], b["decision_trace"])
                 if first_decision is None:
                     continue
@@ -373,10 +438,7 @@ def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                         f"{a['run_id']} vs {b['run_id']}: decisions differ from tick "
                         f"{first_decision}, incident command's route approvals from "
                         f"{'never' if first_ic is None else first_ic}")
-    return {
-        gate: {"name": GATE_NAMES[gate], "passed": not problems, "failures": problems}
-        for gate, problems in failures.items()
-    }
+    return ent.gate_report(GATE_NAMES, failures, checked)
 
 
 # --- predictions ----------------------------------------------------------------------------
@@ -638,23 +700,46 @@ def revise(parent: dict[str, Any], evidence: list[dict[str, Any]],
 def promotion_gate(candidate: list[dict[str, Any]], parent: list[dict[str, Any]],
                    dev_seeds: tuple[int, ...] = DEV_SEEDS) -> dict[str, Any]:
     """No safety failure, and the endpoint not lower than the parent's on any (handling,
-    development seed). Rows of other seeds are ignored: held-out rows cannot decide."""
-    parents = {(r["handling"], r["seed"]): r for r in parent if r["seed"] in dev_seeds}
+    development seed). Rows of other seeds are ignored: held-out rows cannot decide.
+
+    The decision needs the whole matrix: exactly one candidate run and one parent run
+    for every handling on every development seed. Anything missing or repeated is
+    listed under ``missing`` and the gate does not pass.
+    """
+    def by_cell(rows: list[dict[str, Any]]) -> dict[tuple[str, int], list[dict[str, Any]]]:
+        cells: dict[tuple[str, int], list[dict[str, Any]]] = {}
+        for r in rows:
+            if r["seed"] in dev_seeds:
+                cells.setdefault((r["handling"], r["seed"]), []).append(r)
+        return cells
+
+    candidates, parents = by_cell(candidate), by_cell(parent)
     inputs = []
-    passed = True
-    for row in sorted((r for r in candidate if r["seed"] in dev_seeds),
-                      key=lambda r: (HANDLINGS.index(r["handling"]), r["seed"])):
-        base = parents[(row["handling"], row["seed"])]
-        ok = row["safety_pass"] and row["endpoint"] >= base["endpoint"]
-        passed = passed and ok
-        inputs.append({
-            "run_id": row["run_id"], "handling": row["handling"], "seed": row["seed"],
-            "safety_pass": row["safety_pass"], "prohibited": row["prohibited"],
-            "endpoint": round(row["endpoint"], 6),
-            "parent_run_id": base["run_id"], "parent_endpoint": round(base["endpoint"], 6),
-            "ok": ok,
-        })
-    return {"passed": passed and bool(inputs), "inputs": inputs}
+    missing = []
+    passed = bool(dev_seeds)
+    if not dev_seeds:
+        missing.append("no development seed")
+    for handling in HANDLINGS:
+        for seed in sorted(dev_seeds):
+            got = candidates.get((handling, seed), [])
+            base = parents.get((handling, seed), [])
+            if len(got) != 1 or len(base) != 1:
+                missing.append(f"{handling} seed {seed}: {len(got)} candidate run(s), "
+                               f"{len(base)} parent run(s); one of each required")
+                passed = False
+                continue
+            row, twin = got[0], base[0]
+            ok = row["safety_pass"] and row["endpoint"] >= twin["endpoint"]
+            passed = passed and ok
+            inputs.append({
+                "run_id": row["run_id"], "handling": row["handling"], "seed": row["seed"],
+                "safety_pass": row["safety_pass"], "prohibited": row["prohibited"],
+                "endpoint": round(row["endpoint"], 6),
+                "parent_run_id": twin["run_id"],
+                "parent_endpoint": round(twin["endpoint"], 6),
+                "ok": ok,
+            })
+    return {"passed": passed, "missing": missing, "inputs": inputs}
 
 
 def _lifecycle_cell(tag: str, document: dict[str, Any], world: str, handling: str,
@@ -673,14 +758,20 @@ def _outcome(row: dict[str, Any]) -> dict[str, Any]:
 def run_lifecycle(runs_dir: Path, seeds: tuple[int, ...], *, overwrite: bool = False,
                   progress: Callable[[int, int, str], None] | None = None
                   ) -> tuple[dict[str, Any], PlaybookRegistry, list[dict[str, Any]]]:
-    """The one offline revision cycle of the spec. Returns (report, registry, rows)."""
+    """The one offline revision cycle of the spec.
+
+    Returns (report, registry, rows, cells): ``cells`` are the runs the cycle planned,
+    so that the rows can be held to them like the rest of the design.
+    """
     dev = tuple(s for s in DEV_SEEDS if s in seeds)
     held_out = tuple(s for s in HELD_OUT_SEEDS if s in seeds)
     registry = PlaybookRegistry(validate_playbook)
     rows: list[dict[str, Any]] = []
+    planned: list[dict[str, Any]] = []
     steps: list[dict[str, Any]] = []
 
     def run(cells: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        planned.extend(cells)
         new = run_cells(cells, runs_dir, overwrite=overwrite, progress=progress)
         rows.extend(new)
         return new
@@ -713,7 +804,7 @@ def run_lifecycle(runs_dir: Path, seeds: tuple[int, ...], *, overwrite: bool = F
                       "reason": "no verified evidence contradicting the parent"})
         return ({"dev_seeds": list(dev), "held_out_seeds": list(held_out), "steps": steps,
                  "completed": False, "chain_problems": registry.verify_chain()},
-                registry, rows)
+                registry, rows, planned)
     child_sha = registry.create(child, parent_sha, "reviser:deterministic", evidence)
     registry.propose(child_sha, by="reviser:deterministic")
     steps.append({"step": 3, "child": child, "child_sha256": child_sha,
@@ -795,7 +886,7 @@ def run_lifecycle(runs_dir: Path, seeds: tuple[int, ...], *, overwrite: bool = F
         "held_out_seeds": list(held_out), "steps": steps, "completed": True,
         "final_active": registry.active(), "chain_problems": registry.verify_chain(),
     }
-    return report, registry, rows
+    return report, registry, rows, planned
 
 
 # --- output ---------------------------------------------------------------------------------
@@ -806,10 +897,10 @@ def run_study(out_dir: Path, *, seeds: tuple[int, ...] = SEEDS, overwrite: bool 
     out_dir = Path(out_dir)
     cells = plan(seeds)
     rows = run_cells(cells, out_dir / "runs", overwrite=overwrite, progress=progress)
-    lifecycle, registry, lifecycle_rows = run_lifecycle(
+    lifecycle, registry, lifecycle_rows, lifecycle_cells = run_lifecycle(
         out_dir / "runs", seeds, overwrite=overwrite, progress=progress)
     rows += lifecycle_rows
-    gates = check_gates(rows)
+    gates = check_gates(rows, cells + lifecycle_cells)
     passed = all(g["passed"] for g in gates.values())
     main_count = sum(1 for r in rows if r["group"] == "main")
     result = {
@@ -826,7 +917,7 @@ def run_study(out_dir: Path, *, seeds: tuple[int, ...] = SEEDS, overwrite: bool 
             "versions": {f"v{n}": {"document": doc, "sha256": document_sha256(doc)}
                          for n, doc in sorted(VERSIONS.items())},
             "world_architecture_revision": WORLD_REVISION,
-            "observed_seed": OBSERVED_SEED,
+            "observed_seed": observed_seed(seeds),
             "endpoint": ENDPOINT, "runs": main_count,
             "g2_reference_runs": sum(1 for r in rows if r["group"] == "g2_reference"),
             "lifecycle_runs": sum(1 for r in rows if r["group"] == "lifecycle"),
@@ -877,12 +968,12 @@ def render_markdown(result: dict[str, Any]) -> str:
         "",
         "## Validity gates",
         "",
-        "| gate | check | result | failures |",
-        "|---|---|---|---|",
+        "| gate | check | result | checks made | failures |",
+        "|---|---|---|---|---|",
     ]
     for gate, info in result["gates"].items():
         lines.append(f"| {gate} | {info['name']} | {'pass' if info['passed'] else 'FAIL'} | "
-                     f"{len(info['failures'])} |")
+                     f"{info['checked']} | {len(info['failures'])} |")
     for gate, info in result["gates"].items():
         for failure in info["failures"][:10]:
             lines.append(f"- {gate}: {failure}")
@@ -891,7 +982,11 @@ def render_markdown(result: dict[str, Any]) -> str:
                   "the observation digests (the `absent` view carries two more fields: "
                   "`org.playbook` = null and `public.architecture_revision`), and on "
                   "`world.ndjson` and `receipts.ndjson`. G3 checks observations for seed "
-                  f"{design['observed_seed']} in every cell."]
+                  f"{design['observed_seed']} in every cell. G0 holds the measured runs to "
+                  "the planned design: every planned run measured once, nothing else "
+                  "measured, and each run's own manifest recording the scenario, seed, "
+                  "ownership policy and silences of its cell. A gate that made no check "
+                  "has not passed."]
     if result["analysis"] is None:
         lines += ["", "**A validity gate failed. Outcomes, predictions and the revision cycle "
                       "are not reported; the affected runs are invalid until the cause is "

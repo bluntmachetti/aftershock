@@ -58,6 +58,17 @@ def test_plan_is_the_frozen_design() -> None:
     references = [c for c in cells if c["group"] == "g2_reference"]
     assert all("playbook" not in study._options(c) for c in references)
     assert all(not c["observed"] for c in references)
+
+
+def test_a_subset_without_seed_11_still_records_an_observation_sample() -> None:
+    assert study.observed_seed(study.SEEDS) == study.OBSERVED_SEED == 11
+    assert study.observed_seed((42, 23)) == 23
+    with pytest.raises(ValueError, match="at least one seed"):
+        study.observed_seed(())
+    cells = [c for c in study.plan((23, 42)) if c["group"] == "main"]
+    observed = [c for c in cells if c["observed"]]
+    assert {c["seed"] for c in observed} == {23}
+    assert len(observed) == len(cells) // 2 == 48  # every cell of the design, once
     assert study.PAIRS == {
         "base": {"stable": "integrity-independent", "changed": "integrity-shared"},
         "long": {"stable": "integrity-independent-long", "changed": "integrity-shared-long"}}
@@ -86,7 +97,14 @@ def test_the_specification_is_tracked_and_names_this_design() -> None:
 
 def test_subset_passes_every_gate(subset: dict) -> None:
     assert subset["gates_passed"], subset["gates"]
-    assert set(subset["gates"]) == {"G1", "G2", "G3", "G4", "G5", "G6"}
+    assert set(subset["gates"]) == {"G0", "G1", "G2", "G3", "G4", "G5", "G6"}
+    runs = len(subset["runs"])
+    checked = {g: info["checked"] for g, info in subset["gates"].items()}
+    assert checked["G0"] == checked["G4"] == checked["G5"] == runs
+    assert checked["G1"] == 4 * 2            # scenarios x seeds
+    assert checked["G2"] == 2 * 2 * 2 * 2 * 2  # absent cells: pair, block, world, handling, seed
+    assert checked["G3"] == runs + 48        # every manifest, plus the observed sample
+    assert checked["G6"] > 0
     assert subset["model_calls"] == 0 and subset["controllers"] == "scripted"
     assert subset["predictions"] is not None and subset["analysis"] is not None
     assert set(subset["predictions"]) == {f"P{i}" for i in range(1, 7)}
@@ -146,42 +164,113 @@ def _row(rows: list[dict], run_id: str) -> dict:
     return next(r for r in rows if r["run_id"] == run_id)
 
 
-def _failed(rows: list[dict]) -> set[str]:
-    return {gate for gate, info in study.check_gates(rows).items() if not info["passed"]}
+ALL_GATES = {"G0", "G1", "G2", "G3", "G4", "G5", "G6"}
+
+
+def _cells(subset: dict) -> list[dict]:
+    """The planned design, plus the revision-cycle runs as the untouched study ran them
+    (the cycle plans its runs as it goes, so its cells are read back from its rows)."""
+    lifecycle = [{key: row[key] for key in ("run_id", *study.CELL_FIELDS)}
+                 for row in subset["runs"] if row["group"] == "lifecycle"]
+    return study.plan(SUBSET_SEEDS) + lifecycle
+
+
+def _gates(subset: dict, rows: list[dict]) -> dict:
+    return study.check_gates(rows, _cells(subset))
+
+
+def _failed(subset: dict, rows: list[dict]) -> set[str]:
+    return {gate for gate, info in _gates(subset, rows).items() if not info["passed"]}
 
 
 def test_gates_pass_on_untouched_rows(subset: dict) -> None:
-    assert _failed(_rows(subset)) == set()
+    assert _failed(subset, _rows(subset)) == set()
+
+
+def test_no_gate_passes_without_runs(subset: dict) -> None:
+    assert _failed(subset, []) == ALL_GATES
+    nothing = study.check_gates([], [])
+    assert {g for g, info in nothing.items() if not info["passed"]} == ALL_GATES
+    assert nothing["G0"]["failures"] == ["the design has no cells"]
+
+
+def test_g0_catches_an_incomplete_design(subset: dict) -> None:
+    rows = _rows(subset)
+    # a whole seed gone, including the observed one: the case a per-row gate cannot see
+    without_11 = [r for r in rows if r["seed"] != 11]
+    gates = _gates(subset, without_11)
+    assert gates["G0"]["passed"] is False
+    assert any("planned but not measured" in f for f in gates["G0"]["failures"])
+    for gate in ALL_GATES - {"G0"}:
+        assert gates[gate]["failures"] == [study.ent.NOT_EVALUATED]
+    assert "G0" in _failed(subset, rows + [copy.deepcopy(rows[0])])
+    # a revision-cycle run missing is caught the same way
+    lifecycle_id = next(r["run_id"] for r in rows if r["group"] == "lifecycle")
+    assert "G0" in _failed(subset, [r for r in rows if r["run_id"] != lifecycle_id])
+
+
+def test_g0_catches_a_run_made_under_other_conditions(subset: dict) -> None:
+    rows = _rows(subset)
+    row = _row(rows, "base-owner-silent-changed-obsolete-trust-seed11")
+    assert row["made_with"] == {
+        "scenario": "integrity-shared", "seed": 11, "ownership_policy": "peer",
+        "silence": [{"agent": "platform", "from_tick": 3}]}
+    row["made_with"]["silence"] = []
+    assert _failed(subset, rows) == ALL_GATES
+    rows = _rows(subset)
+    _row(rows, "base-responding-stable-current-check-seed42")["made_with"][
+        "ownership_policy"] = "fixed"
+    assert "G0" in _failed(subset, rows)
+
+
+def test_g3_does_not_pass_without_an_observation_sample(subset: dict) -> None:
+    """Rows that claim no run was observed leave 'seats saw it' unchecked."""
+    rows = _rows(subset)
+    cells = _cells(subset)
+    for item in rows + cells:
+        item["observed"] = False
+    gates = study.check_gates(rows, cells)
+    assert gates["G0"]["passed"] is True
+    assert gates["G3"]["passed"] is False
+    assert len([f for f in gates["G3"]["failures"]
+                if "no run of this cell was recorded with observations" in f]) == 48
+    # one cell of the design left out of the sample is enough
+    rows, cells = _rows(subset), _cells(subset)
+    for item in rows + cells:
+        if item["run_id"] == "long-responding-stable-absent-trust-seed11":
+            item["observed"] = False
+    assert {g for g, info in study.check_gates(rows, cells).items()
+            if not info["passed"]} == {"G3"}
 
 
 def test_g1_catches_a_different_fixture(subset: dict) -> None:
     rows = _rows(subset)
     _row(rows, "long-owner-silent-stable-current-trust-seed42")["files"]["fixture.json"] = "0" * 64
-    assert _failed(rows) == {"G1"}
+    assert _failed(subset, rows) == {"G1"}
 
 
 def test_g2_catches_an_absent_run_that_is_not_neutral(subset: dict) -> None:
     rows = _rows(subset)
     _row(rows, "base-owner-silent-changed-absent-trust-seed42")[
         "ticks_digest_except_observations"] = "f" * 64
-    assert _failed(rows) == {"G2"}
+    assert _failed(subset, rows) == {"G2"}
     rows = _rows(subset)
     _row(rows, "long-responding-stable-absent-check-seed11")["files"]["world.ndjson"] = "e" * 64
-    assert _failed(rows) == {"G2"}
+    assert _failed(subset, rows) == {"G2"}
 
 
 def test_g3_catches_a_wrong_or_unequal_playbook(subset: dict) -> None:
     rows = _rows(subset)
     _row(rows, "base-responding-stable-obsolete-trust-seed42")["manifest_playbook"][
         "sha256"] = study.document_sha256(study.V1)
-    assert _failed(rows) == {"G3"}
+    assert _failed(subset, rows) == {"G3"}
     rows = _rows(subset)
     _row(rows, "long-responding-changed-current-check-seed11")["observed_playbooks"][
         "playbook_sha256s"].append("none")
-    assert _failed(rows) == {"G3"}
+    assert _failed(subset, rows) == {"G3"}
     rows = _rows(subset)
     _row(rows, "base-responding-changed-absent-trust-seed11")["manifest_playbook"] = "not-given"
-    assert _failed(rows) == {"G3"}
+    assert _failed(subset, rows) == {"G3"}
 
 
 def test_g4_and_g5_catch_verifier_findings_and_invalid_runs(subset: dict) -> None:
@@ -190,32 +279,32 @@ def test_g4_and_g5_catch_verifier_findings_and_invalid_runs(subset: dict) -> Non
                               ("obligation_mismatches", ["o-004"])):
         rows = _rows(subset)
         _row(rows, "lifecycle-wrong-changed-check-seed11")["verifier"][field_name] = value
-        assert _failed(rows) == {"G4"}
+        assert _failed(subset, rows) == {"G4"}
     rows = _rows(subset)
     _row(rows, "base-responding-changed-obsolete-trust-seed11")["validity"] = {
         "verdict": "invalid", "problems": ["MISSING_FEEDBACK"]}
-    assert _failed(rows) == {"G5"}
+    assert _failed(subset, rows) == {"G5"}
 
 
 def test_g6_catches_decisions_that_diverge_before_the_approval_rule(subset: dict) -> None:
     rows = _rows(subset)
     row = _row(rows, "base-responding-changed-obsolete-check-seed11")
     row["decision_trace"][1] = "0" * 16  # obsolete+check approves nothing differently
-    assert _failed(rows) == {"G6"}
+    assert _failed(subset, rows) == {"G6"}
     rows = _rows(subset)
     row = _row(rows, "base-responding-stable-current-trust-seed42")
     absent = _row(rows, "base-responding-stable-absent-trust-seed42")
     assert [0, "secondary"] in row["ic_route_approvals"]  # approves at tick 0 in that cell
     # decisions still differ from tick 0, but the approval rule no longer explains it
     row["ic_route_approvals"] = copy.deepcopy(absent["ic_route_approvals"])
-    assert _failed(rows) == {"G6"}
+    assert _failed(subset, rows) == {"G6"}
 
 
 def test_a_failed_gate_suppresses_outcomes_predictions_and_lifecycle(subset: dict) -> None:
     result = copy.deepcopy(subset)
     result.update(analysis=None, predictions=None, lifecycle=None, gates_passed=False)
     result["gates"]["G4"] = {"name": "independent verification", "passed": False,
-                             "failures": ["x: findings ['E-CHAIN']"]}
+                             "checked": 1, "failures": ["x: findings ['E-CHAIN']"]}
     text = study.render_markdown(result)
     assert "are not reported" in text and "E-CHAIN" in text
     assert "Outcomes by cell" not in text and "Predictions" not in text
@@ -265,6 +354,29 @@ def test_promotion_gate_ignores_held_out_seeds(subset: dict) -> None:
         if r["seed"] == 11 and r["handling"] == "check":
             r["endpoint"] -= 0.1
     assert study.promotion_gate(worse, parent, (11,))["passed"] is False
+
+
+def test_promotion_gate_needs_the_whole_matrix(subset: dict) -> None:
+    rows = [r for r in subset["runs"] if r["group"] == "lifecycle" and r["world"] == "changed"]
+    child = [r for r in rows if r["playbook"] == "child"]
+    parent = [r for r in rows if r["playbook"] == "parent"]
+    full = study.promotion_gate(child, parent, (11,))
+    assert full["passed"] is True and full["missing"] == []
+    assert [(x["handling"], x["seed"]) for x in full["inputs"]] == [("trust", 11), ("check", 11)]
+
+    # one handling of the candidate missing: the rows that remain all look fine
+    partial = study.promotion_gate([r for r in child if r["handling"] == "check"], parent, (11,))
+    assert partial["passed"] is False
+    assert partial["missing"] == [
+        "trust seed 11: 0 candidate run(s), 1 parent run(s); one of each required"]
+    # the parent's side missing, a repeated run, no rows, and no development seed
+    assert study.promotion_gate(child, [], (11,))["passed"] is False
+    assert study.promotion_gate(child + copy.deepcopy(child), parent, (11,))["passed"] is False
+    assert study.promotion_gate([], [], (11,))["passed"] is False
+    empty = study.promotion_gate(child, parent, ())
+    assert empty["passed"] is False and empty["missing"] == ["no development seed"]
+    # a development seed with no runs at all
+    assert study.promotion_gate(child, parent, (11, 23))["passed"] is False
 
 
 def test_revision_cycle_promotes_rejects_and_rolls_back(subset: dict,

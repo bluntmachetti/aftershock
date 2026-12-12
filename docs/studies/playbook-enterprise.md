@@ -243,3 +243,41 @@ predictions or their checks changed, and no recorded value of any run changed.
 All 393 runs were re-run: every gate passes, every prediction holds, and the
 only change to the result file is two added verification fields per run and the
 study version (2).
+
+**3. Gates held to the planned design — 2026-12-12, after a third external
+review.** What was known: every result of this study as recorded under
+amendment 2. Nothing in the design, the playbooks, the seeds, the predictions or
+their thresholds changed, and no recorded value of any run changed.
+
+The review showed that the gates still spoke only for the rows they were handed:
+with no rows every gate passed, and with every seed-11 row removed G3 passed
+although seed 11 was the only seed whose runs recorded what seats were shown.
+The promotion gate of the revision cycle required some inputs but not the whole
+handling × development-seed matrix.
+
+1. **Gate G0 added: complete design**, shared with the owner-loss study
+   (its amendment 2): every planned run — design, reference and revision-cycle
+   runs — measured exactly once, nothing else measured, and each run's manifest
+   recording the scenario, seed, ownership policy and silences of its cell. When
+   G0 fails no other gate is evaluated.
+2. **Every gate reports how many checks it made**; a gate that made none has not
+   passed.
+3. **G3 needs its sample.** The runs recorded with observations must cover every
+   cell of the design (pair × block × world × playbook × handling). The sample is
+   still seed 11; a run of the study on a subset of seeds that leaves 11 out uses
+   the smallest seed present instead, so the gate is never without one. The
+   recorded study uses all six seeds and is unaffected.
+4. **The promotion gate needs the whole matrix**: exactly one candidate run and
+   one parent run for each handling on each development seed. Anything missing
+   or repeated is listed and the gate does not pass.
+5. **More files are hashed**: `trace.ndjson`, and `observations.ndjson` for the
+   observed runs, in addition to the four evidence files.
+
+**Effect on the recorded results.** All 393 runs were re-run: G0–G6 pass
+(checks made: 393, 24, 96, 441, 393, 393, 720), all six predictions hold, the
+analysis, the predictions and the registry log are identical, and every
+previously recorded value of every run is unchanged. Each row gained `made_with`
+and the additional file hashes; the two promotion decisions gained an empty
+`missing` list. The recorded bundle was regenerated and is marked study
+version 3.
+
