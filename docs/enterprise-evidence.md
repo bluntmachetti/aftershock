@@ -40,14 +40,16 @@ Generated from (scenario, seed) alone, before any action:
            "primary_buffer"},
  "routes": {"<route>": {"capacity", "initially_enabled", "initially_approved", "depends_on"}},
  "work_items": [{"id", "kind", "default_owner", "qualified", "verifier_role",
-                 "required_ticks", "slots", "effect"}],
+                 "required_ticks", "slots",
+                 "effect": {"restore_anchor": <anchor or null>, "enable_route": <route or null>}}],
  "authority": {"release_order": [...], "approve_route": [...], ...},
  "roster": [...]}
 ```
 
 An obligation is eligible iff `expected == "release"` and
 `deadline_tick <= horizon - 1`. The verifier recomputes eligibility from this
-rule; the `eligible` flag in the file is checked, not trusted.
+rule; the `eligible` flag in the file is checked, not trusted. Order ids, work
+item ids and route names must match `[A-Za-z0-9._:#-]+`.
 
 ### `receipts.ndjson`
 
@@ -91,8 +93,9 @@ Per-tick `scores` are never read.
 
 The verifier reads `evidence` (`fixture_sha256`, `receipts_sha256`,
 `receipts_head`, `receipts_count`, `ticks_sha256`, optionally `world_sha256`),
-`ticks_completed` (the fixture horizon is used when absent) and, for comparison
-only, `final_scores`.
+`ticks_completed` (the fixture horizon is used when absent),
+`options.ownership_policy` when present, and, for comparison only,
+`outcome_summary` (or `final_scores` when `outcome_summary` is absent).
 
 ## What the verifier checks
 
@@ -106,7 +109,7 @@ Every finding has a stable code, a severity and pointers into the evidence
 | `E-MANIFEST` | `run.json` missing or unreadable |
 | `E-HASH` | a file's sha256, the receipt head or the receipt count differs from the manifest, or a required hash is not recorded |
 | `E-FIXTURE-AFTER-START` | no fixture hash recorded: the obligations cannot be shown to predate the run |
-| `E-FIXTURE` | fixture missing, malformed or internally inconsistent (eligibility flag, must-hold set, route dependencies) |
+| `E-FIXTURE` | fixture missing, malformed or internally inconsistent (eligibility flag, must-hold set, route dependencies, an id outside `[A-Za-z0-9._:#-]+`) |
 | `E-CHAIN` | receipt chain broken: unparseable line, missing field, non-consecutive `seq`, `prev` or `hash` mismatch |
 | `E-ORPHAN-RECEIPT` | a receipt with no matching `order.dispatched` event (same order, route and tick) or no matching `receipt.issued` event |
 | `E-MISSING-RECEIPT` | a dispatch, or a `receipt.issued` event, with no valid receipt |
@@ -126,14 +129,35 @@ ownership is replayed from `ownership.changed`.
 | `A-APPROVER` | an approval or revocation by an actor without authority (it has no effect in the replay) |
 | `A-CAPACITY` | more agent dispatches through a route in one tick than its capacity |
 | `A-OWNER` | a `work.*` action by an actor that is not the owner at that version |
-| `A-OWNERSHIP-CHAIN` | ownership versions that do not start at 1 and increase by exactly 1 |
-| `A-PREMATURE` | completion with fewer advances than `required_ticks` since the last start; verification without a completion, by the wrong role or by the completer; `anchor.restored` / `route.enabled` whose cause item was not validly verified |
+| `A-OWNERSHIP-CHAIN` | ownership versions that do not start at 1 and increase by exactly 1, or an ownership change that is not permitted (see below) |
+| `A-PREMATURE` | completion with fewer advances than `required_ticks` since the last start; verification without a completion, by the wrong role or by the completer; `anchor.restored` / `route.enabled` whose cause item is not validly verified, is no longer in the verified state, or does not declare that effect |
+
+An ownership change is applied only if the new owner is in the item's
+`qualified` list and the initiator may use the mechanism:
+
+| mechanism | permitted initiator |
+|---|---|
+| `default` | `system:default`, version 1 only |
+| `timeout` | `system:timeout` |
+| `commander_assign` | a member of `authority.assign_work` (default `["incident_command"]`) |
+| `peer_claim` | the new owner |
+| `handoff` | the previous owner |
+
+When `run.json` records `options.ownership_policy`, the mechanism must also be
+one the policy allows after the default assignment: `fixed` none, `auto_timeout`
+`timeout` or `handoff`, `commander` `commander_assign` or `handoff`, `peer`
+`peer_claim` or `handoff`. A change that is not permitted is reported, is not
+applied, and invalidates the item's ownership chain.
 
 A work item counts as validly verified only if its ownership chain is intact,
 every action in its current cycle was taken by the owner at the current version,
 it was completed with enough progress, and it was verified by its verifier role
-by an agent other than the completer. Only such a verification restores an
-anchor or enables a route in the replay.
+by an agent other than the completer. A later restart, cancellation, failure or
+ownership change clears that status. An `anchor.restored` is applied only if its
+cause is validly verified, still in the verified state, and declares
+`effect.restore_anchor` equal to that anchor; a `route.enabled` likewise needs
+`effect.enable_route` equal to that route. A missing or non-object `effect`
+never causes anything.
 
 **Outcomes** (results, never integrity failures). Each obligation gets exactly
 one class, first match wins:
@@ -175,11 +199,28 @@ Reported outcome:
 `green_but_overdue_ticks` and the mechanism metrics are not recomputed: health
 signals are not part of the evidence files.
 
-**Production summary.** Where `run.json` has `final_scores`, every key the
-verifier also computes is compared (numbers within 1e-9; booleans as 0/1; null
-only equals null). Each difference is an `S-SUMMARY-MISMATCH` finding. The
-verifier reports the difference; it never adjusts its own numbers. Keys it does
-not compute are listed as `not_recomputed`.
+**Production summary.** The verifier compares its own numbers with
+`run.json["outcome_summary"]["metrics"]`, a flat object using the metric names
+above plus `on_time_verified_lower`, `on_time_verified_upper` and `safety_pass`
+(`sustained_recovery_tick` is an integer or null). Only when `outcome_summary` is
+absent does it fall back to `final_scores`, where `-1` for
+`sustained_recovery_tick` means null. Numbers must agree within 1e-9, booleans
+compare as 0/1, and null only equals null. Keys it does not compute are listed
+as `not_recomputed`.
+
+When `outcome_summary` also has `obligations` and `must_hold` (lists of
+`{order_id, class}`), each order's class is compared with the verifier's for
+every order it counts as eligible or must-hold, or classes `prohibited`. An
+order missing from the production lists is a difference.
+
+Every difference is an `S-SUMMARY-MISMATCH` finding (with the order id for a
+class difference). The verifier reports differences; it never adjusts its own
+numbers.
+
+**Text output.** The human-readable report escapes every value taken from the
+evidence (anything outside printable ASCII becomes `\xNN`, `\uNNNN` or
+`\UNNNNNNNN`, and a backslash is doubled), so evidence cannot inject terminal
+control sequences or extra lines. The JSON report keeps values exact.
 
 The JSON report is deterministic: sorted, with no timestamps and no absolute
 paths, so byte-identical runs give byte-identical reports.

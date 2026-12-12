@@ -113,17 +113,28 @@ class EvidenceBuilder:
             }
         )
 
-    def add_work_item(self, item_id: str, *, owner: str, required_ticks: int) -> None:
+    def add_work_item(
+        self,
+        item_id: str,
+        *,
+        owner: str,
+        required_ticks: int,
+        kind: str = "service_restore",
+        qualified: tuple[str, ...] | None = None,
+        effect: Any = None,
+    ) -> None:
+        if effect is None:
+            effect = {"restore_anchor": "anchor-a", "enable_route": "primary"}
         self.work_items.append(
             {
                 "id": item_id,
-                "kind": "service_restore",
+                "kind": kind,
                 "default_owner": owner,
-                "qualified": [owner, "application"],
+                "qualified": list(qualified or (owner, "application")),
                 "verifier_role": "security",
                 "required_ticks": required_ticks,
                 "slots": 2,
-                "effect": {"restore_anchor": "anchor-a", "enable_route": "primary"},
+                "effect": effect,
             }
         )
         self.event(
@@ -133,7 +144,7 @@ class EvidenceBuilder:
             version=1,
             previous_owner=None,
             owner=owner,
-            initiator="system",
+            initiator="system:default",
             mechanism="default",
         )
 
@@ -191,6 +202,8 @@ class EvidenceBuilder:
         final_scores: dict[str, Any] | None = None,
         receipt_hook: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
         record_fixture_hash: bool = True,
+        outcome_summary: dict[str, Any] | None = None,
+        options: dict[str, Any] | None = None,
     ) -> Path:
         """Write the evidence directory. ``receipt_hook`` edits receipts before chaining."""
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -270,5 +283,9 @@ class EvidenceBuilder:
         }
         if final_scores is not None:
             manifest["final_scores"] = final_scores
+        if outcome_summary is not None:
+            manifest["outcome_summary"] = outcome_summary
+        if options is not None:
+            manifest["options"] = options
         (run_dir / "run.json").write_text(canonical(manifest), encoding="utf-8")
         return run_dir

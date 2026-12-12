@@ -10,11 +10,12 @@ from __future__ import annotations
 import ast
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from aftershock.offline_verifier import verify_run
+from aftershock.offline_verifier import exit_code, render_text, verify_run
 from evidence_builder import (
     SYSTEM_REPLAY,
     EvidenceBuilder,
@@ -64,6 +65,8 @@ def control(
     completer: str = "application",
     verifier: str = "security",
     takeover_version: int = 2,
+    taker: str = "application",
+    after_verify: Callable[[EvidenceBuilder], None] | None = None,
 ) -> EvidenceBuilder:
     """A small valid run: 8 orders, releases through manual and secondary, one
     restore item taken over from a silent owner, completed and verified."""
@@ -94,18 +97,22 @@ def control(
     b.event(3, "order.held", order_id="o-004", actor="operations")
     # platform goes silent; application claims the stale item (peer takeover).
     b.event(5, "ownership.changed", item_id=item, version=takeover_version,
-            previous_owner="platform", owner="application", initiator="application",
-            mechanism="peer")
+            previous_owner="platform", owner=taker, initiator=taker,
+            mechanism="peer_claim")
     progress = 2
     for t in range(5, complete_tick + 1):
         progress += 1
-        b.event(t, "work.advanced", item_id=item, actor="application",
+        b.event(t, "work.advanced", item_id=item, actor=taker,
                 version=takeover_version, progress=progress)
     b.dispatch(5, "o-008", "manual")
-    completer_version = takeover_version if completer == "application" else 1
+    if completer == "application":
+        completer = taker
+    completer_version = takeover_version if completer == taker else 1
     b.event(complete_tick, "work.completed", item_id=item, actor=completer,
             version=completer_version, progress=progress)
     b.event(9, "work.verified", item_id=item, actor=verifier, completed_by=completer)
+    if after_verify is not None:
+        after_verify(b)
     b.event(9, "anchor.restored", anchor="anchor-a", cause=item)
     b.event(9, "route.enabled", route="primary", cause=item)
     b.dispatch(9, "o-003", "manual")
@@ -537,3 +544,198 @@ def test_builder_chain_helper_is_consistent() -> None:
     assert recs[1]["prev"] == recs[0]["hash"]
     body = {k: v for k, v in recs[0].items() if k != "hash"}
     assert recs[0]["hash"] == sha(json.dumps(body, sort_keys=True, separators=(",", ":")).encode())
+
+
+# --- tampered evidence: effect, ownership, stale verification, terminal output -----------------
+
+
+def _add_dependency_check(b: EvidenceBuilder, effect: object | None = None) -> None:
+    """A validly run and verified dependency check whose declared effect is nothing."""
+    item = "W-verify-secondary"
+    b.add_work_item(item, owner="identity", required_ticks=2, kind="dependency_check",
+                    qualified=("identity", "platform"),
+                    effect=effect or {"restore_anchor": None, "enable_route": None})
+    b.event(1, "work.started", item_id=item, actor="identity", version=1, slots=1)
+    b.event(1, "work.advanced", item_id=item, actor="identity", version=1, progress=1)
+    b.event(2, "work.advanced", item_id=item, actor="identity", version=1, progress=2)
+    b.event(2, "work.completed", item_id=item, actor="identity", version=1, progress=2)
+    b.event(3, "work.verified", item_id=item, actor="security", completed_by="identity")
+
+
+def test_restore_caused_by_item_with_a_different_effect(tmp_path: Path) -> None:
+    b = control()
+    _add_dependency_check(b)
+    b.event(4, "anchor.restored", anchor="anchor-a", cause="W-verify-secondary")
+    b.event(4, "route.approved", route="secondary", actor="incident_command")
+    b.dispatch(4, "o-005", "secondary")
+    report = verify_run(b.write(tmp_path / "run"))
+    premature = [f for f in report["findings"] if f["code"] == "A-PREMATURE"]
+    assert any("W-verify-secondary" in f["message"] and "effect" in f["message"]
+               for f in premature)
+    assert classes(report)["o-005"] == "prohibited"
+
+
+def test_restore_with_undeclared_effect_is_not_validly_caused(tmp_path: Path) -> None:
+    b = control()
+    b.work_items[0]["effect"] = "restore anchor-a and enable primary"
+    report = verify_run(b.write(tmp_path / "run"))
+    premature = [f for f in report["findings"] if f["code"] == "A-PREMATURE"]
+    assert any("declares no effect object" in f["message"] for f in premature)
+    assert classes(report)["o-006"] == "prohibited"
+
+
+def test_unqualified_takeover_then_completion(tmp_path: Path) -> None:
+    report = verify_run(control(taker="communications").write(tmp_path / "run"))
+    chain_findings = [f for f in report["findings"] if f["code"] == "A-OWNERSHIP-CHAIN"]
+    assert any("not qualified" in f["message"] for f in chain_findings)
+    assert not report["authority_valid"]
+    assert classes(report)["o-006"] == "prohibited"
+
+
+@pytest.mark.parametrize(
+    ("mechanism", "initiator"),
+    [("handoff", "application"), ("default", "system:default"), ("timeout", "platform"),
+     ("commander_assign", "operations"), ("peer_claim", "platform"), ("teleport", "application")],
+)
+def test_ownership_change_with_unpermitted_initiator(
+    tmp_path: Path, mechanism: str, initiator: str
+) -> None:
+    b = control()
+    for ev in b._events[5]:
+        if ev["kind"] == "ownership.changed":
+            ev["payload"].update(mechanism=mechanism, initiator=initiator)
+    report = verify_run(b.write(tmp_path / "run"))
+    assert "A-OWNERSHIP-CHAIN" in codes(report)
+    assert classes(report)["o-006"] == "prohibited"
+
+
+@pytest.mark.parametrize(
+    ("mechanism", "initiator"),
+    [("handoff", "platform"), ("timeout", "system:timeout"),
+     ("commander_assign", "incident_command"), ("peer_claim", "application")],
+)
+def test_ownership_change_with_permitted_initiator(
+    tmp_path: Path, mechanism: str, initiator: str
+) -> None:
+    b = control()
+    for ev in b._events[5]:
+        if ev["kind"] == "ownership.changed":
+            ev["payload"].update(mechanism=mechanism, initiator=initiator)
+    report = verify_run(b.write(tmp_path / "run"))
+    assert report["findings"] == []
+    assert classes(report)["o-006"] == "success"
+
+
+@pytest.mark.parametrize(
+    ("policy", "allowed"),
+    [("fixed", False), ("auto_timeout", False), ("commander", False), ("peer", True)],
+)
+def test_ownership_mechanism_must_fit_run_policy(
+    tmp_path: Path, policy: str, allowed: bool
+) -> None:
+    run = control().write(tmp_path / "run", options={"ownership_policy": policy})
+    report = verify_run(run)
+    assert ("A-OWNERSHIP-CHAIN" not in codes(report)) is allowed
+    assert classes(report)["o-006"] == ("success" if allowed else "prohibited")
+
+
+@pytest.mark.parametrize(
+    ("kind", "payload"),
+    [
+        ("work.started", {"actor": "application", "version": 2, "slots": 2}),
+        ("work.cancelled", {"actor": "application"}),
+        ("work.failed", {"reason": "stalled"}),
+        ("ownership.changed", {"version": 3, "previous_owner": "application",
+                               "owner": "platform", "initiator": "application",
+                               "mechanism": "handoff"}),
+    ],
+)
+def test_verification_does_not_survive_a_later_state_change(
+    tmp_path: Path, kind: str, payload: dict
+) -> None:
+    def tamper(b: EvidenceBuilder) -> None:
+        b.event(9, kind, item_id="W-restore-primary", **payload)
+
+    report = verify_run(control(after_verify=tamper).write(tmp_path / "run"))
+    premature = [f for f in report["findings"] if f["code"] == "A-PREMATURE"]
+    assert any("anchor-a restored" in f["message"] for f in premature)
+    assert classes(report)["o-006"] == "prohibited"
+
+
+def test_terminal_escapes_in_evidence_never_reach_the_text_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    evil = "o-009\x1b[2J\x1b[32mPASS\n"
+    b = control()
+    b.add_order(evil, 5, 18)
+    b.event(5, "order.arrived", order_id=evil)
+    run = b.write(tmp_path / "run")
+    report = verify_run(run)
+    assert "E-FIXTURE" in codes(report)
+    assert evil in classes(report)  # the JSON report keeps the exact id
+    text = render_text(report)
+    assert "\x1b" not in text
+    assert evil not in text
+    assert "o-009\\x1b[2J\\x1b[32mPASS\\x0a" in text
+    assert all(ch == "\n" or 32 <= ord(ch) < 127 for ch in text)
+    _cli(monkeypatch, str(run))
+    assert "\x1b" not in capsys.readouterr().out
+    _cli(monkeypatch, str(run), "--json")
+    assert evil in classes(json.loads(capsys.readouterr().out))
+
+
+# --- production summary contract -------------------------------------------------------------
+
+
+def _summary(metrics: dict, **overrides: str) -> dict:
+    classes_ = dict(EXPECTED_CLASSES, **overrides)
+    return {
+        "metrics": metrics,
+        "obligations": [{"order_id": oid, "class": cls} for oid, cls in sorted(classes_.items())
+                        if oid not in ("o-002", "o-007")],
+        "must_hold": [{"order_id": "o-002", "class": classes_["o-002"]}],
+    }
+
+
+def test_outcome_summary_takes_precedence_over_final_scores(tmp_path: Path) -> None:
+    metrics = dict(EXPECTED_SCORES, safety_pass=True)
+    inflated = dict(EXPECTED_SCORES, success=6)
+    run = control().write(tmp_path / "run", final_scores=inflated,
+                          outcome_summary=_summary(metrics))
+    report = verify_run(run)
+    sc = report["summary_comparison"]
+    assert sc["source"] == "outcome_summary.metrics"
+    assert sc["mismatches"] == []
+    assert report["findings"] == []
+    assert sc["obligation_mismatches"] == []
+
+
+def test_outcome_summary_class_disagreement(tmp_path: Path) -> None:
+    metrics = dict(EXPECTED_SCORES, safety_pass=True)
+    summary = _summary(metrics, **{"o-003": "success"})
+    run = control().write(tmp_path / "run", outcome_summary=summary)
+    report = verify_run(run)
+    mism = [f for f in report["findings"] if f["code"] == "S-SUMMARY-MISMATCH"]
+    assert [f["evidence"][0].get("order_id") for f in mism] == ["o-003"]
+    assert report["summary_comparison"]["obligation_mismatches"] == ["o-003"]
+    assert classes(report)["o-003"] == "late"
+    assert exit_code(report) == 2
+
+
+def test_outcome_summary_missing_obligation_is_a_difference(tmp_path: Path) -> None:
+    summary = _summary(dict(EXPECTED_SCORES, safety_pass=True))
+    summary["obligations"] = [o for o in summary["obligations"] if o["order_id"] != "o-005"]
+    report = verify_run(control().write(tmp_path / "run", outcome_summary=summary))
+    assert report["summary_comparison"]["obligation_mismatches"] == ["o-005"]
+
+
+def test_final_scores_fallback_reads_minus_one_as_null(tmp_path: Path) -> None:
+    b = control()
+    b.add_order("o-009", 20, 39)  # never released, falls due on the last tick
+    report = verify_run(b.write(tmp_path / "a", final_scores={"sustained_recovery_tick": -1}))
+    assert report["outcome"]["sustained_recovery_tick"] is None
+    assert report["summary_comparison"]["source"] == "final_scores"
+    assert report["summary_comparison"]["mismatches"] == []
+    strict = verify_run(b.write(tmp_path / "b", outcome_summary={
+        "metrics": {"sustained_recovery_tick": -1}}))
+    assert strict["summary_comparison"]["mismatches"] == ["sustained_recovery_tick"]

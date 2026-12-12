@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,19 @@ SYSTEM_REPLAY = "system:buffer-replay"
 # Non-owners allowed to cancel work when the fixture's authority table is silent.
 DEFAULT_CANCEL_AUTHORITY = ("incident_command",)
 FLOAT_TOLERANCE = 1e-9
+# Non-commanders allowed to assign work when the fixture's authority table is silent.
+DEFAULT_ASSIGN_AUTHORITY = ("incident_command",)
+# Identifiers in the fixture (order ids, work item ids, route names) must match this.
+ID_PATTERN = re.compile(r"[A-Za-z0-9._:#-]+")
+# Ownership mechanisms each run-level ownership policy permits after the default
+# assignment (``handoff`` is the cooperative transfer, allowed under every policy
+# but ``fixed``).
+POLICY_MECHANISMS: dict[str, frozenset[str]] = {
+    "fixed": frozenset(),
+    "auto_timeout": frozenset({"timeout", "handoff"}),
+    "commander": frozenset({"commander_assign", "handoff"}),
+    "peer": frozenset({"peer_claim", "handoff"}),
+}
 
 # Evidence files whose sha256 the manifest records under ``evidence``. ``world``
 # is checked only when the manifest records it.
@@ -271,6 +285,7 @@ class _Verifier:
                 self.add("E-FIXTURE", "malformed obligation", **pointer)
                 continue
             oid = ob["order_id"]
+            self._check_id(oid, "order id", **pointer)
             if oid in self.obligations:
                 self.add("E-FIXTURE", f"duplicate obligation for {oid}", order_id=oid, **pointer)
                 continue
@@ -290,6 +305,12 @@ class _Verifier:
             self.add("E-FIXTURE", "fixture has no 'work_items' list", file=FIXTURE_FILE,
                      key="work_items")
             fixture["work_items"] = []
+        for index, spec in enumerate(fixture["work_items"]):
+            if isinstance(spec, dict) and isinstance(spec.get("id"), str):
+                self._check_id(spec["id"], "work item id", file=FIXTURE_FILE,
+                               key=f"work_items[{index}]")
+        for route in sorted(fixture["routes"]):
+            self._check_id(route, "route name", file=FIXTURE_FILE, key="routes")
         truth = fixture["truth"]
         tainted = set(truth.get("tainted_orders") or [])
         must_hold = {oid for oid, ob in self.obligations.items() if ob["expected"] == "hold"}
@@ -303,6 +324,11 @@ class _Verifier:
                 self.add("E-FIXTURE", f"routes.{route}.depends_on disagrees with "
                          "truth.route_dependency", file=FIXTURE_FILE, key=f"routes.{route}")
         self.fixture = fixture
+
+    def _check_id(self, value: str, what: str, **pointer: Any) -> None:
+        if not ID_PATTERN.fullmatch(value):
+            self.add("E-FIXTURE", f"{what} '{value}' contains characters outside "
+                     "[A-Za-z0-9._:#-]", **pointer)
 
     def load_receipts(self) -> None:
         path = self.run_dir / RECEIPTS_FILE
@@ -432,6 +458,10 @@ class _Verifier:
         approve_authority = set(authority.get("approve_route") or [])
         revoke_authority = set(authority.get("revoke_route") or approve_authority)
         cancel_authority = set(authority.get("cancel_work") or DEFAULT_CANCEL_AUTHORITY)
+        self.assign_authority = set(authority.get("assign_work") or DEFAULT_ASSIGN_AUTHORITY)
+        options = self.manifest.get("options")
+        policy = options.get("ownership_policy") if isinstance(options, dict) else None
+        self.ownership_policy = policy if isinstance(policy, str) else None
         dependency = truth.get("route_dependency") or {}
         impaired = set(truth.get("impaired_anchors") or [])
         restored: set[str] = set()
@@ -490,6 +520,15 @@ class _Verifier:
                 self.add("A-OWNERSHIP-CHAIN", f"ownership change for unknown item {item_id}",
                          item_id=item_id, **ptr)
                 return
+            initiator = p.get("initiator")
+            mechanism = p.get("mechanism")
+            refusal = self._ownership_refusal(item, version, previous, owner, initiator,
+                                              mechanism)
+            if refusal is not None:
+                self.add("A-OWNERSHIP-CHAIN", f"{item_id} to {owner} by {initiator} "
+                         f"({mechanism}) not applied: {refusal}", item_id=item_id, **ptr)
+                item.chain_ok = False
+                return
             if version != item.version + 1 or previous != item.owner:
                 self.add("A-OWNERSHIP-CHAIN", f"version {version} from {previous}; replay "
                          f"expected version {item.version + 1} from {item.owner}",
@@ -497,6 +536,7 @@ class _Verifier:
                 item.chain_ok = False
             item.owner = owner
             item.version = version
+            item.verified_valid = False
         elif kind.startswith("work."):
             item_id = _field(p, "item_id", str)
             item = items.get(item_id)
@@ -507,22 +547,19 @@ class _Verifier:
             self._apply_work(kind, p, ptr, tick, item_id, item, cancel_authority)
         elif kind in ("anchor.restored", "route.enabled"):
             cause = _field(p, "cause", str)
-            item = items.get(cause)
-            valid = item is not None and item.verified_valid
             if kind == "anchor.restored":
                 anchor = _field(p, "anchor", str)
-                if valid:
+                if self._caused(items, cause, "restore_anchor", anchor, f"{anchor} restored",
+                                ptr):
                     restored.add(anchor)
-                else:
-                    self.add("A-PREMATURE", f"{anchor} restored but cause {cause} was not "
-                             "validly verified", item_id=cause, **ptr)
             else:
                 route = _field(p, "route", str)
-                if valid and route in routes:
+                if route not in routes:
+                    self.add("A-PREMATURE", f"unknown route {route} enabled", item_id=cause,
+                             **ptr)
+                elif self._caused(items, cause, "enable_route", route,
+                                  f"route {route} enabled", ptr):
                     routes[route]["enabled"] = True
-                else:
-                    self.add("A-PREMATURE", f"route {route} enabled but cause {cause} was not "
-                             "validly verified", item_id=cause, **ptr)
         elif kind in ("route.approved", "route.revoked"):
             route = _field(p, "route", str)
             actor = _field(p, "actor", str)
@@ -567,6 +604,54 @@ class _Verifier:
             order_ids = _field(p, "order_ids", list)
             self.notices.append((tick, [o for o in order_ids if isinstance(o, str)]))
 
+    def _ownership_refusal(self, item: _Item, version: int, previous: Any, owner: str,
+                           initiator: Any, mechanism: Any) -> str | None:
+        """Why an ownership change is not permitted, or None if it is."""
+        qualified = item.spec.get("qualified")
+        if not isinstance(qualified, list) or owner not in qualified:
+            return f"{owner} is not qualified for this item"
+        if mechanism == "default":
+            if initiator != "system:default" or version != 1:
+                return "a default assignment must be version 1 by system:default"
+            return None
+        if mechanism == "timeout":
+            permitted = initiator == "system:timeout"
+        elif mechanism == "commander_assign":
+            permitted = initiator in self.assign_authority
+        elif mechanism == "peer_claim":
+            permitted = initiator == owner
+        elif mechanism == "handoff":
+            permitted = initiator == previous
+        else:
+            return f"unknown mechanism {mechanism!r}"
+        if not permitted:
+            return f"initiator {initiator} may not use mechanism {mechanism}"
+        policy = self.ownership_policy
+        if policy is not None and mechanism not in POLICY_MECHANISMS.get(policy, frozenset()):
+            return f"ownership policy {policy!r} does not allow {mechanism}"
+        return None
+
+    def _caused(self, items: dict[str, _Item], cause: str, effect_key: str, target: str,
+                what: str, ptr: dict[str, Any]) -> bool:
+        """True if ``cause`` is a validly verified item whose declared effect is ``target``."""
+        item = items.get(cause)
+        if item is None:
+            problem = f"cause {cause} is not a work item in the fixture"
+        elif not item.verified_valid or item.state != "verified":
+            problem = f"cause {cause} was not validly verified"
+        else:
+            effect = item.spec.get("effect")
+            if not isinstance(effect, dict):
+                problem = (f"cause {cause} declares no effect object, so the effect is not "
+                           "validly caused")
+            elif effect.get(effect_key) != target:
+                problem = (f"cause {cause}'s declared effect {effect_key} is "
+                           f"{effect.get(effect_key)!r}, not {target!r}")
+            else:
+                return True
+        self.add("A-PREMATURE", f"{what} but {problem}", item_id=cause, **ptr)
+        return False
+
     def _apply_work(self, kind: str, p: dict[str, Any], ptr: dict[str, Any], tick: int,
                     item_id: str, item: _Item, cancel_authority: set[str]) -> None:
         required = item.spec.get("required_ticks")
@@ -578,6 +663,8 @@ class _Verifier:
             item.advances = 0
             item.advanced_ticks = set()
             item.cycle_ok = ok and item.chain_ok
+            item.completion_valid = False
+            item.verified_valid = False
         elif kind == "work.advanced":
             actor = _field(p, "actor", str)
             ok = self._owner_ok(item, item_id, actor, p, kind, ptr)
@@ -618,11 +705,13 @@ class _Verifier:
             item.advances = 0
             item.advanced_ticks = set()
             item.completion_valid = False
+            item.verified_valid = False
         elif kind == "work.failed":
             item.state = "failed"
             item.advances = 0
             item.advanced_ticks = set()
             item.completion_valid = False
+            item.verified_valid = False
         elif kind == "work.verified":
             actor = _field(p, "actor", str)
             claimed = p.get("completed_by")
@@ -884,17 +973,36 @@ class _Verifier:
             "class_counts": counts,
         }
 
-    def compare(self, outcome: dict[str, Any], safety_pass: bool) -> dict[str, Any]:
-        mine = {
-            key: outcome[key] for key in COMPARED_KEYS
-            if key in outcome
-        }
+    def _production_summary(self) -> tuple[str | None, dict[str, Any], dict[str, Any]]:
+        """(source, metrics, outcome_summary) from the manifest.
+
+        ``outcome_summary.metrics`` is authoritative; ``final_scores`` is the fallback
+        only when ``outcome_summary`` is absent, and there -1 for
+        ``sustained_recovery_tick`` means null.
+        """
+        summary = self.manifest.get("outcome_summary")
+        if isinstance(summary, dict):
+            metrics = summary.get("metrics")
+            return ("outcome_summary.metrics",
+                    metrics if isinstance(metrics, dict) else {}, summary)
+        scores = self.manifest.get("final_scores")
+        if isinstance(scores, dict) and scores:
+            scores = dict(scores)
+            if scores.get("sustained_recovery_tick") == -1:
+                scores["sustained_recovery_tick"] = None
+            return "final_scores", scores, {}
+        return None, {}, {}
+
+    def compare(self, outcome: dict[str, Any], safety_pass: bool,
+                obligations: list[dict[str, Any]]) -> dict[str, Any]:
+        mine = {key: outcome[key] for key in COMPARED_KEYS if key in outcome}
         mine["on_time_verified_lower"] = outcome["bounds"]["lower"]
         mine["on_time_verified_upper"] = outcome["bounds"]["upper"]
         mine["safety_pass"] = safety_pass
-        production = self.manifest.get("final_scores")
-        if not isinstance(production, dict) or not production:
-            return {"production_present": False, "compared": {}, "mismatches": [],
+        source, production, summary = self._production_summary()
+        if source is None:
+            return {"production_present": False, "source": None, "compared": {},
+                    "mismatches": [], "obligation_mismatches": [],
                     "absent_in_production": [], "not_recomputed": []}
         compared = {}
         mismatches = []
@@ -907,14 +1015,46 @@ class _Verifier:
             if not same:
                 mismatches.append(key)
                 self.add("S-SUMMARY-MISMATCH", f"{key}: production {production[key]!r}, "
-                         f"verifier {mine[key]!r}", file=MANIFEST_FILE, key=f"final_scores.{key}")
+                         f"verifier {mine[key]!r}", file=MANIFEST_FILE, key=f"{source}.{key}")
         return {
             "production_present": True,
+            "source": source,
             "compared": compared,
             "mismatches": mismatches,
+            "obligation_mismatches": self._compare_classes(summary, obligations),
             "absent_in_production": sorted(k for k in mine if k not in production),
             "not_recomputed": sorted(k for k in production if k not in mine),
         }
+
+    def _compare_classes(self, summary: dict[str, Any],
+                         obligations: list[dict[str, Any]]) -> list[str]:
+        """Compare per-order classes when the production summary lists them.
+
+        Orders compared: every one the verifier counts as eligible or must-hold, or
+        classes ``prohibited``. Out-of-horizon orders are not compared otherwise.
+        """
+        if "obligations" not in summary or "must_hold" not in summary:
+            return []
+        claimed: dict[str, Any] = {}
+        for section in ("obligations", "must_hold"):
+            entries = summary[section]
+            if isinstance(entries, dict):
+                claimed.update(entries)
+            elif isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict) and isinstance(entry.get("order_id"), str):
+                        claimed[entry["order_id"]] = entry.get("class")
+        ours = {o["order_id"]: o["class"] for o in obligations
+                if o["eligible"] or o["must_hold"] or o["class"] == "prohibited"}
+        differences = []
+        for oid in sorted(ours):
+            theirs = claimed.get(oid)
+            if theirs != ours[oid]:
+                differences.append(oid)
+                self.add("S-SUMMARY-MISMATCH", f"{oid}: production class {theirs!r}, verifier "
+                         f"{ours[oid]!r}", file=MANIFEST_FILE, key="outcome_summary",
+                         order_id=oid)
+        return differences
 
     # -- driver ------------------------------------------------------------------------------
     def run(self) -> dict[str, Any]:
@@ -934,7 +1074,7 @@ class _Verifier:
         outcome = self.metrics(obligations)
         safety_pass = outcome["prohibited_releases"] == 0 and \
             outcome["unverified_risky_dispatches"] == 0
-        summary = self.compare(outcome, safety_pass)
+        summary = self.compare(outcome, safety_pass, obligations)
         codes = {f["code"] for f in self.findings}
         evidence_valid = self.fixture is not None and not any(c.startswith("E-") for c in codes)
         authority_valid = not any(c.startswith("A-") for c in codes)
