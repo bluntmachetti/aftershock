@@ -187,7 +187,46 @@ def test_views_are_unavailable_without_an_observations_file(client: TestClient) 
     assert client.get("/api/runs/no-such-run/views").status_code == 404
 
 
-@pytest.mark.parametrize("route", ["evidence", "views"])
+def test_board_for_an_enterprise_run(client: TestClient, runs_root: Path) -> None:
+    resp = client.get("/api/runs/ent-peer-silent/board")
+    assert resp.status_code == 200
+    board = resp.json()
+    assert (board["board_version"], board["available"], board["scope"]) == (
+        1, True, "simulator truth")
+    assert [c["id"] for c in board["columns"]]
+    assert sorted(board["frames"], key=int) == [str(t) for t in range(40)]
+    frame = board["frames"]["10"]
+    assert {"nodes", "links"} == set(frame)
+    assert {"id", "column", "kind", "label", "state", "tone", "badges", "meter",
+            "lines"} == set(frame["nodes"][0])
+    assert str(runs_root) not in resp.text
+    assert str(runs_root.parent) not in resp.text
+
+
+def test_board_is_unavailable_for_town_and_old_runs(client: TestClient) -> None:
+    for run_id in ("town-peer-silent", "seed11-society", "not-a-run"):
+        resp = client.get(f"/api/runs/{run_id}/board")
+        assert resp.status_code == 200, run_id
+        body = resp.json()
+        assert body["available"] is False and body["board_version"] == 1
+        assert set(body) == {"board_version", "available", "reason"}
+
+
+def test_board_unknown_and_unreadable_runs(client: TestClient, runs_root: Path) -> None:
+    assert client.get("/api/runs/no-such-run/board").status_code == 404
+    broken = runs_root / "ent-broken-world"
+    broken.mkdir(exist_ok=True)
+    (broken / "run.json").write_text(json.dumps({"domain": {"id": "enterprise"}}),
+                                     encoding="utf-8")
+    (broken / "fixture.json").write_text("{}", encoding="utf-8")
+    (broken / "world.ndjson").write_text("not json\n", encoding="utf-8")
+    resp = client.get("/api/runs/ent-broken-world/board")
+    assert resp.status_code == 422
+    assert resp.json()["detail"].startswith("not a readable run")
+    assert str(runs_root) not in resp.text
+
+
+@pytest.mark.parametrize("route", ["evidence", "views", "board"])
 @pytest.mark.parametrize("bad_id", ["../etc", "..%2fetc", "%2e%2e", "/etc/passwd", "a/b",
                                     "a\\b"])
 def test_recovery_routes_reject_traversal_like_the_other_run_routes(
@@ -204,7 +243,7 @@ def test_traversal_never_reads_outside_the_runs_root(runs_root: Path, client: Te
     secret.mkdir(exist_ok=True)
     (secret / "run.json").write_text(json.dumps({"seed": 1, "arm": "SECRET"}), encoding="utf-8")
     (secret / "observations.ndjson").write_text("SECRET\n", encoding="utf-8")
-    for route in ("evidence", "views"):
+    for route in ("evidence", "views", "board"):
         for attempt in ("../secret", "..%2fsecret", "%2e%2e%2fsecret"):
             resp = client.get(f"/api/runs/{attempt}/{route}")
             assert resp.status_code in (404, 422)

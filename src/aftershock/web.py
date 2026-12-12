@@ -1506,6 +1506,27 @@ def create_app(
         return JSONResponse(views)
 
     # ------------------------------------------------------------------
+    # GET /api/runs/{run_id}/board  (Recovery view: incident board, simulator truth)
+    # ------------------------------------------------------------------
+
+    @app.get("/api/runs/{run_id}/board")
+    async def run_board(run_id: str) -> JSONResponse:
+        from aftershock.board import board_for_run
+
+        run_dir = _validate_run_id(run_id, runs_root)
+        if not (run_dir / "run.json").is_file():
+            raise HTTPException(status_code=422, detail="not a readable run: no run.json")
+        try:
+            board = await run_in_threadpool(board_for_run, run_dir)
+        except Exception:  # noqa: BLE001 — never leak paths or internals
+            logger.exception("incident board failed for %s", run_id)
+            raise HTTPException(
+                status_code=422,
+                detail="not a readable run: the incident board could not be read from its files",
+            ) from None
+        return JSONResponse(board)
+
+    # ------------------------------------------------------------------
     # GET /api/bench
     # ------------------------------------------------------------------
 
