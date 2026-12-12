@@ -1493,8 +1493,15 @@ def main() -> None:
         help="Override the compiler_version field (default: git short rev at emit time)",
     )
 
+    # Extension command groups (aftershock.commands.*) register themselves here.
+    from aftershock.commands import register_commands
+
+    extension_handlers = register_commands(sub)
+
     args = parser.parse_args()
 
+    if args.command in extension_handlers:
+        sys.exit(extension_handlers[args.command](args))
     if args.command == "run":
         sys.exit(cmd_run(args))
     elif args.command == "counterfactual":
