@@ -1,0 +1,516 @@
+"""Three ways to revisit a recorded run, kept distinct on purpose.
+
+``inspect``
+    Read the record. Nothing is simulated and nothing is written.
+``resimulate``
+    Rebuild the same world and rules, then feed every seat the decisions,
+    proposals and replies it *recorded*. No controller runs and no model can be
+    called. If the record is faithful and the engine deterministic, every tick
+    reproduces. This is the check that a run's outcome follows from its record.
+``resample``
+    Rebuild the same world and rules and let the controllers decide again. For
+    deterministic controllers this must reproduce the run; for model-backed
+    controllers it draws a new sample, so differences are expected and reported
+    rather than treated as failure.
+
+A replay never writes into the source run directory and its manifest says which
+mode produced it and from which source files.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from aftershock.domains import DomainSetup
+from aftershock.kernel.agents import Agent
+from aftershock.kernel.protocol import (
+    AgentResponse,
+    Decision,
+    Observation,
+    Proposal,
+    ProposalResponse,
+    Rejection,
+)
+from aftershock.kernel.recorder import verify_run_files
+from aftershock.kernel.versions import PROTOCOL_LEGACY
+from aftershock.runner import DomainRun, file_sha256, run_domain
+
+TICKS_FILE = "ticks.ndjson"
+WORLD_FILE = "world.ndjson"
+TRACE_FILE = "trace.ndjson"
+
+# Fields of a tick record, compared one by one so a divergence names what moved.
+TICK_FIELDS = (
+    "observation_digests", "responses", "rulings", "accepted", "rejected", "events",
+    "scores", "world_digest",
+)
+
+
+class ReplayError(Exception):
+    """The source run cannot be replayed as asked."""
+
+
+class RefusingProvider:
+    """A provider that fails loudly if anything tries to call a model."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def chat(self, **_: Any) -> Any:
+        self.calls += 1
+        raise ReplayError("a model was called while re-simulating recorded decisions")
+
+
+@dataclass(frozen=True)
+class RunSpec:
+    """What is needed to rebuild a run's world and rules."""
+
+    domain: str
+    scenario: str
+    controller: str
+    seed: int
+    ticks: int
+    options: dict[str, Any]
+    protocol: str
+    # Fields the manifest did not state (runs recorded before manifests were
+    # self-describing) and that were filled with the historical default.
+    inferred: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "domain": self.domain, "scenario": self.scenario, "controller": self.controller,
+            "seed": self.seed, "ticks": self.ticks, "options": self.options,
+            "protocol": self.protocol, "inferred": list(self.inferred),
+        }
+
+
+@dataclass
+class SourceRun:
+    run_dir: Path
+    manifest: dict[str, Any]
+    ticks: list[dict[str, Any]]
+    trace: list[dict[str, Any]] | None
+    spec: RunSpec
+
+
+def _read_ndjson(path: Path) -> list[dict[str, Any]]:
+    rows = []
+    with path.open(encoding="utf-8") as handle:
+        for number, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                raise ReplayError(f"{path.name} line {number} is not valid JSON: {exc}") from exc
+    return rows
+
+
+def run_spec(manifest: dict[str, Any], recorded_ticks: int,
+             overrides: dict[str, Any] | None = None) -> RunSpec:
+    """Read how to rebuild a run from its manifest.
+
+    A manifest written by the domain runner states everything. Older Town runs
+    state only the seed, the arm and sometimes a scenario block; the rest is
+    filled with the defaults those runs were made under and listed in
+    ``inferred`` so a mismatch is never mistaken for an engine fault.
+    """
+    overrides = dict(overrides or {})
+    inferred: list[str] = []
+    if "seed" not in manifest:
+        raise ReplayError("run.json has no seed; the world cannot be rebuilt")
+    if int(manifest.get("manifest_version", 0) or 0) >= 2:
+        domain = manifest["domain"]["id"]
+        scenario = manifest["scenario_id"]
+        controller = manifest["controller"]
+        options = dict(manifest.get("options") or {})
+        protocol = manifest["protocol_version"]
+    else:
+        domain = "town"
+        inferred.append("domain")
+        controller = manifest.get("arm")
+        if not controller:
+            raise ReplayError("run.json names neither a controller nor an arm")
+        block = manifest.get("scenario")
+        if isinstance(block, dict) and block.get("id"):
+            scenario = str(block["id"])
+        else:
+            scenario = "synthetic"
+            inferred.append("scenario")
+        options = {}
+        inferred.append("options")
+        protocol = manifest.get("protocol_version")
+        if not protocol:
+            protocol = PROTOCOL_LEGACY
+            inferred.append("protocol")
+    if "options" in overrides:
+        options = dict(overrides["options"])
+        inferred = [name for name in inferred if name != "options"]
+    return RunSpec(
+        domain=domain,
+        scenario=scenario,
+        controller=controller,
+        seed=int(manifest["seed"]),
+        ticks=max(int(manifest.get("ticks", 0) or 0), recorded_ticks),
+        options=options,
+        protocol=str(overrides.get("protocol") or protocol),
+        inferred=tuple(inferred),
+    )
+
+
+def load_run(run_dir: Path, overrides: dict[str, Any] | None = None) -> SourceRun:
+    run_dir = Path(run_dir)
+    try:
+        manifest = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ReplayError(f"{run_dir} has no readable run.json: {exc}") from exc
+    if not (run_dir / TICKS_FILE).is_file():
+        raise ReplayError(f"{run_dir} has no {TICKS_FILE}")
+    ticks = _read_ndjson(run_dir / TICKS_FILE)
+    trace_path = run_dir / TRACE_FILE
+    trace = _read_ndjson(trace_path) if trace_path.is_file() else None
+    return SourceRun(run_dir, manifest, ticks, trace, run_spec(manifest, len(ticks), overrides))
+
+
+# --- inspect ------------------------------------------------------------------------------
+
+
+def inspect_run(run_dir: Path, tick: int | None = None) -> dict[str, Any]:
+    """Describe a recorded run without simulating anything."""
+    source = load_run(run_dir)
+    manifest = source.manifest
+    per_tick = []
+    for row in source.ticks:
+        errors = sorted(r["agent_id"] for r in row.get("responses", []) if r.get("error"))
+        per_tick.append({
+            "tick": row.get("tick"),
+            "decisions": sum(len(r.get("decisions", [])) for r in row.get("responses", [])),
+            "proposals": sum(len(r.get("proposals", [])) for r in row.get("responses", [])),
+            "replies": sum(len(r.get("responses", [])) for r in row.get("responses", [])),
+            "accepted": len(row.get("accepted", [])),
+            "rejected": len(row.get("rejected", [])),
+            "rulings": len(row.get("rulings", [])),
+            "events": len(row.get("events", [])),
+            "agents_with_errors": errors,
+            "world_digest": row.get("world_digest"),
+        })
+    out: dict[str, Any] = {
+        "mode": "inspect",
+        "run_dir": str(source.run_dir),
+        "run_id": manifest.get("run_id"),
+        "setup": source.spec.to_dict(),
+        "manifest_version": manifest.get("manifest_version"),
+        "replay_of": manifest.get("replay"),
+        "ticks_recorded": len(source.ticks),
+        "ticks_completed": manifest.get("ticks_completed"),
+        "end_reason": manifest.get("end_reason"),
+        "final_scores": manifest.get("final_scores"),
+        "metrics": manifest.get("metrics"),
+        "has_trace": source.trace is not None,
+        "has_observations": (source.run_dir / "observations.ndjson").is_file(),
+        "file_problems": verify_run_files(source.run_dir),
+        "ticks": per_tick,
+    }
+    if tick is not None:
+        match = [row for row in source.ticks if row.get("tick") == tick]
+        if not match:
+            raise ReplayError(f"tick {tick} is not in the record (0..{len(source.ticks) - 1})")
+        out["tick_detail"] = match[0]
+        if source.trace is not None:
+            out["tick_trace"] = [e for e in source.trace if e.get("tick") == tick]
+    return out
+
+
+# --- resimulate ---------------------------------------------------------------------------
+
+
+class ReplayAgent(Agent):
+    """A seat that returns exactly what it recorded, tick by tick."""
+
+    def __init__(
+        self,
+        agent_id: str,
+        role: str,
+        responses: dict[int, AgentResponse],
+        adapter_rejections: dict[int, list[Rejection]],
+    ) -> None:
+        super().__init__(agent_id, role)
+        self._responses = responses
+        self._adapter = adapter_rejections
+        self._last_tick = -1
+
+    async def act(self, observation: Observation) -> AgentResponse:
+        self._last_tick = observation.tick
+        recorded = self._responses.get(observation.tick)
+        if recorded is None:
+            # The replay has run past (or outside) the record. Say so in the tick
+            # record instead of inventing behaviour.
+            return AgentResponse(agent_id=self.agent_id, error="replay: no recorded response")
+        return recorded
+
+    def pop_adapter_rejections(self) -> list[Rejection]:
+        return list(self._adapter.get(self._last_tick, ()))
+
+
+# Trace events that carry an item the kernel refused before it reached the tick
+# record, and the response field the item was submitted in.
+_REFUSED = {
+    "decision.rejected": ("decisions", "agent", Decision),
+    "proposal.rejected": ("proposals", "sender", Proposal),
+    "reply.rejected": ("responses", "responder", ProposalResponse),
+}
+
+
+def _refused_submissions(
+    source: SourceRun,
+) -> dict[tuple[str, int], dict[str, list[tuple[int, Any]]]]:
+    """Items a seat submitted that the kernel refused on receipt.
+
+    The tick record keeps a seat's response as it stood after those checks, so
+    the refused items are restored from the trace, each at its original position.
+    """
+    out: dict[tuple[str, int], dict[str, list[tuple[int, Any]]]] = {}
+    for event in source.trace or []:
+        spec = _REFUSED.get(event.get("type", ""))
+        if spec is None or "submitted" not in event:
+            continue
+        field_name, agent_key, model = spec
+        key = (event[agent_key], int(event["tick"]))
+        out.setdefault(key, {}).setdefault(field_name, []).append(
+            (int(event["index"]), model.model_validate(event["submitted"]))
+        )
+    return out
+
+
+def _recorded_responses(source: SourceRun) -> dict[str, dict[int, AgentResponse]]:
+    refused = _refused_submissions(source)
+    by_agent: dict[str, dict[int, AgentResponse]] = {}
+    for row in source.ticks:
+        tick = int(row["tick"])
+        for raw in row.get("responses", []):
+            response = AgentResponse.model_validate(raw)
+            restore = refused.get((response.agent_id, tick))
+            if restore:
+                update: dict[str, tuple[Any, ...]] = {}
+                for field_name, items in restore.items():
+                    merged = list(getattr(response, field_name))
+                    for index, item in sorted(items, key=lambda pair: pair[0]):
+                        merged.insert(index, item)
+                    update[field_name] = tuple(merged)
+                response = response.model_copy(update=update)
+            by_agent.setdefault(response.agent_id, {})[tick] = response
+    return by_agent
+
+
+def _recorded_adapter_rejections(source: SourceRun) -> dict[str, dict[int, list[Rejection]]]:
+    """Items a seat's adapter refused before the kernel saw them. They are not part
+    of the seat's response, so they are restored from the trace."""
+    by_agent: dict[str, dict[int, list[Rejection]]] = {}
+    for event in source.trace or []:
+        if event.get("type") == "decision.rejected" and event.get("stage") == "adapter":
+            by_agent.setdefault(event["agent"], {}).setdefault(int(event["tick"]), []).append(
+                Rejection(
+                    decision_id=event["decision_id"], agent_id=event["agent"],
+                    decision_type=event["decision_type"], reason=event["reason"],
+                )
+            )
+    return by_agent
+
+
+@dataclass
+class Comparison:
+    """Tick-by-tick comparison of a replay against its source."""
+
+    ticks_source: int
+    ticks_replay: int
+    world_match: bool
+    record_match: bool
+    first_world_divergence: int | None = None
+    first_record_divergence: dict[str, Any] | None = None
+    files_identical: dict[str, bool] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ticks_source": self.ticks_source,
+            "ticks_replay": self.ticks_replay,
+            "world_match": self.world_match,
+            "record_match": self.record_match,
+            "first_world_divergence": self.first_world_divergence,
+            "first_record_divergence": self.first_record_divergence,
+            "files_identical": self.files_identical,
+        }
+
+
+def compare_runs(source_dir: Path, replay_dir: Path) -> Comparison:
+    source = _read_ndjson(Path(source_dir) / TICKS_FILE)
+    replay = _read_ndjson(Path(replay_dir) / TICKS_FILE)
+    first_world: int | None = None
+    first_record: dict[str, Any] | None = None
+    for index in range(min(len(source), len(replay))):
+        old, new = source[index], replay[index]
+        if first_world is None and old.get("world_digest") != new.get("world_digest"):
+            first_world = index
+        if first_record is None and old != new:
+            first_record = {
+                "tick": index,
+                "fields": [name for name in TICK_FIELDS if old.get(name) != new.get(name)],
+            }
+    same_length = len(source) == len(replay)
+    if not same_length:
+        shorter = min(len(source), len(replay))
+        first_world = shorter if first_world is None else first_world
+        first_record = first_record or {"tick": shorter, "fields": ["tick_count"]}
+    files = {}
+    for name in (TICKS_FILE, WORLD_FILE, TRACE_FILE):
+        a, b = Path(source_dir) / name, Path(replay_dir) / name
+        if a.is_file() and b.is_file():
+            files[name] = a.read_bytes() == b.read_bytes()
+    return Comparison(
+        ticks_source=len(source),
+        ticks_replay=len(replay),
+        world_match=first_world is None,
+        record_match=first_record is None,
+        first_world_divergence=first_world,
+        first_record_divergence=first_record,
+        files_identical=files,
+    )
+
+
+def _source_block(source: SourceRun, mode: str) -> dict[str, Any]:
+    files = {
+        name: file_sha256(source.run_dir / name)
+        for name in (TICKS_FILE, WORLD_FILE, TRACE_FILE)
+        if (source.run_dir / name).is_file()
+    }
+    return {
+        "mode": mode,
+        "source_run_id": source.manifest.get("run_id"),
+        "source_files": files,
+        "source_config_fingerprint": source.manifest.get("config_fingerprint"),
+        "inferred_setup": list(source.spec.inferred),
+    }
+
+
+@dataclass
+class ReplayResult:
+    mode: str
+    source: SourceRun
+    run: DomainRun
+    comparison: Comparison
+    model_calls: int = 0
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def reproduced(self) -> bool:
+        return self.comparison.world_match and self.comparison.record_match
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "source_run": str(self.source.run_dir),
+            "replay_run": str(self.run.run_dir),
+            "setup": self.source.spec.to_dict(),
+            "reproduced": self.reproduced,
+            "comparison": self.comparison.to_dict(),
+            "model_calls": self.model_calls,
+            "source_final_scores": self.source.manifest.get("final_scores"),
+            "replay_final_scores": self.run.manifest.get("final_scores"),
+            "replay_file_problems": self.run.problems,
+            "notes": self.notes,
+        }
+
+
+def resimulate(
+    run_dir: Path,
+    out_dir: Path,
+    *,
+    run_id: str | None = None,
+    overrides: dict[str, Any] | None = None,
+    overwrite: bool = False,
+) -> ReplayResult:
+    """Feed the recorded decisions back through a rebuilt world and compare."""
+    source = load_run(run_dir, overrides)
+    _refuse_inside(source.run_dir, out_dir)
+    responses = _recorded_responses(source)
+    adapter = _recorded_adapter_rejections(source)
+    provider = RefusingProvider()
+    notes: list[str] = []
+    if source.trace is None:
+        notes.append(
+            "the source has no trace, so output that was refused before it reached the "
+            "tick record cannot be restored; this only matters for runs under the current "
+            "protocol in which a seat submitted something the kernel or its adapter refused"
+        )
+
+    def replay_agents(setup: DomainSetup) -> dict[str, Agent]:
+        unknown = sorted(set(responses) - set(setup.agents))
+        if unknown:
+            raise ReplayError(
+                f"the record has responses from seats the rebuilt run does not have: {unknown}"
+            )
+        return {
+            agent_id: ReplayAgent(
+                agent_id, setup.society.role_of(agent_id),
+                responses.get(agent_id, {}), adapter.get(agent_id, {}),
+            )
+            for agent_id in setup.agents
+        }
+
+    spec = source.spec
+    run = run_domain(
+        domain=spec.domain, scenario=spec.scenario, controller=spec.controller,
+        seed=spec.seed, ticks=spec.ticks, options=spec.options, protocol=_protocol_arg(spec),
+        out_dir=out_dir,
+        run_id=run_id or f"resim-{source.manifest.get('run_id') or source.run_dir.name}",
+        provider=provider, overwrite=overwrite,
+        agent_factory=replay_agents,
+        manifest_extra={"replay": _source_block(source, "resimulate")},
+    )
+    return ReplayResult("resimulate", source, run, compare_runs(source.run_dir, run.run_dir),
+                        model_calls=provider.calls, notes=notes)
+
+
+def resample(
+    run_dir: Path,
+    out_dir: Path,
+    *,
+    provider: Any | None = None,
+    run_id: str | None = None,
+    replicate: int = 1,
+    overrides: dict[str, Any] | None = None,
+    overwrite: bool = False,
+    tick_listener: Any | None = None,
+) -> ReplayResult:
+    """Rebuild the run and let its controllers decide again.
+
+    ``provider`` is only needed for model-backed controllers; without it a domain
+    refuses to build them, so a model can never be called by accident.
+    """
+    source = load_run(run_dir, overrides)
+    _refuse_inside(source.run_dir, out_dir)
+    spec = source.spec
+    run = run_domain(
+        domain=spec.domain, scenario=spec.scenario, controller=spec.controller,
+        seed=spec.seed, ticks=spec.ticks, options=spec.options, protocol=_protocol_arg(spec),
+        out_dir=out_dir,
+        run_id=run_id or (
+            f"resample-{source.manifest.get('run_id') or source.run_dir.name}-r{replicate}"
+        ),
+        provider=provider, overwrite=overwrite, replicate=replicate,
+        tick_listener=tick_listener,
+        manifest_extra={"replay": _source_block(source, "resample")},
+    )
+    return ReplayResult("resample", source, run, compare_runs(source.run_dir, run.run_dir))
+
+
+def _protocol_arg(spec: RunSpec) -> str:
+    return "legacy" if spec.protocol == PROTOCOL_LEGACY else "current"
+
+
+def _refuse_inside(source_dir: Path, out_dir: Path) -> None:
+    source_dir, out_dir = source_dir.resolve(), Path(out_dir).resolve()
+    if out_dir == source_dir or source_dir in out_dir.parents:
+        raise ReplayError("a replay may not be written inside its source run directory")

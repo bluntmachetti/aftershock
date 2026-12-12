@@ -1,0 +1,290 @@
+"""Inspect, re-simulate recorded decisions, resample — three different things."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+from aftershock.cli import main
+from aftershock.kernel.versions import PROTOCOL_LEGACY
+from aftershock.llm.provider import MockProvider
+from aftershock.replay import (
+    ReplayError,
+    compare_runs,
+    inspect_run,
+    load_run,
+    resample,
+    resimulate,
+    run_spec,
+)
+from aftershock.runner import run_domain
+
+REPO = Path(__file__).resolve().parents[1]
+PUBLISHED = REPO / "demo_runs"
+
+
+def _snapshot(run_dir: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in sorted(run_dir.iterdir()) if p.is_file()}
+
+
+# --- historical runs ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name", ["seed42-scripted", "seed11-swarm", "seed11-society", "seed91-society"]
+)
+def test_published_runs_resimulate_from_their_recorded_decisions(
+    tmp_path: Path, name: str
+) -> None:
+    """Runs recorded before this work replay tick for tick, with no model."""
+    source = PUBLISHED / name
+    before = _snapshot(source)
+    result = resimulate(source, tmp_path)
+    assert result.reproduced, result.comparison.to_dict()
+    assert result.model_calls == 0
+    assert result.comparison.ticks_replay == result.comparison.ticks_source > 0
+    assert result.comparison.files_identical["ticks.ndjson"] is True
+    assert result.run.problems == []
+    assert _snapshot(source) == before  # the published run is untouched
+
+
+def test_legacy_manifest_setup_is_inferred_and_says_so() -> None:
+    spec = run_spec({"seed": 11, "arm": "society", "ticks": 60}, recorded_ticks=26)
+    assert (spec.domain, spec.scenario, spec.controller) == ("town", "synthetic", "society")
+    assert spec.protocol == PROTOCOL_LEGACY
+    assert set(spec.inferred) == {"domain", "scenario", "options", "protocol"}
+    scenario = load_run(PUBLISHED / "seed91-society").spec
+    assert scenario.scenario == "nyc-ida-2021" and "scenario" not in scenario.inferred
+
+
+def test_run_spec_refuses_a_manifest_that_cannot_rebuild_a_world() -> None:
+    with pytest.raises(ReplayError, match="no seed"):
+        run_spec({"arm": "scripted"}, 3)
+    with pytest.raises(ReplayError, match="neither a controller nor an arm"):
+        run_spec({"seed": 1}, 3)
+
+
+# --- resimulate ---------------------------------------------------------------------------
+
+
+def _scripted(tmp_path: Path, **kw) -> Path:
+    return run_domain(domain="town", seed=42, ticks=30, out_dir=tmp_path / "src", **kw).run_dir
+
+
+def test_resimulate_reproduces_every_file_of_a_current_run(tmp_path: Path) -> None:
+    source = _scripted(tmp_path)
+    result = resimulate(source, tmp_path / "replay")
+    assert result.reproduced
+    assert result.comparison.files_identical == {
+        "ticks.ndjson": True, "world.ndjson": True, "trace.ndjson": True,
+    }
+    manifest = result.run.manifest
+    assert manifest["replay"]["mode"] == "resimulate"
+    assert manifest["replay"]["source_run_id"] == "town-synthetic-scripted-seed42"
+    assert set(manifest["replay"]["source_files"]) == {
+        "ticks.ndjson", "world.ndjson", "trace.ndjson",
+    }
+    # the replay is a different configuration: its controllers are recordings
+    source_manifest = json.loads((source / "run.json").read_text())
+    assert manifest["config_fingerprint"] != source_manifest["config_fingerprint"]
+    assert all(
+        c["class"].endswith("ReplayAgent")
+        for c in manifest["effective_config"]["controllers"].values()
+    )
+
+
+def test_resimulate_uses_recorded_options(tmp_path: Path) -> None:
+    source = _scripted(tmp_path, options={"pools": "scarce"})
+    assert resimulate(source, tmp_path / "replay").reproduced
+
+
+def test_resimulate_detects_a_changed_decision(tmp_path: Path) -> None:
+    source = _scripted(tmp_path)
+    lines = (source / "ticks.ndjson").read_text().splitlines()
+    for index, line in enumerate(lines):
+        row = json.loads(line)
+        victims = [r for r in row["responses"] if r["decisions"]]
+        if victims and row["accepted"]:
+            victims[0]["decisions"] = []
+            lines[index] = json.dumps(row, sort_keys=True, separators=(",", ":"))
+            tampered_tick = index
+            break
+    (source / "ticks.ndjson").write_text("\n".join(lines) + "\n")
+    result = resimulate(source, tmp_path / "replay")
+    assert not result.reproduced
+    assert result.comparison.first_record_divergence["tick"] == tampered_tick
+
+
+def test_resimulate_detects_a_changed_world_digest(tmp_path: Path) -> None:
+    source = _scripted(tmp_path)
+    lines = (source / "ticks.ndjson").read_text().splitlines()
+    row = json.loads(lines[7])
+    row["world_digest"] = "0" * 64
+    lines[7] = json.dumps(row, sort_keys=True, separators=(",", ":"))
+    (source / "ticks.ndjson").write_text("\n".join(lines) + "\n")
+    comparison = resimulate(source, tmp_path / "replay").comparison
+    assert comparison.world_match is False and comparison.first_world_divergence == 7
+    assert comparison.first_record_divergence == {"tick": 7, "fields": ["world_digest"]}
+
+
+def test_resimulate_with_the_wrong_world_diverges_and_names_the_tick(tmp_path: Path) -> None:
+    source = _scripted(tmp_path, options={"pools": "scarce"})
+    result = resimulate(source, tmp_path / "replay", overrides={"options": {}})
+    assert not result.reproduced
+    assert result.comparison.first_world_divergence is not None
+
+
+def test_resimulate_of_a_model_backed_run_calls_no_model(tmp_path: Path) -> None:
+    """Record a society run against a mock provider (including output the adapter
+    refuses), then replay it with a provider that raises if it is ever called."""
+    def script(_model: str, system: str, user: str) -> str:
+        if "TICK 0 " not in user and "tick 0" not in user.lower():
+            return json.dumps({"decisions": [], "proposals": [], "responses": []})
+        return json.dumps({
+            "decisions": [],
+            "proposals": [
+                {"kind": "bogus_kind", "body": {}},
+                {"kind": "info_share", "recipient": "nobody-here", "body": {"note": "hi"}},
+                {"kind": "escalation", "recipient": "commander", "body": {"note": "help"}},
+            ],
+            "responses": [{"proposal_id": "ghost-p9", "accept": True}],
+        })
+
+    provider = MockProvider(script)
+    source = run_domain(domain="town", controller="society", seed=11, ticks=6,
+                        out_dir=tmp_path / "src", provider=provider).run_dir
+    assert provider.calls, "the source run must have used its provider"
+    trace = [json.loads(line) for line in (source / "trace.ndjson").read_text().splitlines()]
+    result = resimulate(source, tmp_path / "replay")
+    assert result.model_calls == 0
+    assert result.reproduced, result.comparison.to_dict()
+    # the source really contained refused output, including items the adapter skipped
+    kinds = {(e["type"], e.get("stage")) for e in trace if e["type"].endswith("rejected")}
+    assert ("decision.rejected", "adapter") in kinds, kinds
+    assert len(kinds) > 1, kinds
+    # ...and with the refused items restored, the whole record reproduces
+    assert result.comparison.files_identical == {
+        "ticks.ndjson": True, "world.ndjson": True, "trace.ndjson": True,
+    }
+
+
+def test_a_replay_is_never_written_into_its_source(tmp_path: Path) -> None:
+    source = _scripted(tmp_path)
+    for target in (source, source / "nested"):
+        with pytest.raises(ReplayError, match="inside its source"):
+            resimulate(source, target)
+        with pytest.raises(ReplayError, match="inside its source"):
+            resample(source, target)
+
+
+def test_replay_refuses_to_overwrite_an_earlier_replay(tmp_path: Path) -> None:
+    source = _scripted(tmp_path)
+    resimulate(source, tmp_path / "replay")
+    with pytest.raises(FileExistsError):
+        resimulate(source, tmp_path / "replay")
+    assert resimulate(source, tmp_path / "replay", overwrite=True).reproduced
+
+
+# --- resample -----------------------------------------------------------------------------
+
+
+def test_resample_of_deterministic_controllers_reproduces_the_run(tmp_path: Path) -> None:
+    source = _scripted(tmp_path)
+    result = resample(source, tmp_path / "again")
+    assert result.reproduced and result.mode == "resample"
+    manifest = result.run.manifest
+    assert manifest["replay"]["mode"] == "resample" and manifest["replicate"] == 1
+    assert manifest["run_id"].endswith("-r1")
+
+
+def test_resample_of_model_backed_controllers_needs_a_provider(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="requires a Provider"):
+        resample(PUBLISHED / "seed11-society", tmp_path)
+
+
+def test_resample_with_a_provider_is_a_new_sample_not_a_failure(tmp_path: Path) -> None:
+    quiet = MockProvider(['{"decisions": []}'])
+    result = resample(PUBLISHED / "seed11-society", tmp_path, provider=quiet)
+    assert quiet.calls
+    assert not result.reproduced  # different decisions: reported, not raised
+    assert result.comparison.first_record_divergence is not None
+    assert result.to_dict()["source_final_scores"]["lives_saved"] != (
+        result.to_dict()["replay_final_scores"]["lives_saved"]
+    )
+
+
+# --- inspect ------------------------------------------------------------------------------
+
+
+def test_inspect_reads_without_writing(tmp_path: Path) -> None:
+    source = _scripted(tmp_path)
+    before = _snapshot(source)
+    report = inspect_run(source, tick=3)
+    assert report["mode"] == "inspect" and report["ticks_recorded"] == len(report["ticks"])
+    assert report["tick_detail"]["tick"] == 3
+    assert all(e["tick"] == 3 for e in report["tick_trace"])
+    assert report["file_problems"] == []
+    assert _snapshot(source) == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["src"]
+    with pytest.raises(ReplayError, match="not in the record"):
+        inspect_run(source, tick=999)
+
+
+def test_inspect_says_when_a_run_is_itself_a_replay(tmp_path: Path) -> None:
+    replay = resimulate(_scripted(tmp_path), tmp_path / "replay").run.run_dir
+    assert inspect_run(replay)["replay_of"]["mode"] == "resimulate"
+
+
+def test_compare_runs_reports_a_length_difference(tmp_path: Path) -> None:
+    source = _scripted(tmp_path)
+    shorter = tmp_path / "shorter"
+    shutil.copytree(source, shorter)
+    lines = (shorter / "ticks.ndjson").read_text().splitlines()
+    (shorter / "ticks.ndjson").write_text("\n".join(lines[:-2]) + "\n")
+    comparison = compare_runs(source, shorter)
+    assert comparison.world_match is False
+    assert comparison.first_record_divergence == {"tick": len(lines) - 2,
+                                                  "fields": ["tick_count"]}
+
+
+# --- CLI ----------------------------------------------------------------------------------
+
+
+def _cli(monkeypatch: pytest.MonkeyPatch, *argv: str) -> int:
+    monkeypatch.setattr(sys, "argv", ["aftershock", *argv])
+    try:
+        main()
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    return 0
+
+
+def test_cli_modes(monkeypatch, capsys, tmp_path: Path) -> None:
+    source = str(PUBLISHED / "seed11-society")
+    assert _cli(monkeypatch, "inspect-run", source) == 0
+    assert "nothing simulated" in capsys.readouterr().out
+
+    assert _cli(monkeypatch, "resimulate", source, "--out", str(tmp_path / "a")) == 0
+    out = capsys.readouterr().out
+    assert "RESULT:   reproduced" in out and "0 model calls" in out
+    assert "historical default assumed" in out
+
+    assert _cli(monkeypatch, "resample", source, "--out", str(tmp_path / "b")) == 2
+    assert "never calls a model" in capsys.readouterr().err
+
+    scripted = str(PUBLISHED / "seed42-scripted")
+    assert _cli(monkeypatch, "resample", scripted, "--out", str(tmp_path / "c"), "--json") == 0
+    assert json.loads(capsys.readouterr().out)["reproduced"] is True
+
+    assert _cli(monkeypatch, "resimulate", str(tmp_path / "nope"),
+                "--out", str(tmp_path / "d")) == 2
+    assert "no readable run.json" in capsys.readouterr().err
+
+
+def test_the_historical_replay_scoreboard_still_works(monkeypatch, capsys) -> None:
+    assert _cli(monkeypatch, "replay", str(PUBLISHED / "seed42-scripted")) == 0
+    assert "Final: lives_saved=" in capsys.readouterr().out

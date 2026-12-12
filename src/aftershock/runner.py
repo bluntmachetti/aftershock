@@ -11,6 +11,7 @@ viewer or verifier can open a run without assuming a domain.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import json
 from collections.abc import Callable
@@ -18,8 +19,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from aftershock.domains import DEFAULT_DOMAIN, get_domain
+from aftershock.domains import DEFAULT_DOMAIN, DomainSetup, get_domain
 from aftershock.fingerprint import effective_config, fingerprint
+from aftershock.kernel.agents import Agent
 from aftershock.kernel.engine import Engine, RunSummary
 from aftershock.kernel.protocol import TickRecord
 from aftershock.kernel.recorder import Recorder, canonical_json, verify_run_files
@@ -86,6 +88,8 @@ def run_domain(
     overwrite: bool = False,
     replicate: int = 0,
     tick_listener: Callable[[TickRecord, dict[str, Any]], None] | None = None,
+    agent_factory: Callable[[DomainSetup], dict[str, Agent]] | None = None,
+    manifest_extra: dict[str, Any] | None = None,
 ) -> DomainRun:
     """Build and run one (domain, scenario, controller, seed) cell.
 
@@ -95,6 +99,11 @@ def run_domain(
     so it must never carry a secret. The resolved configuration (code hash, domain,
     scenario, controllers with model and prompt hashes, options, protocol, budget,
     seed, ``replicate``) and its fingerprint are written into run.json at creation.
+
+    ``agent_factory`` replaces the domain's controllers after the domain has built
+    its world (used to play recorded decisions back through the same world, rules
+    and evidence hooks); the manifest and fingerprint then describe the replacement
+    controllers. ``manifest_extra`` adds caller-owned, non-reserved manifest blocks.
     """
     dom = get_domain(domain)
     scenario = scenario if scenario is not None else dom.scenarios()[0]
@@ -118,6 +127,11 @@ def run_domain(
         scenario=scenario, controller=controller, seed=seed, provider=provider,
         options=options, protocol=policy.version,
     )
+    if agent_factory is not None:
+        replaced = agent_factory(setup)
+        if set(replaced) != set(setup.agents):
+            raise ValueError("agent_factory must return exactly the domain's agent ids")
+        setup = dataclasses.replace(setup, agents=dict(replaced))
     timeout_s = agent_timeout_s if agent_timeout_s is not None else setup.default_timeout_s
     config = effective_config(
         domain=dom.id,
@@ -152,6 +166,7 @@ def run_domain(
         "effective_config": config,
     }
     _merge(manifest, setup.manifest, "the domain manifest")
+    _merge(manifest, manifest_extra, "manifest_extra")
 
     # Evidence that must predate every action is frozen before tick 0 and its
     # digest goes into the manifest the recorder writes first.
