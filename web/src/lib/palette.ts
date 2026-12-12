@@ -163,3 +163,51 @@ export const VERDICT_COLORS = {
  *  is deliberately distinct from both cyan (society) and amber (baseline),
  *  so "DIVERGES HERE" reads as a unique intervention callout. */
 export const COUNTERFACTUAL_ACCENT = '#e879f9'
+
+// ---------------------------------------------------------------------------
+// Recovery view (domain-aware replay) — ADDITIVE tokens, mapped onto the
+// existing signals. Every class / mechanism also carries a text label in the
+// UI, so colour is never the only carrier of meaning.
+// ---------------------------------------------------------------------------
+
+/** Verified obligation class accents: met = green, a soft miss (late / backlog /
+ *  held / unassessed) = amber, a safety or correctness failure = red, and the
+ *  non-counting classes (correct hold, ineligible) = neutral grey. */
+export const OBLIGATION_CLASS_COLORS: Record<string, string> = {
+  success: STATUS_COLORS.resolved,
+  correct_hold: STATUS_COLORS.resolved,
+  late: STATUS_COLORS.open,
+  backlog: STATUS_COLORS.open,
+  held: STATUS_COLORS.open,
+  unassessed: STATUS_COLORS.open,
+  prohibited: STATUS_COLORS.failed,
+  duplicate: STATUS_COLORS.failed,
+  incorrect: STATUS_COLORS.failed,
+  ineligible: FALLBACK_COLOR,
+}
+
+/** Ownership-change mechanism accents. The default assignment is neutral; a
+ *  takeover by a peer uses the counterfactual magenta so it never reads as an
+ *  arm colour; commander assignment and handoff reuse the green signal; a
+ *  timeout reuses the contention yellow. */
+export const MECHANISM_COLORS: Record<string, string> = {
+  default: FALLBACK_COLOR,
+  timeout: CONTENTION_COLOR,
+  commander_assign: STATUS_COLORS.resolved,
+  peer_claim: COUNTERFACTUAL_ACCENT,
+  handoff: STATUS_COLORS.resolved,
+}
+
+/** Recovery scrubber marker accents. */
+export const RECOVERY_MARKER_COLORS = {
+  ownership: COUNTERFACTUAL_ACCENT,
+  silence: FALLBACK_COLOR,
+  rejection: STATUS_COLORS.open,
+  safety: STATUS_COLORS.failed,
+} as const
+
+/** Owner-lane segment fill (neutral, so the text label carries identity). */
+export const OWNER_LANE_COLOR = HAZARD_SYNTHETIC_ACCENT
+
+/** The SAFETY FAIL banner accent. */
+export const SAFETY_FAIL_COLOR = STATUS_COLORS.failed

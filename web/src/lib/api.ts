@@ -10,6 +10,8 @@ import type {
   ConformanceReport,
   ScenarioSummary,
   ScenarioPack,
+  EvidenceExport,
+  ViewsResponse,
 } from '../types'
 
 const TOKEN_KEY = 'observatory-token'
@@ -120,6 +122,17 @@ export const api = {
 
   conformance: (runId: string): Promise<ConformanceReport> =>
     get(`/api/runs/${runId}/conformance`),
+
+  // Recovery view: the run's evidence export (any domain) and what each seat was
+  // shown, as recorded. `views` never reconstructs a view the run did not record.
+  evidence: (runId: string): Promise<EvidenceExport> =>
+    get(`/api/runs/${encodeURIComponent(runId)}/evidence`),
+
+  views: (runId: string, tick?: number): Promise<ViewsResponse> =>
+    get(
+      `/api/runs/${encodeURIComponent(runId)}/views` +
+        (tick !== undefined ? `?tick=${tick}` : ''),
+    ),
 
   // Scenario packs (task #4). Both GETs are ungated, like every other GET.
   getScenarios: (): Promise<ScenarioSummary[]> => get('/api/scenarios'),

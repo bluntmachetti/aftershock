@@ -11,15 +11,17 @@ import {
   parseDeepLink,
   useUrlReflection,
 } from './lib/deeplink'
+import type { ReflectedState } from './lib/deeplink'
 import type { CompareController } from './lib/compare'
 import { MapTab } from './components/MapTab'
 import { BenchTab } from './components/BenchTab'
 import { LiveTab } from './components/LiveTab'
 import { CompareTab } from './components/CompareTab'
+import { RecoveryTab } from './components/recovery/RecoveryTab'
 import { Scoreboard } from './components/Scoreboard'
 import { DataChip, ProvenancePanel } from './components/ProvenancePanel'
 
-const TABS: TabId[] = ['map', 'bench', 'live', 'compare']
+const TABS: TabId[] = ['map', 'bench', 'live', 'compare', 'recovery']
 
 // Page size for deep-link paging — match the single-run loader's 50.
 const PAGE = 50
@@ -56,6 +58,12 @@ export default function App() {
   // controller state flows back up via onStateChange for URL reflection.
   const [compareInit, setCompareInit] = useState<CompareInit | null>(null)
   const [compareState, setCompareState] = useState<CompareController | null>(null)
+
+  // Recovery tab: deep-link seed (resolved once) + its live state for URL reflection.
+  const [recoveryInit, setRecoveryInit] = useState<
+    { runId: string; compareRunId: string | null; tick: number } | null
+  >(null)
+  const [recoveryState, setRecoveryState] = useState<ReflectedState | null>(null)
 
   // DATA chip + provenance deep-dive (task #4). The chip is mounted in the app
   // header ONLY when the active MAP run carries a scenario block; absent →
@@ -174,6 +182,12 @@ export default function App() {
           return
         }
 
+        if (link.kind === 'recovery') {
+          setRecoveryInit({ runId: link.runId, compareRunId: link.compareRunId, tick: link.tick })
+          setTab('recovery')
+          return
+        }
+
         if (link.kind === 'compare') {
           setCompareInit({ left: link.leftRunId, right: link.rightRunId, tick: link.tick })
           setTab('compare')
@@ -224,7 +238,8 @@ export default function App() {
   // ---- URL reflection (throttled history.replaceState) ----
   // Reflect the active tab's scrub/playback state. COMPARE reflects the shared
   // controller; MAP reflects the single-run cursor. Other tabs write nothing.
-  const reflectState = (() => {
+  const reflectState = ((): ReflectedState => {
+    if (tab === 'recovery' && recoveryState?.kind === 'recovery') return recoveryState
     if (tab === 'compare' && compareState?.leftRunId && compareState.rightRunId) {
       const seed = runs.find((r) => r.run_id === compareState.leftRunId)?.seed
       return {
@@ -334,6 +349,15 @@ export default function App() {
             cursorTick={compareInit?.tick}
             onStateChange={setCompareState}
             onRunsRefresh={refreshRuns}
+          />
+        )}
+        {tab === 'recovery' && (
+          <RecoveryTab
+            runs={runs}
+            initialRunId={recoveryInit?.runId}
+            initialCompareId={recoveryInit?.compareRunId}
+            initialTick={recoveryInit?.tick}
+            onStateChange={setRecoveryState}
           />
         )}
       </main>

@@ -1,0 +1,81 @@
+{
+  "export_version": 1,
+  "run": {
+    "run_id": "fx-peer-silent",
+    "setup": {
+      "domain": "enterprise",
+      "scenario": "fx-scenario",
+      "controller": "reference",
+      "seed": 1,
+      "ticks": 6,
+      "options": { "ownership_policy": "peer" },
+      "protocol": "society-protocol/2",
+      "inferred": []
+    },
+    "manifest_version": 2,
+    "ticks_recorded": 6,
+    "ticks_completed": 6,
+    "end_reason": "cap",
+    "replay_of": null,
+    "config_fingerprint": "f0",
+    "roster": { "seat-a": "seat-a", "seat-b": "seat-b" },
+    "cost": null
+  },
+  "metrics": [
+    { "name": "on_time_verified_fraction", "unit": "fraction", "direction": "higher", "primary": true, "description": "success / eligible", "value": 0.5 },
+    { "name": "late", "unit": "orders", "direction": "lower", "primary": false, "description": "", "value": 1 }
+  ],
+  "controllers": {
+    "seat-a": { "class": "fx.Seat", "kind": "gated", "controller_kind": "scripted", "role": "seat-a", "wrappers": [{ "class": "SilencedAgent" }] },
+    "seat-b": { "class": "fx.Seat", "kind": "scripted", "role": "seat-b" }
+  },
+  "validity": { "verdict": "valid", "problem_codes": [], "warning_codes": [] },
+  "verification": {
+    "verifier": "fx:verify",
+    "verifier_version": 1,
+    "evidence_valid": true,
+    "authority_valid": true,
+    "safety_pass": false,
+    "fixture": { "sha256": "abc", "pinned": null },
+    "outcome": {
+      "on_time_verified_fraction": 0.5,
+      "bounds": { "lower": 0.5, "upper": 0.5 },
+      "class_counts": { "success": 1, "late": 1, "prohibited": 0 },
+      "eligible": 2
+    },
+    "summary_comparison": null,
+    "obligations": [
+      { "order_id": "o-1", "class": "success", "eligible": true, "must_hold": false, "deadline_tick": 2, "detail": "receipt at tick 1" },
+      { "order_id": "o-2", "class": "late", "eligible": true, "must_hold": false, "deadline_tick": 3, "detail": "receipt at tick 5" },
+      { "order_id": "o-3", "class": "prohibited", "eligible": false, "must_hold": true, "deadline_tick": null, "detail": "released while held" }
+    ],
+    "findings": [
+      { "code": "O-PROHIBITED-RELEASE", "severity": "safety", "message": "o-3 released while held", "evidence": [{ "file": "ticks.ndjson", "line": 5, "event_id": "ev-9", "tick": 4 }] }
+    ]
+  },
+  "ownership": [
+    { "tick": 0, "item_id": "W-alpha", "version": 1, "previous_owner": null, "owner": "seat-a", "initiator": "system:default", "mechanism": "default", "record": { "file": "ticks.ndjson", "line": 1, "event_id": "ev-1" } },
+    { "tick": 0, "item_id": "W-beta", "version": 1, "previous_owner": null, "owner": "seat-b", "initiator": "system:default", "mechanism": "default", "record": { "file": "ticks.ndjson", "line": 1, "event_id": "ev-2" } },
+    { "tick": 3, "item_id": "W-alpha", "version": 2, "previous_owner": "seat-a", "owner": "seat-b", "initiator": "seat-b", "mechanism": "peer_claim", "record": { "file": "ticks.ndjson", "line": 4, "event_id": "ev-7" } }
+  ],
+  "work": [
+    { "tick": 0, "kind": "work.started", "item_id": "W-alpha", "actor": "seat-a", "record": { "file": "ticks.ndjson", "line": 1, "event_id": "ev-3" } },
+    { "tick": 4, "kind": "work.advanced", "item_id": "W-alpha", "actor": "seat-b", "record": { "file": "ticks.ndjson", "line": 5, "event_id": "ev-8" } },
+    { "tick": 5, "kind": "work.completed", "item_id": "W-alpha", "actor": "seat-b", "record": { "file": "ticks.ndjson", "line": 6, "event_id": "ev-10" } }
+  ],
+  "rejections": {
+    "count": 1,
+    "by_reason": [{ "decision_type": "claim_work", "reason": "stale ownership version", "count": 1 }],
+    "items": [
+      { "tick": 3, "agent": "seat-a", "decision_type": "claim_work", "reason": "stale ownership version", "decision_id": "seat-a-t03-d00", "record": { "file": "ticks.ndjson", "line": 4 } }
+    ]
+  },
+  "agent_errors": [
+    { "tick": 2, "agent": "seat-a", "error": "silenced@2", "scheduled_silence": true, "record": { "file": "ticks.ndjson", "line": 3 } },
+    { "tick": 3, "agent": "seat-a", "error": "silenced@2", "scheduled_silence": true, "record": { "file": "ticks.ndjson", "line": 4 } }
+  ],
+  "anomalies": [
+    { "source": "verifier", "severity": "safety", "code": "O-PROHIBITED-RELEASE", "message": "o-3 released while held", "count": 1, "records": [{ "file": "ticks.ndjson", "line": 5, "event_id": "ev-9", "tick": 4 }] }
+  ],
+  "event_kinds": { "ownership.changed": 3, "work.started": 1, "work.advanced": 1, "work.completed": 1 }
+}
