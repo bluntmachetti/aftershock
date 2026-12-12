@@ -20,6 +20,7 @@ Handler = Callable[[argparse.Namespace], int]
 # Module names under ``aftershock.commands``, in registration order.
 COMMAND_MODULES: tuple[str, ...] = (
     "reanalyze", "verify_evidence", "sim", "preflight", "replay", "study", "export_evidence",
+    "live_pilot",
 )
 
 

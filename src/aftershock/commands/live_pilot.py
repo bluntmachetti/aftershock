@@ -1,0 +1,472 @@
+"""``aftershock live-pilot``: a small, explicitly budgeted pilot with model-backed seats.
+
+The pilot runs the owner-loss design of the order-release domain (the owner of the
+primary restore goes silent at the study's tick; arms differ in how ownership can
+move) with SOME seats model-backed and the rest scripted.
+
+Without ``--live`` (the default) it is a dry run: it prints the plan — cells, seats,
+models, prompt hashes, the worst-case number of model calls and their worst-case
+cost — runs the offline preflight with a scripted stand-in for every model, and
+calls no model. It writes nothing.
+
+With ``--live`` it refuses (exit 2) unless ``--max-usd`` and ``--max-calls`` are
+given, every chosen model has a known price, the worst-case cost fits ``--max-usd``
+(a lower ``--max-calls`` may bound it), and the preflight passes. Only then is the
+real provider built, wrapped in a :class:`~aftershock.llm.budget.BudgetedProvider`,
+and the cells run one by one; each run is checked with the run-validity assessment,
+and the pilot stops at the first run that is not valid, at a budget stop or when the
+abort file appears. ``pilot.json`` holds the plan, the budget report and a verdict
+and offline-verifier outcome per cell — never a key, an endpoint URL or prompt text.
+
+Exit codes: 0 dry run done / every cell ran and was valid; 1 the pilot stopped
+early; 2 refused or the arguments are invalid.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import math
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from aftershock.commands import Handler
+
+DOMAIN = "enterprise"
+CONTROLLER = "reference"
+PILOT_ID = "enterprise-owner-loss-live-pilot"
+PILOT_VERSION = 1
+DEFAULT_SCENARIO = "integrity-shared"
+DEFAULT_ARMS = ("B", "C", "D")
+DEFAULT_SEEDS = (11,)
+DEFAULT_LLM_ROLES = ("application", "incident_command")
+DEFAULT_MODEL = "qwen3.5-flash"
+DEFAULT_MAX_TOKENS_PER_CALL = 4000
+DEFAULT_TIMEOUT_S = 45.0
+PROBE_TICKS = 4
+# Prompt-size estimate from the offline probe: characters / 3 (pessimistic for
+# English and JSON) plus room for the reply.
+CHARS_PER_TOKEN_ESTIMATE = 3
+REPLY_TOKENS_ALLOWANCE = 600
+
+EXIT_OK = 0
+EXIT_STOPPED = 1
+EXIT_REFUSED = 2
+
+
+def _real_provider(timeout_s: float) -> Any:
+    """The real model provider. Imported and built only on the ``--live`` path.
+
+    ``max_retries=0`` so that every counted call is exactly one request.
+    """
+    from aftershock.llm.provider import QwenProvider
+
+    return QwenProvider(timeout_s=timeout_s, max_retries=0)
+
+
+# Module-level hook: the live path calls ``PROVIDER_FACTORY(timeout_s)``. Tests
+# replace it with a fake so the real provider is never built outside a real pilot.
+PROVIDER_FACTORY: Callable[[float], Any] = _real_provider
+
+
+def register(sub: Any) -> dict[str, Handler]:
+    p = sub.add_parser(
+        "live-pilot",
+        help="Small, explicitly budgeted pilot with model-backed order-release seats "
+             "(dry run by default: prints the plan and worst-case cost, calls no model)",
+    )
+    p.add_argument("--out", required=True, help="Output directory for the pilot (live only)")
+    p.add_argument("--scenario", default=DEFAULT_SCENARIO)
+    p.add_argument("--arms", default=",".join(DEFAULT_ARMS),
+                   help="Comma-separated owner-loss arms (default B,C,D)")
+    p.add_argument("--seeds", default=",".join(str(s) for s in DEFAULT_SEEDS),
+                   help="Comma-separated seeds (default 11)")
+    p.add_argument("--llm-roles", default=",".join(DEFAULT_LLM_ROLES),
+                   help="Seats that are model-backed; every other seat stays scripted "
+                        "(default application,incident_command)")
+    p.add_argument("--role-model", default=None,
+                   help="Per-seat model 'role=model,...' for model-backed seats")
+    p.add_argument("--model", default=DEFAULT_MODEL,
+                   help=f"Model for model-backed seats without a --role-model "
+                        f"(default {DEFAULT_MODEL})")
+    p.add_argument("--max-usd", type=float, default=None,
+                   help="Spending limit in USD (required with --live)")
+    p.add_argument("--max-calls", type=int, default=None,
+                   help="Limit on model calls (required with --live)")
+    p.add_argument("--max-tokens-per-call", type=int, default=DEFAULT_MAX_TOKENS_PER_CALL,
+                   help="Assumed upper bound on prompt+reply tokens of one call, used for "
+                        f"worst-case cost (default {DEFAULT_MAX_TOKENS_PER_CALL})")
+    p.add_argument("--abort-file", default=None,
+                   help="If this file exists, no further call is made and the run stops "
+                        "after the current tick (default <out>/ABORT)")
+    p.add_argument("--timeout-s", type=float, default=DEFAULT_TIMEOUT_S,
+                   help=f"Per-call timeout in seconds (default {DEFAULT_TIMEOUT_S:g})")
+    p.add_argument("--live", action="store_true",
+                   help="Actually call the models (refused without explicit budgets)")
+    return {"live-pilot": cmd_live_pilot}
+
+
+# --- plan -----------------------------------------------------------------------------------
+
+
+def _csv(text: str) -> list[str]:
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+def parse_role_models(text: str | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for part in _csv(text or ""):
+        role, sep, model = part.partition("=")
+        if not sep or not role.strip() or not model.strip():
+            raise ValueError(f"--role-model entries must look like role=model, got {part!r}")
+        out[role.strip()] = model.strip()
+    return out
+
+
+def build_plan(args: argparse.Namespace) -> dict[str, Any]:
+    """The pilot's cells, seats, models and worst-case calls and cost. Pure; raises ValueError."""
+    from aftershock.domains import get_domain
+    from aftershock.enterprise_llm import controller_plan, prompt_set_sha256, resolve_role_models
+    from aftershock.kernel.routing import policy_for
+    from aftershock.llm.budget import worst_case_call_usd
+    from aftershock.studies import enterprise_owner_loss as study
+
+    policies = dict(study.ARMS)
+    arms = _csv(args.arms)
+    unknown = sorted(set(arms) - set(policies))
+    if not arms or unknown:
+        raise ValueError(f"--arms must name arms from {sorted(policies)}, got {args.arms!r}")
+    try:
+        seeds = [int(s) for s in _csv(args.seeds)]
+    except ValueError as exc:
+        raise ValueError(f"--seeds must be integers, got {args.seeds!r}") from exc
+    if not seeds:
+        raise ValueError("--seeds names no seed")
+    roles = _csv(args.llm_roles)
+    if not roles:
+        raise ValueError("--llm-roles names no seat; the pilot needs at least one")
+    if args.max_tokens_per_call is None or args.max_tokens_per_call <= 0:
+        raise ValueError("--max-tokens-per-call must be positive")
+    models = resolve_role_models(roles, parse_role_models(args.role_model), args.model)
+    dom = get_domain(DOMAIN)
+    protocol = policy_for("current").version
+    silence = [{"agent": study.OWNER, "from_tick": study.SILENT_FROM}]
+    cells = []
+    for arm in arms:
+        options = {"ownership_policy": policies[arm], "silence": silence}
+        dom.validate(scenario=args.scenario, controller=CONTROLLER, options=options)
+        for seed in seeds:
+            cells.append({
+                "run_id": f"{args.scenario}-{arm}-owner-silent-seed{seed}",
+                "scenario": args.scenario, "arm": arm, "seed": seed, "options": options,
+            })
+    ticks = study.HORIZON
+    per_call = {m: worst_case_call_usd(m, args.max_tokens_per_call) for m in set(models.values())}
+    unpriced = sorted(m for m, usd in per_call.items() if usd is None)
+    calls_by_role = {role: len(cells) * ticks for role in models}
+    worst_calls = sum(calls_by_role.values())
+    worst_usd: float | None = None
+    capped_usd: float | None = None
+    if not unpriced:
+        worst_usd = sum(calls_by_role[r] * (per_call[models[r]] or 0.0) for r in models)
+        capped_usd = worst_usd
+        if args.max_calls is not None and args.max_calls < worst_calls:
+            # A lower call cap bounds the cost: at most max_calls calls, each at the
+            # most expensive chosen model's worst case.
+            capped_usd = min(worst_usd, args.max_calls * max(per_call.values()))
+    return {
+        "pilot": PILOT_ID,
+        "pilot_version": PILOT_VERSION,
+        "domain": DOMAIN,
+        "controller": CONTROLLER,
+        "protocol": protocol,
+        "scenario": args.scenario,
+        "arms": {arm: policies[arm] for arm in arms},
+        "seeds": seeds,
+        "silenced_owner": {"agent": study.OWNER, "from_tick": study.SILENT_FROM},
+        "ticks": ticks,
+        "cells": cells,
+        "llm_roles": list(models),
+        "role_models": dict(models),
+        "seats": controller_plan(models, protocol),
+        "prompt_set_sha256": prompt_set_sha256(protocol),
+        "max_tokens_per_call": args.max_tokens_per_call,
+        "worst_case_usd_per_call": {m: per_call[m] for m in sorted(per_call)},
+        "all_models_priced": not unpriced,
+        "unpriced_models": unpriced,
+        "worst_case_calls": worst_calls,
+        "worst_case_usd": worst_usd,
+        "max_calls": args.max_calls,
+        "max_usd": args.max_usd,
+        "worst_case_usd_under_call_cap": capped_usd,
+    }
+
+
+# --- preflight ------------------------------------------------------------------------------
+
+
+def _build_setup(plan: dict[str, Any], cell: dict[str, Any], provider: Any) -> Any:
+    from aftershock.domains import get_domain
+    from aftershock.enterprise_llm import seat_factory
+
+    setup = get_domain(DOMAIN).build(
+        scenario=cell["scenario"], controller=CONTROLLER, seed=cell["seed"],
+        provider=provider, options=cell["options"], protocol=plan["protocol"],
+    )
+    factory = seat_factory(plan["llm_roles"], plan["role_models"], provider, plan["protocol"])
+    return dataclasses.replace(setup, agents=factory(setup))
+
+
+def run_preflight(plan: dict[str, Any]) -> dict[str, Any]:
+    """Offline preflight of one cell per arm, every model replaced by the reference probe."""
+    from aftershock.enterprise_llm import intended_controllers
+    from aftershock.enterprise_llm.probe import reference_probe_provider
+    from aftershock.preflight import preflight
+
+    by_arm: dict[str, Any] = {}
+    max_chars = 0
+    seen: set[str] = set()
+    for cell in plan["cells"]:
+        if cell["arm"] in seen:
+            continue
+        seen.add(cell["arm"])
+        probe = reference_probe_provider(cell["options"]["ownership_policy"])
+        setup = _build_setup(plan, cell, probe)
+        report = preflight(
+            setup, protocol="current", ticks=PROBE_TICKS,
+            expected=intended_controllers(plan["role_models"]),
+            provider_prompts=probe, seed=cell["seed"],
+        )
+        max_chars = max([max_chars] + [len(s) + len(u) for _m, s, u in probe.calls])
+        by_arm[cell["arm"]] = {
+            "ok": report.ok,
+            "problems": [f"{p['code']}: {p['message']}" for p in report.problems],
+            "warnings": sorted({w["code"] for w in report.warnings}),
+            "probe_model_calls": len(probe.calls),
+        }
+    estimate = math.ceil(max_chars / CHARS_PER_TOKEN_ESTIMATE) + REPLY_TOKENS_ALLOWANCE
+    return {
+        "ok": all(v["ok"] for v in by_arm.values()),
+        "ticks": PROBE_TICKS,
+        "by_arm": by_arm,
+        "probe_max_prompt_chars": max_chars,
+        "estimated_tokens_per_call": estimate,
+    }
+
+
+def live_refusals(plan: dict[str, Any], pre: dict[str, Any]) -> list[str]:
+    """Every reason the live pilot must not run (empty when it may)."""
+    reasons: list[str] = []
+    if plan["max_usd"] is None or plan["max_calls"] is None:
+        reasons.append("no explicit budget: --max-usd and --max-calls are both required")
+    if plan["max_usd"] is not None and not plan["max_usd"] > 0:
+        reasons.append("--max-usd must be positive")
+    if plan["max_calls"] is not None and plan["max_calls"] <= 0:
+        reasons.append("--max-calls must be positive")
+    if not plan["all_models_priced"]:
+        reasons.append(f"unpriced model(s) {plan['unpriced_models']}: cost cannot be bounded")
+    capped = plan["worst_case_usd_under_call_cap"]
+    if capped is not None and plan["max_usd"] is not None and capped > plan["max_usd"]:
+        reasons.append(
+            f"worst-case cost ${capped:.4f} exceeds --max-usd ${plan['max_usd']:.4f}; raise "
+            "the budget or pass a lower --max-calls")
+    if not pre["ok"]:
+        reasons.append("the offline preflight failed")
+    if pre["estimated_tokens_per_call"] > plan["max_tokens_per_call"]:
+        reasons.append(
+            f"--max-tokens-per-call {plan['max_tokens_per_call']} is below the probe's "
+            f"estimated {pre['estimated_tokens_per_call']} tokens per call")
+    return reasons
+
+
+# --- live -----------------------------------------------------------------------------------
+
+
+def _write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _cell_outcome(run_dir: Path) -> dict[str, Any]:
+    from aftershock.offline_verifier import verify_run
+
+    report = verify_run(run_dir)
+    outcome = report["outcome"]
+    codes = sorted({f["code"] for f in report["findings"]})
+    return {
+        "on_time_verified_fraction": outcome["on_time_verified_fraction"],
+        "eligible": outcome["eligible"],
+        "success": outcome["success"],
+        "prohibited_releases": outcome["prohibited_releases"],
+        "safety_pass": outcome["prohibited_releases"] == 0,
+        "verifier_finding_codes": codes,
+        "verifier_evidence_findings": [c for c in codes if c[:1] in ("E", "A", "S")],
+    }
+
+
+def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace) -> int:
+    from aftershock.enterprise_llm import intended_controllers, seat_factory
+    from aftershock.fingerprint import provider_label
+    from aftershock.llm.budget import Budget, BudgetedProvider, RunStopped, abort_when_exhausted
+    from aftershock.runner import run_domain
+    from aftershock.validity import assess_run
+
+    out = Path(args.out)
+    runs_dir = out / "runs"
+    abort_file = _abort_file(args)
+    budgeted = BudgetedProvider(
+        PROVIDER_FACTORY(args.timeout_s),
+        Budget(max_calls=args.max_calls, max_usd=args.max_usd, max_total_tokens=None),
+        max_tokens_per_call=args.max_tokens_per_call,
+        abort_file=abort_file,
+    )
+    controllers = {
+        role: ({**seat, "kind": "live"} if seat["kind"] == "llm" else seat)
+        for role, seat in plan["seats"].items()
+    }
+    pilot: dict[str, Any] = {
+        "pilot": PILOT_ID, "label": "live",
+        "note": "Live-model pilot. Never mixed with the scripted study tables.",
+        "plan": {k: v for k, v in plan.items() if k != "cells"},
+        "provider_host": provider_label(budgeted),
+        "controllers": controllers,
+        "preflight": pre,
+        "cells": [],
+        "stopped": None,
+    }
+    status = EXIT_OK
+    for cell in plan["cells"]:
+        reason = budgeted.exhausted()
+        if reason is not None:
+            pilot["stopped"] = f"before {cell['run_id']}: {reason}"
+            status = EXIT_STOPPED
+            break
+        row: dict[str, Any] = {k: cell[k] for k in ("run_id", "scenario", "arm", "seed")}
+        row["controllers"] = controllers
+        run_dir = runs_dir / cell["run_id"]
+        try:
+            run_domain(
+                domain=DOMAIN, scenario=cell["scenario"], controller=CONTROLLER,
+                seed=cell["seed"], ticks=plan["ticks"], out_dir=runs_dir,
+                run_id=cell["run_id"], options=cell["options"], provider=budgeted,
+                record_observations=True, agent_timeout_s=args.timeout_s + 5.0,
+                tick_listener=abort_when_exhausted(budgeted, final_tick=plan["ticks"] - 1),
+                agent_factory=seat_factory(plan["llm_roles"], plan["role_models"], budgeted,
+                                           plan["protocol"]),
+                manifest_extra={
+                    "live_pilot": {"pilot": PILOT_ID, "label": "live",
+                                   "prompt_set_sha256": plan["prompt_set_sha256"],
+                                   "role_models": plan["role_models"]},
+                    "intended_controllers": intended_controllers(plan["role_models"]),
+                },
+            )
+        except RunStopped as stop:
+            _write_json(run_dir / "aborted.json", {
+                "reason": stop.reason, "budget": stop.report,
+                "note": "This run was stopped before its last tick and is incomplete.",
+            })
+            verdict = assess_run(run_dir)
+            row.update(status="aborted", reason=stop.reason, verdict=verdict["verdict"],
+                       problems=sorted({p["code"] for p in verdict["problems"]}))
+            pilot["cells"].append(row)
+            pilot["stopped"] = f"{cell['run_id']}: {stop.reason}"
+            status = EXIT_STOPPED
+            break
+        except FileExistsError as exc:
+            pilot["stopped"] = f"{cell['run_id']}: {exc}"
+            status = EXIT_STOPPED
+            break
+        verdict = assess_run(run_dir)
+        row.update(status="complete", verdict=verdict["verdict"],
+                   problems=sorted({p["code"] for p in verdict["problems"]}),
+                   outcome=_cell_outcome(run_dir))
+        pilot["cells"].append(row)
+        if verdict["verdict"] != "valid":
+            pilot["stopped"] = f"{cell['run_id']}: run is {verdict['verdict']}"
+            status = EXIT_STOPPED
+            break
+    pilot["budget"] = budgeted.report()
+    pilot["completed_cells"] = sum(1 for c in pilot["cells"] if c["status"] == "complete")
+    _write_json(out / "pilot.json", pilot)
+    print(f"live pilot: {pilot['completed_cells']} of {len(plan['cells'])} cells complete; "
+          f"{budgeted.calls} calls, ${budgeted.spent_usd:.4f} spent")
+    if pilot["stopped"]:
+        print(f"live pilot STOPPED: {pilot['stopped']}")
+    print(f"wrote {out / 'pilot.json'}")
+    return status
+
+
+# --- command --------------------------------------------------------------------------------
+
+
+def _money(value: float | None) -> str:
+    return "unknown (unpriced model)" if value is None else f"${value:.4f}"
+
+
+def _abort_file(args: argparse.Namespace) -> Path:
+    return Path(args.abort_file) if args.abort_file else Path(args.out) / "ABORT"
+
+
+def print_plan(plan: dict[str, Any], pre: dict[str, Any], abort_file: Path) -> None:
+    print(f"live pilot plan ({plan['pilot']} v{plan['pilot_version']})")
+    print(f"  domain {plan['domain']}  scenario {plan['scenario']}  ticks {plan['ticks']}  "
+          f"owner {plan['silenced_owner']['agent']} silent from tick "
+          f"{plan['silenced_owner']['from_tick']}")
+    print(f"  cells ({len(plan['cells'])}): " + ", ".join(c["run_id"] for c in plan["cells"]))
+    print("  seats:")
+    for role, seat in plan["seats"].items():
+        if seat["kind"] == "llm":
+            print(f"    {role:<17} model-backed  {seat['model']:<16} "
+                  f"prompt {seat['prompt_sha256'][:16]}")
+        else:
+            print(f"    {role:<17} scripted")
+    print(f"  prompt set sha256 {plan['prompt_set_sha256']}")
+    print(f"  every model priced: {'yes' if plan['all_models_priced'] else 'NO'}"
+          + (f" (unpriced: {', '.join(plan['unpriced_models'])})"
+             if plan["unpriced_models"] else ""))
+    print(f"  worst case: {plan['worst_case_calls']} model calls "
+          f"(cells x ticks x model-backed seats = {len(plan['cells'])} x {plan['ticks']} x "
+          f"{len(plan['llm_roles'])}), at most {plan['max_tokens_per_call']} tokens each, "
+          f"cost at most {_money(plan['worst_case_usd'])}")
+    if plan["max_calls"] is not None and plan["max_calls"] < plan["worst_case_calls"]:
+        print(f"  under --max-calls {plan['max_calls']}: cost at most "
+              f"{_money(plan['worst_case_usd_under_call_cap'])}")
+    print(f"  preflight (offline, {pre['ticks']} ticks per arm, scripted stand-in for every "
+          f"model): {'OK' if pre['ok'] else 'FAILED'}")
+    for arm, info in pre["by_arm"].items():
+        print(f"    arm {arm}: {'ok' if info['ok'] else 'NOT OK'}"
+              + (f"  warnings: {', '.join(info['warnings'])}" if info["warnings"] else ""))
+        for problem in info["problems"]:
+            print(f"      PROBLEM {problem}")
+    print(f"  largest probe prompt: {pre['probe_max_prompt_chars']} chars, estimated "
+          f"{pre['estimated_tokens_per_call']} tokens per call")
+    print(f"  to abort a live pilot: create {abort_file} (no further call is made and the "
+          "run stops after the current tick)")
+
+
+def cmd_live_pilot(args: argparse.Namespace) -> int:
+    try:
+        plan = build_plan(args)
+    except ValueError as exc:
+        print(f"live-pilot: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
+    pre = run_preflight(plan)
+    print_plan(plan, pre, _abort_file(args))
+    refusals = live_refusals(plan, pre)
+    if not args.live:
+        print("dry run: no model was called and nothing was written.")
+        if refusals:
+            print("--live would be refused:")
+            for reason in refusals:
+                print(f"  - {reason}")
+        else:
+            print("--live would be accepted with these limits.")
+        return EXIT_OK
+    if refusals:
+        for reason in refusals:
+            print(f"live-pilot: refused: {reason}", file=sys.stderr)
+        return EXIT_REFUSED
+    return run_live(plan, pre, args)
