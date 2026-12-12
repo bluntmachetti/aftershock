@@ -152,7 +152,8 @@ async def run_counterfactual(
     from aftershock.town.arms import build_arm
 
     setup = build_arm(
-        arm, seed, provider, scenario=scenario, intervention=intervention
+        arm, seed, provider, scenario=scenario, intervention=intervention,
+        protocol=protocol.version,
     )
 
     # Validate an inject_event target up front — BEFORE the recorder exists — so a

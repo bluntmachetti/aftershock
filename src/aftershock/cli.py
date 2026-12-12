@@ -302,15 +302,18 @@ def cmd_run(args: argparse.Namespace) -> int:
             "warning: --pools is ignored with --scenario (a pack defines its own pools)",
             file=sys.stderr,
         )
+    # One protocol version drives both halves: what the kernel enforces and what the
+    # model-facing prompts, tool schemas and adapters are built for.
+    protocol = policy_for(getattr(args, "protocol", "current"))
     setup = build_arm(
         arm, seed, provider, lessons=lessons, scenario=scenario,
         society_tools=getattr(args, "society_tools", False),
         seed_sampler=getattr(args, "seed_sampler", False),
         pool_sizes=pool_sizes,
         role_models=_resolve_role_models(args),
+        protocol=protocol.version,
     )
 
-    protocol = policy_for(getattr(args, "protocol", "current"))
     manifest: dict[str, Any] = {
         "run_id": run_id,
         "seed": seed,
