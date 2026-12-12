@@ -520,8 +520,10 @@ class QwenProvider:
         # missing key -> ProviderError at construction with a friendly message
     # POST {base_url}/chat/completions, Authorization: Bearer <key>.
     # json_mode=True adds response_format={"type":"json_object"} and
-    # "enable_thinking": false, and never sets max_tokens (DashScope JSON-mode rules;
+    # "enable_thinking": false, and sets no max_tokens (DashScope JSON-mode rules;
     # the word "JSON" in the prompt is the contract's job, asserted here defensively).
+    # The one exception: chat(max_output_tokens=N) sends "max_tokens": N. Only the
+    # budgeted live pilot passes it (llm/budget.py); without it the body is unchanged.
     # Retries on 429/5xx/timeouts with exponential backoff (0.5s, 1s, 2s);
     # exhausted retries raise ProviderError. transport is injectable for tests
     # (httpx.MockTransport).
