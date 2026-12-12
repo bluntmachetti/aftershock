@@ -163,6 +163,13 @@ def parse_role_models(text: str | None) -> dict[str, str]:
     return out
 
 
+def repeated_cells(cells: list[dict[str, Any]]) -> list[str]:
+    """Run ids that more than one cell has. Two cells with one id would share a run
+    directory and a row in the summary."""
+    run_ids = [cell["run_id"] for cell in cells]
+    return sorted({run_id for run_id in run_ids if run_ids.count(run_id) > 1})
+
+
 def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     """The pilot's cells, seats, models and worst-case calls and cost. Pure; raises ValueError."""
     from aftershock.domains import get_domain
@@ -202,10 +209,8 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
                 "run_id": f"{args.scenario}-{arm}-owner-silent-seed{seed}",
                 "scenario": args.scenario, "arm": arm, "seed": seed, "options": options,
             })
-    run_ids = [cell["run_id"] for cell in cells]
-    repeated = sorted({run_id for run_id in run_ids if run_ids.count(run_id) > 1})
+    repeated = repeated_cells(cells)
     if repeated:
-        # Two cells with one id would share a run directory and a row in the summary.
         raise ValueError(f"the plan names a cell more than once: {', '.join(repeated)}; "
                          "give each arm and each seed once")
     ticks = study.HORIZON
@@ -563,6 +568,11 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
     runs_dir = out / "runs"
     # Checked here as well as by the command: before a provider exists, before any
     # call, and before anything is written. An earlier pilot's record is not ours.
+    repeated = repeated_cells(plan["cells"])
+    if repeated:
+        print("live-pilot: refused: the plan names a cell more than once: "
+              f"{', '.join(repeated)}", file=sys.stderr)
+        return EXIT_REFUSED
     conflicts = destination_conflicts(plan, out)
     if conflicts:
         for conflict in conflicts:

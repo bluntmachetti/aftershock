@@ -422,6 +422,18 @@ def test_live_pilot_serializes_seat_calls(monkeypatch, tmp_path):
     assert peak[0] == 1
 
 
+def test_run_live_refuses_a_plan_that_names_a_cell_twice(monkeypatch, tmp_path, capsys):
+    """A plan put together by hand: the second copy would run into the first one's run."""
+    out = tmp_path / "pilot"
+    args, plan, pre = _planned(out)
+    plan["cells"] = [plan["cells"][0], dict(plan["cells"][0])]
+    probe = reference_probe_provider("peer")
+    monkeypatch.setattr(live_pilot, "PROVIDER_FACTORY", lambda _timeout: probe)
+    assert live_pilot.run_live(plan, pre, args) == live_pilot.EXIT_REFUSED
+    assert probe.calls == [] and not out.exists()
+    assert "more than once" in capsys.readouterr().err
+
+
 # --- a seat that is not what the plan says it is ---------------------------------------------
 
 
