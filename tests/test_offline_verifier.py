@@ -53,7 +53,10 @@ EXPECTED_SCORES = {
     "backlog": 1,
     "unassessed": 0,
     "correct_holds": 1,
+    # the last miss falls due at 14; o-008 (16) and o-006 (20) are met after it
     "sustained_recovery_tick": 15,
+    "sustained_recovery_status": "established",
+    "sustained_recovery_obligations": 2,
     "notices_before_deadline": 1,
 }
 
@@ -881,6 +884,7 @@ def test_final_scores_fallback_reads_minus_one_as_null(tmp_path: Path) -> None:
     b.add_order("o-009", 20, 39)  # never released, falls due on the last tick
     report = verify_run(b.write(tmp_path / "a", final_scores={"sustained_recovery_tick": -1}))
     assert report["outcome"]["sustained_recovery_tick"] is None
+    assert report["outcome"]["sustained_recovery_status"] == "never"
     assert report["summary_comparison"]["source"] == "final_scores"
     assert report["summary_comparison"]["mismatches"] == []
     strict = verify_run(b.write(tmp_path / "b", outcome_summary={

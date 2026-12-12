@@ -14,6 +14,15 @@ Reads the four evidence files of one run directory and, from them alone:
 
 Standard library only. The output is deterministic: sorted, no timestamps, no
 absolute paths.
+
+Verifier versions. Version 1 took ``sustained_recovery_tick`` to be the first tick
+from which every eligible obligation still due was a success, and accepted a tick
+with none still due. Version 2 requires at least one obligation due at or after
+the tick and reports, beside the tick, ``sustained_recovery_status``
+(``established``, ``never`` or ``insufficient_followup``) and
+``sustained_recovery_obligations`` (how many obligations the tick rests on). The
+measure is of on-time service of obligations; it does not show by itself that the
+service was restored. Nothing else changed between the versions.
 """
 
 from __future__ import annotations
@@ -25,7 +34,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-VERIFIER_VERSION = "1"
+VERIFIER_VERSION = "2"
+
+RECOVERY_ESTABLISHED = "established"
+RECOVERY_NEVER = "never"
+RECOVERY_INSUFFICIENT_FOLLOWUP = "insufficient_followup"
 
 FIXTURE_FILE = "fixture.json"
 RECEIPTS_FILE = "receipts.ndjson"
@@ -116,6 +129,8 @@ COMPARED_KEYS = (
     "unassessed",
     "correct_holds",
     "sustained_recovery_tick",
+    "sustained_recovery_status",
+    "sustained_recovery_obligations",
     "notices_before_deadline",
 )
 
@@ -972,12 +987,7 @@ class _Verifier:
             coverage: float | None = 1 - unassessed / n
         else:
             fraction = upper = coverage = None
-        sustained = None
-        for r in range(self.horizon):
-            if all(o["class"] == "success" for o in eligible
-                   if o["deadline_tick"] is None or o["deadline_tick"] >= r):
-                sustained = r
-                break
+        sustained, sustained_status, sustained_obligations = self._sustained_recovery(eligible)
         noticed: set[str] = set()
         for tick, order_ids in self.notices:
             for oid in order_ids:
@@ -1002,9 +1012,37 @@ class _Verifier:
             "must_hold": sum(1 for o in obligations if o["must_hold"]),
             "ineligible": sum(1 for o in obligations if o["class"] == "ineligible"),
             "sustained_recovery_tick": sustained,
+            "sustained_recovery_status": sustained_status,
+            "sustained_recovery_obligations": sustained_obligations,
             "notices_before_deadline": len(noticed),
             "class_counts": counts,
         }
+
+    def _sustained_recovery(self, eligible: list[dict[str, Any]]
+                            ) -> tuple[int | None, str, int]:
+        """(tick, status, obligations): on-time service of obligations from a tick on.
+
+        Worked out from the last miss rather than by trying each tick: every
+        obligation due at or after a tick is a success exactly when the tick is later
+        than the last missed deadline. That tick counts only if something still falls
+        due at or after it. If nothing does, the evidence stops at the last eligible
+        deadline: ``never`` when that is the last tick of the horizon (every tick was
+        judged), ``insufficient_followup`` when ticks remain that nothing can judge.
+        An obligation with no deadline is treated as due on the last tick.
+        """
+        last_tick = self.horizon - 1
+        judged = [(last_tick if o["deadline_tick"] is None else o["deadline_tick"],
+                   o["class"] == "success") for o in eligible]
+        if not judged or last_tick < 0:
+            return None, RECOVERY_INSUFFICIENT_FOLLOWUP, 0
+        missed = [deadline for deadline, met in judged if not met]
+        first = max(max(missed) + 1, 0) if missed else 0
+        resting_on = sum(1 for deadline, _met in judged if deadline >= first)
+        if resting_on and first <= last_tick:
+            return first, RECOVERY_ESTABLISHED, resting_on
+        if max(deadline for deadline, _met in judged) >= last_tick:
+            return None, RECOVERY_NEVER, 0
+        return None, RECOVERY_INSUFFICIENT_FOLLOWUP, 0
 
     def _production_summary(self) -> tuple[str | None, dict[str, Any], dict[str, Any]]:
         """(source, metrics, outcome_summary) from the manifest.

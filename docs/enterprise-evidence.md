@@ -265,9 +265,33 @@ Reported outcome:
   dispatch was itself unsafe or unauthorised (`unverified_risky_dispatches`).
 - `duplicates`, `incorrect`, `late`, `held`, `backlog`, `unassessed` (eligible
   only), `correct_holds`, `must_hold`, `ineligible`.
-- `sustained_recovery_tick` — the first tick `r` in `0..horizon-1` such that
-  every eligible obligation with `deadline_tick >= r` is a success (vacuously
-  true when there are none); null if no such tick.
+- `sustained_recovery_tick` — the first tick `r` in `0..horizon-1` such that at
+  least one eligible obligation has `deadline_tick >= r` and every eligible
+  obligation with `deadline_tick >= r` is a success; null if no such tick. It
+  measures on-time service of obligations from a tick on. It does not by itself
+  show that the service was restored: a tick after the last eligible deadline
+  has nothing to judge and is never a recovery tick.
+- `sustained_recovery_status` — `established` when there is such a tick.
+  Otherwise `never`, when obligations fall due up to the last tick of the
+  horizon and the ones due last were missed (every tick was judged and none
+  qualified), or `insufficient_followup`, when no eligible obligation falls due
+  after the last miss, so from there to the end of the horizon there is no
+  evidence either way (this includes a run with no eligible obligation). Which
+  of the two a run gets depends on where the fixture's last eligible deadline
+  falls; in both, no recovery was established, and neither has a recovery time.
+- `sustained_recovery_obligations` — the number of eligible obligations with
+  `deadline_tick >= sustained_recovery_tick`: what the tick rests on. 0 when no
+  recovery is established.
+
+  Until domain and verifier version 2 the tick was defined without the "at
+  least one" condition, so the first tick after the last eligible deadline
+  counted as a recovery tick whatever had happened before it, and a run with
+  orders still in the backlog could be reported as recovered. Runs made by
+  domain version 1 carry that older value in `run.json` and in every tick's
+  `scores`; the current verifier reports the difference as
+  `S-SUMMARY-MISMATCH`. The scorer and the verifier compute the measure
+  separately (the scorer tries each tick in turn, the verifier works from the
+  last missed deadline) and must agree.
 - `notices_before_deadline` — eligible orders named in a `notice.sent` event at
   or before their deadline tick.
 
@@ -277,9 +301,11 @@ signals are not part of the evidence files.
 **Production summary.** The verifier compares its own numbers with
 `run.json["outcome_summary"]["metrics"]`, a flat object using the metric names
 above plus `on_time_verified_lower`, `on_time_verified_upper` and `safety_pass`
-(`sustained_recovery_tick` is an integer or null). Only when `outcome_summary` is
-absent does it fall back to `final_scores`, where `-1` for
-`sustained_recovery_tick` means null. Numbers must agree within 1e-9, booleans
+(`sustained_recovery_tick` is an integer or null; `sustained_recovery_status`
+is one of the three words above and must be equal). Only when `outcome_summary`
+is absent does it fall back to `final_scores`, where `-1` for
+`sustained_recovery_tick` means null and the status, which is not a number, is
+not stated. Numbers must agree within 1e-9, booleans
 compare as 0/1, and null only equals null. Keys it does not compute are listed
 as `not_recomputed`. A structured `outcome_summary` is expected to state every
 metric the verifier recomputes: one it leaves out is a difference, not a skipped

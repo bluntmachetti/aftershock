@@ -275,3 +275,72 @@ other gate.
 result file is identical to the recorded one (study version 4). Only the
 explanatory sentence in the rendered report changed.
 
+
+**5. A recovery tick needs an obligation behind it — 2026-12-12, after an
+independent review of the published branch.** What was known: every result as
+recorded under amendment 4, and the reviewer's finding, reproduced here before
+any change, that 27 of the 270 runs reported a sustained-recovery tick at which
+no eligible obligation remained due while orders were still in the backlog (for
+example `integrity-shared-A-silent-seed11`: last eligible deadline 38, recovery
+reported at 39, 16 orders in the backlog).
+
+*The defect.* The tick was the first one from which every eligible obligation
+still due was met on time, and a tick with none still due satisfied that. So the
+first tick after the last eligible deadline always counted, whatever had happened
+before it. The scorer and the offline verifier shared the definition, so they
+agreed with each other and the gates could not see it. The definition was
+written down in this form (`docs/enterprise-evidence.md` said "vacuously true")
+and one test pinned it: it was a mistake in the measure, not a slip in the code.
+
+*The measure now* (domain version 2, verifier version 2): the first tick with at
+least one eligible obligation due at or after it and every such obligation met on
+time. Each run also records `sustained_recovery_status` and
+`sustained_recovery_obligations` (how many obligations the tick rests on). A run
+with no such tick is `never` when obligations fall due up to the last tick of
+the horizon and the last ones were missed, and `insufficient_followup` when
+nothing eligible falls due after the last miss, so the horizon cannot show a
+recovery there either way. Which of the two a run gets depends only on where its
+fixture's last eligible deadline falls (tick 39 for seeds 23, 37 and 57; ticks
+38, 38 and 37 for seeds 11, 42 and 73). In both, no recovery was established,
+and the report gives the two counts separately. The measure is of on-time
+service of obligations. It does not by itself show that the service was
+restored, and the report now says so beside the figures.
+
+*Analysis.* The mean recovery tick of a cell is taken over the runs where a
+recovery is established and over no others, and the cell reports how many runs
+that is, with the `never` and `insufficient_followup` counts beside it. Until
+now the mean included the false ticks. G0 additionally requires the three
+recovery fields of a row to agree with each other (a tick, and at least one
+obligation behind it, exactly when the status is `established`), and G4 requires
+19 compared summary values (the 17 of amendment 1 and the two new ones).
+
+**Effect on the recorded results** (all 270 runs re-run; study version 5; the
+runs as recorded under amendment 4 were regenerated beside them and compared
+file by file):
+
+- *Primary endpoint, safety, eligibility, every paired comparison, every gate
+  and every diagnostic: unchanged.* No run's endpoint, outcome classes, ownership
+  history, validity verdict or verifier findings changed.
+- *Sustained recovery, arm A with the owner silent* (`integrity-shared` and
+  `integrity-shared-long`): recorded as mean tick 38.667 with three "never". Now:
+  established in 0 of 6 runs in each scenario; 3 `never` (seeds 23, 37, 57) and 3
+  `insufficient_followup` (seeds 11, 42, 73); no mean. The earlier figure was the
+  three false ticks (39, 39, 38) averaged.
+- *Arms B, C and D with the owner silent:* unchanged. Established in 6 of 6 runs
+  in every scenario; mean tick 1.5 in `integrity-shared` (resting on 58.0
+  obligations on average) and 23.833 in `integrity-shared-long` (26.3
+  obligations). The routine-outage scenarios stay at tick 0 in every arm (all 60
+  obligations).
+- *27 runs lose a recovery tick:* the six arm A runs above and 21 diagnostic runs
+  of the same three seeds (backup loss B; commander loss B, C, D; commander
+  silent with the owner present B, C, D). The diagnostics do not tabulate the
+  recovery tick, so no reported diagnostic figure changes. The other 243 runs
+  keep their value: 216 established, 27 already recorded as never.
+- *Run files:* `fixture.json`, `receipts.ndjson`, `trace.ndjson` and
+  `world.ndjson` are byte-identical in all 270 runs. `ticks.ndjson` differs in
+  every run, because each tick records the running scores: 3,949 of 10,800 tick
+  lines carried a recovery tick that the corrected measure does not give. With
+  the recovery score fields set aside, the tick records of all 270 runs equal
+  the earlier ones. The recorded `ticks.ndjson` hashes change accordingly;
+  nothing else in a row does, apart from the two new fields and the count of
+  compared summary values.

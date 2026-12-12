@@ -3,13 +3,21 @@
 Everything here is synthetic. Changing any value changes outcomes: bump
 ``FIXTURE_VERSION`` (and the domain version) when you do. These values are not
 tuned to make any controller win; they are the design's numbers.
+
+Domain versions. Version 1 reported ``sustained_recovery_tick`` as the first tick
+from which every eligible obligation still due was met, and counted a tick with
+none still due as such a tick. Version 2 requires at least one obligation due at
+or after the tick, and adds ``sustained_recovery_status`` and
+``sustained_recovery_obligations`` (see ``scoring.py``). The fixture, the world
+and every other metric are the same in both: a version 1 run and a version 2 run
+of the same cell differ only in those score fields.
 """
 
 from __future__ import annotations
 
 FIXTURE_VERSION = 1
 DOMAIN_ID = "enterprise"
-DOMAIN_VERSION = "1"
+DOMAIN_VERSION = "2"
 
 # Every run executes exactly this many ticks; every scenario is judged at the same horizon.
 HORIZON = 40

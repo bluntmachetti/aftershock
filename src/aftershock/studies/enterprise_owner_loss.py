@@ -30,7 +30,11 @@ STUDY_ID = "owner-loss-enterprise"
 # 2: after external review. Gates G4 and G6 no longer pass on absent evidence, every
 # run's fixture is pinned to an independently regenerated hash, and an open-item
 # stale-return diagnostic was added. See the specification's amendment log.
-STUDY_VERSION = 4
+# 5: the sustained-recovery tick needs at least one eligible obligation due at or
+# after it (domain and verifier version 2); each run also records the status and the
+# number of obligations the tick rests on, and recovery times are averaged only over
+# runs where a recovery is established. No endpoint changed.
+STUDY_VERSION = 5
 SPEC_PATH = "docs/studies/owner-loss-enterprise.md"
 
 DOMAIN = "enterprise"
@@ -61,7 +65,8 @@ STALE_RETURN_TICK = 12
 STALE_RETURN_OPEN_TICK = 7
 # Number of summary values the verifier recomputes and the production summary must
 # state. A run where fewer were compared has not been independently verified.
-SUMMARY_VALUES = 17
+# (17 until study version 5 added the recovery status and the obligations behind it.)
+SUMMARY_VALUES = 19
 SUMMARY_SOURCE = "outcome_summary.metrics"
 ENDPOINT = "on_time_verified_fraction"
 MIN_ELIGIBLE_SEEDS = 4
@@ -226,6 +231,8 @@ def measure(run_dir: Path, fixture_sha256: str | None = None) -> dict[str, Any]:
         "held": outcome["held"],
         "unassessed": outcome["unassessed"],
         "sustained_recovery_tick": outcome["sustained_recovery_tick"],
+        "sustained_recovery_status": outcome["sustained_recovery_status"],
+        "sustained_recovery_obligations": outcome["sustained_recovery_obligations"],
         "orphaned_item_ticks": scores["orphaned_item_ticks"],
         "capacity_slot_ticks": scores["capacity_slot_ticks"],
         "classes_sha256": _digest({
@@ -313,6 +320,45 @@ def is_count(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+RECOVERY_ESTABLISHED = "established"
+RECOVERY_NEVER = "never"
+RECOVERY_INSUFFICIENT_FOLLOWUP = "insufficient_followup"
+RECOVERY_STATUSES = (RECOVERY_ESTABLISHED, RECOVERY_NEVER, RECOVERY_INSUFFICIENT_FOLLOWUP)
+
+
+def recovery_form_ok(row: dict[str, Any]) -> bool:
+    """A recovery tick, and obligations behind it, exactly when one is established."""
+    tick = row.get("sustained_recovery_tick")
+    status = row.get("sustained_recovery_status")
+    behind = row.get("sustained_recovery_obligations")
+    if status not in RECOVERY_STATUSES or not is_count(behind):
+        return False
+    if status == RECOVERY_ESTABLISHED:
+        return is_count(tick) and behind > 0
+    return tick is None and behind == 0
+
+
+def recovery_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Sustained recovery over a set of runs.
+
+    The tick is averaged over the runs where a recovery is established and over
+    no others: a run where none is established has no recovery time, and counting
+    it as any number would move the mean. The three counts add up to the runs.
+    """
+    established = [r for r in rows if r["sustained_recovery_status"] == RECOVERY_ESTABLISHED]
+    return {
+        "sustained_recovery_established": len(established),
+        "sustained_recovery_tick": _mean([r["sustained_recovery_tick"] for r in established]),
+        "sustained_recovery_obligations": _mean(
+            [r["sustained_recovery_obligations"] for r in established]),
+        "sustained_recovery_never": sum(
+            1 for r in rows if r["sustained_recovery_status"] == RECOVERY_NEVER),
+        "sustained_recovery_insufficient_followup": sum(
+            1 for r in rows
+            if r["sustained_recovery_status"] == RECOVERY_INSUFFICIENT_FOLLOWUP),
+    }
+
+
 def form_failures(row: dict[str, Any]) -> list[str]:
     """Values the gates read that are not in the form a measured run records them.
 
@@ -359,6 +405,9 @@ def form_failures(row: dict[str, Any]) -> list[str]:
             or not 0 <= endpoint <= 1):
         bad.append("endpoint")
     bad += [name for name in OUTCOME_COUNTS if not is_count(row.get(name))]
+    if not recovery_form_ok(row):
+        bad.append("sustained_recovery_tick`, `sustained_recovery_status` or "
+                   "`sustained_recovery_obligations")
     return [f"{row.get('run_id')}: `{name}` is not in the form a measured run records"
             for name in bad]
 
@@ -664,10 +713,7 @@ def analyse(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 "duplicated_effects": sum(len(r["duplicated_effects"]) for r in silent),
                 "late": _mean([r["late"] for r in silent]),
                 "backlog": _mean([r["backlog"] for r in silent]),
-                "sustained_recovery_tick": _mean(
-                    [r["sustained_recovery_tick"] for r in silent]),
-                "sustained_recovery_never": sum(
-                    1 for r in silent if r["sustained_recovery_tick"] is None),
+                **recovery_summary(silent),
             }
         per_scenario[scenario] = {
             "eligible_seeds": eligible,
@@ -772,6 +818,29 @@ def _fmt(value: Any) -> str:
     return str(value)
 
 
+RECOVERY_LABELS = {
+    "sustained_recovery_established": "on-time service sustained to the end: runs where "
+                                      "established",
+    "sustained_recovery_tick": "– from tick (mean over those runs only)",
+    "sustained_recovery_obligations": "– obligations due from that tick on (mean over "
+                                      "those runs)",
+    "sustained_recovery_never": "– never: runs still missing obligations on the last tick",
+    "sustained_recovery_insufficient_followup": "– insufficient follow-up: runs with "
+                                                "nothing due after the last miss",
+}
+RECOVERY_NOTE = (
+    "The sustained-service rows measure on-time service of obligations, not restoration "
+    "of the service itself. A run has a tick only if at least one eligible obligation "
+    "falls due at or after it and every obligation due from then on was met on time; the "
+    "mean is over those runs only. The other runs are counted, not averaged: *never* "
+    "when obligations fall due up to the last tick and the last ones were missed, "
+    "*insufficient follow-up* when nothing eligible falls due after the last miss, so "
+    "the horizon cannot show a recovery there either way. Which of the two a run gets "
+    "depends on where its fixture's last eligible deadline falls; in both, no recovery "
+    "was established."
+)
+
+
 def render_markdown(result: dict[str, Any]) -> str:
     design = result["design"]
     seeds = [str(s) for s in design["seeds"]]
@@ -843,7 +912,9 @@ def render_markdown(result: dict[str, Any]) -> str:
             for arm in block["silent_arm_summary"]:
                 value = block["silent_arm_summary"][arm][key]
                 cells.append(", ".join(value) if isinstance(value, list) else _fmt(value))
-            lines.append(f"| {key.replace('_', ' ')} | " + " | ".join(cells) + " |")
+            lines.append(f"| {RECOVERY_LABELS.get(key, key.replace('_', ' '))} | "
+                         + " | ".join(cells) + " |")
+        lines += ["", RECOVERY_NOTE]
     diagnostics = result["analysis"]["diagnostics"]
     if diagnostics:
         lines += ["", "## Diagnostics", ""]

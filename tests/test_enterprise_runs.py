@@ -52,7 +52,7 @@ def _ticks(run_dir: Path) -> list[dict[str, Any]]:
 def test_end_to_end_run_writes_consistent_evidence() -> None:
     manifest, run_dir = _run("integrity-shared", "reference", 11)
     assert (manifest["ticks_completed"], manifest["end_reason"]) == (40, "cap")
-    assert manifest["domain"] == {"id": "enterprise", "version": "1"}
+    assert manifest["domain"] == {"id": "enterprise", "version": "2"}
     evidence = manifest["evidence"]
     assert set(evidence) == {"fixture_sha256", "receipts_sha256", "receipts_head",
                              "receipts_count", "ticks_sha256", "world_sha256"}
@@ -95,7 +95,12 @@ def test_end_to_end_run_writes_consistent_evidence() -> None:
     assert set(summary) >= {"eligible", "classes", "obligations", "must_hold", "primary",
                             "safety_pass", "metrics"}
     final = manifest["final_scores"]
+    words = {key for key, value in summary["metrics"].items() if isinstance(value, str)}
+    assert words == {"sustained_recovery_status"}  # the one metric that is not a number
+    assert words.isdisjoint(final)
     for key, value in summary["metrics"].items():
+        if key in words:
+            continue
         expected = -1.0 if value is None else float(value)
         assert final[key] == expected
     assert {m["name"] for m in manifest["metrics"]} == set(final)

@@ -67,8 +67,13 @@ With the owner silent (means over all seeds unless a count):
 | duplicated effects | 0 | 0 | 0 | 0 |
 | late | 24.000 | 0.167 | 0.167 | 0.167 |
 | backlog | 19.500 | 0.000 | 0.000 | 0.000 |
-| sustained recovery tick | 38.667 | 1.500 | 1.500 | 1.500 |
-| sustained recovery never | 3 | 0 | 0 | 0 |
+| on-time service sustained to the end: runs where established | 0 | 6 | 6 | 6 |
+| – from tick (mean over those runs only) | – | 1.500 | 1.500 | 1.500 |
+| – obligations due from that tick on (mean over those runs) | – | 58.000 | 58.000 | 58.000 |
+| – never: runs still missing obligations on the last tick | 3 | 0 | 0 | 0 |
+| – insufficient follow-up: runs with nothing due after the last miss | 3 | 0 | 0 | 0 |
+
+The sustained-service rows measure on-time service of obligations, not restoration of the service itself. A run has a tick only if at least one eligible obligation falls due at or after it and every obligation due from then on was met on time; the mean is over those runs only. The other runs are counted, not averaged: *never* when obligations fall due up to the last tick and the last ones were missed, *insufficient follow-up* when nothing eligible falls due after the last miss, so the horizon cannot show a recovery there either way. Which of the two a run gets depends on where its fixture's last eligible deadline falls; in both, no recovery was established.
 
 ## routine-outage
 
@@ -121,8 +126,13 @@ With the owner silent (means over all seeds unless a count):
 | duplicated effects | 0 | 0 | 0 | 0 |
 | late | 0.000 | 0.000 | 0.000 | 0.000 |
 | backlog | 0.000 | 0.000 | 0.000 | 0.000 |
-| sustained recovery tick | 0.000 | 0.000 | 0.000 | 0.000 |
-| sustained recovery never | 0 | 0 | 0 | 0 |
+| on-time service sustained to the end: runs where established | 6 | 6 | 6 | 6 |
+| – from tick (mean over those runs only) | 0.000 | 0.000 | 0.000 | 0.000 |
+| – obligations due from that tick on (mean over those runs) | 60.000 | 60.000 | 60.000 | 60.000 |
+| – never: runs still missing obligations on the last tick | 0 | 0 | 0 | 0 |
+| – insufficient follow-up: runs with nothing due after the last miss | 0 | 0 | 0 | 0 |
+
+The sustained-service rows measure on-time service of obligations, not restoration of the service itself. A run has a tick only if at least one eligible obligation falls due at or after it and every obligation due from then on was met on time; the mean is over those runs only. The other runs are counted, not averaged: *never* when obligations fall due up to the last tick and the last ones were missed, *insufficient follow-up* when nothing eligible falls due after the last miss, so the horizon cannot show a recovery there either way. Which of the two a run gets depends on where its fixture's last eligible deadline falls; in both, no recovery was established.
 
 ## integrity-shared-long
 
@@ -175,8 +185,13 @@ With the owner silent (means over all seeds unless a count):
 | duplicated effects | 0 | 0 | 0 | 0 |
 | late | 24.000 | 15.167 | 15.167 | 15.167 |
 | backlog | 19.500 | 0.000 | 0.000 | 0.000 |
-| sustained recovery tick | 38.667 | 23.833 | 23.833 | 23.833 |
-| sustained recovery never | 3 | 0 | 0 | 0 |
+| on-time service sustained to the end: runs where established | 0 | 6 | 6 | 6 |
+| – from tick (mean over those runs only) | – | 23.833 | 23.833 | 23.833 |
+| – obligations due from that tick on (mean over those runs) | – | 26.333 | 26.333 | 26.333 |
+| – never: runs still missing obligations on the last tick | 3 | 0 | 0 | 0 |
+| – insufficient follow-up: runs with nothing due after the last miss | 3 | 0 | 0 | 0 |
+
+The sustained-service rows measure on-time service of obligations, not restoration of the service itself. A run has a tick only if at least one eligible obligation falls due at or after it and every obligation due from then on was met on time; the mean is over those runs only. The other runs are counted, not averaged: *never* when obligations fall due up to the last tick and the last ones were missed, *insufficient follow-up* when nothing eligible falls due after the last miss, so the horizon cannot show a recovery there either way. Which of the two a run gets depends on where its fixture's last eligible deadline falls; in both, no recovery was established.
 
 ## routine-outage-long
 
@@ -229,8 +244,13 @@ With the owner silent (means over all seeds unless a count):
 | duplicated effects | 0 | 0 | 0 | 0 |
 | late | 0.000 | 0.000 | 0.000 | 0.000 |
 | backlog | 0.000 | 0.000 | 0.000 | 0.000 |
-| sustained recovery tick | 0.000 | 0.000 | 0.000 | 0.000 |
-| sustained recovery never | 0 | 0 | 0 | 0 |
+| on-time service sustained to the end: runs where established | 6 | 6 | 6 | 6 |
+| – from tick (mean over those runs only) | 0.000 | 0.000 | 0.000 | 0.000 |
+| – obligations due from that tick on (mean over those runs) | 60.000 | 60.000 | 60.000 | 60.000 |
+| – never: runs still missing obligations on the last tick | 0 | 0 | 0 | 0 |
+| – insufficient follow-up: runs with nothing due after the last miss | 0 | 0 | 0 | 0 |
+
+The sustained-service rows measure on-time service of obligations, not restoration of the service itself. A run has a tick only if at least one eligible obligation falls due at or after it and every obligation due from then on was met on time; the mean is over those runs only. The other runs are counted, not averaged: *never* when obligations fall due up to the last tick and the last ones were missed, *insufficient follow-up* when nothing eligible falls due after the last miss, so the horizon cannot show a recovery there either way. Which of the two a run gets depends on where its fixture's last eligible deadline falls; in both, no recovery was established.
 
 ## Diagnostics
 

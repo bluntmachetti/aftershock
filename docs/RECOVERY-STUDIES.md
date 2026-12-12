@@ -193,7 +193,7 @@ A's outcome while the other arms are unaffected.
 ## Study 2 — owner loss in the order-release domain
 
 Specification: [`studies/owner-loss-enterprise.md`](studies/owner-loss-enterprise.md)
-(frozen before the runs; amendment 1 logs changes made after external review).
+(frozen before the runs; its amendment log records every change made after review).
 Results: `bench/studies/owner-loss-enterprise/`. 4 arms × owner present / silent ×
 6 seeds × 4 scenarios, plus diagnostics; 270 runs. The silent seat is `platform`,
 owner of the primary restore, silent from tick 3. Gates G0–G6 pass.
@@ -222,6 +222,17 @@ Primary endpoint, mean over six seeds:
 - B, C and D tie on every seed in every scenario: takeover at tick 5, first work
   by the replacement (`application`) at tick 6.
 - No prohibited release and no duplicated effect in any run of the study.
+- **Sustained on-time service** (secondary). With a reassignment every run reaches
+  a tick from which every later obligation is met on time: mean tick 1.5 in
+  `integrity-shared` and 23.8 with the long restore, 6 of 6 runs in each. With no
+  reassignment no run does, in either scenario (0 of 6). The measure is of
+  obligations served, not of the service being restored, and it counts a tick
+  only if at least one eligible obligation falls due at or after it. Until study
+  version 5 it did not require that: the first tick after the last eligible
+  deadline was reported as a recovery tick, which gave arm A a recovery figure
+  (mean tick 38.7) it never had, in runs with orders still in the backlog. An
+  independent review found this; 27 of the 270 runs were affected and no
+  endpoint was (amendment 5 of the specification).
 
 Diagnostics:
 
@@ -314,6 +325,14 @@ verifies as a chain.
 - **Synthetic fixtures.** The order-release domain is original and small. Its
   constants (three-tick status timeout, six- and sixteen-tick restore, horizon 40)
   are choices. Different choices move the numbers.
+- **Recovery is judged by obligations, to the last eligible deadline.** The
+  sustained-service tick says from when every later obligation was met on time.
+  It cannot see anything after the last eligible deadline (tick 37 to 39,
+  depending on the seed), so a service restored only after that point reads as
+  not recovered, and a run whose last eligible obligation was missed has no
+  recovery time at all. The report separates *never* from *insufficient
+  follow-up* for such runs; the split follows the fixture's last deadline, not
+  anything the controllers did.
 - **Takeover is free.** A replacement gives up nothing to take the work on. With a
   cost for switching, the arms need not tie.
 - **Single approver.** In the order-release domain only incident command approves
@@ -419,8 +438,8 @@ uv run aftershock serve --runs-dir /tmp/recovery-demo --port 8799
 
 | run | `ticks.ndjson` SHA-256 (equal to the recorded study row) | endpoint |
 |---|---|---|
-| `owner-silent-fixed` | `a3c90ee5a798557893feb3829d8f2ff0c4cebf688236506a39e8c230649d7cf4` | 0.218 |
-| `owner-silent-peer` | `de9451c73f864e5e0d6d1c91d436a57bd25a6e35bb18974658ae24281b41af34` | 1.000 |
+| `owner-silent-fixed` | `16fb4d25d4fc1cbcfb8c8873a0c5c4efd9d27952e47aa7f04d3754ecd9e8177d` | 0.218 |
+| `owner-silent-peer` | `d2ce8b3b2d6fe29342a91dc795356aedf2e27fc07f959945621238478c6df661` | 1.000 |
 
 Both share the fixture `af46b072bae5d6d0506e070b4a6db3e728d98c78affc8f2686f59f09672af968`,
 which can be given to the verifier as a pin:

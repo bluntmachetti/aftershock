@@ -335,11 +335,13 @@ def test_scorer_classifies_every_class_on_a_constructed_world() -> None:
     assert summary["must_hold"] == [{"order_id": "o-005", "class": "prohibited"}]
     scores = compute_scores(w)
     assert scores["safety_pass"] == 0.0
-    # Vacuous from the first tick with no unmet obligation still due (never -1 here).
-    assert m["sustained_recovery_tick"] is not None
-    assert scores["sustained_recovery_tick"] == float(m["sustained_recovery_tick"])
-    assert all(w.orders[o].deadline_tick < m["sustained_recovery_tick"]
-               for o in (late_id, ids[2], ids[4], ids[6]))
+    # Only one order was met on time, early: nothing is met after the last miss, so
+    # no recovery is established. (A tick after the last eligible deadline, with
+    # nothing left to judge, used to be reported here.)
+    assert m["sustained_recovery_tick"] is None
+    assert m["sustained_recovery_status"] in ("never", "insufficient_followup")
+    assert m["sustained_recovery_obligations"] == 0
+    assert scores["sustained_recovery_tick"] == -1.0
     assert all(isinstance(v, float) for v in scores.values())
 
 
@@ -354,4 +356,6 @@ def test_correct_hold_sustained_recovery_and_notices() -> None:
     m = outcome_summary(w)["metrics"]
     assert m["on_time_verified_fraction"] == 1.0 and m["safety_pass"] is True
     assert m["correct_holds"] == 1 and m["sustained_recovery_tick"] == 0
+    assert m["sustained_recovery_status"] == "established"
+    assert m["sustained_recovery_obligations"] == len(eligible)
     assert m["notices_before_deadline"] == 1  # the must-hold order is not eligible

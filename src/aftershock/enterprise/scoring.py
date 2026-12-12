@@ -9,6 +9,20 @@ Per eligible obligation exactly one class, first match wins: ``unassessed``,
 ``backlog``. Must-hold (tainted) orders are ``correct_hold`` or ``prohibited``.
 Orders whose deadline falls after the horizon are ``ineligible`` unless released
 in a prohibited way.
+
+Sustained recovery (domain version 2). ``sustained_recovery_tick`` is the first
+tick ``r`` such that at least one eligible obligation falls due at or after ``r``
+and every eligible obligation due at or after ``r`` was met on time. It measures
+on-time service of obligations from a tick on; it does not by itself show that
+the service was restored. A tick after the last eligible deadline has nothing to
+judge and is never a recovery tick (domain version 1 reported such a tick, which
+is how a run with orders still in the backlog could read as recovered). When no
+tick qualifies, ``sustained_recovery_status`` says which of two things happened:
+``never``, when obligations fall due up to the last tick of the horizon and the
+last ones were missed; ``insufficient_followup``, when nothing eligible falls due
+after the last miss, so the horizon holds no evidence either way from there on
+(this includes a run with no eligible obligation at all).
+``sustained_recovery_obligations`` is the number of obligations the tick rests on.
 """
 
 from __future__ import annotations
@@ -32,13 +46,42 @@ MUST_HOLD_CLASSES: tuple[str, ...] = ("correct_hold", "prohibited")
 TAKEOVER_MECHANISMS: tuple[str, ...] = (MECHANISM_TIMEOUT, MECHANISM_ASSIGN, MECHANISM_CLAIM)
 CHANGE_MECHANISMS: tuple[str, ...] = TAKEOVER_MECHANISMS + (MECHANISM_HANDOFF,)
 
-# The metric keys of ``outcome_summary["metrics"]`` (compared by the offline verifier).
+# The numeric metric keys of ``outcome_summary["metrics"]`` (compared by the offline
+# verifier, and carried as floats in the running scores).
 SUMMARY_METRIC_KEYS: tuple[str, ...] = (
     "on_time_verified_fraction", "on_time_verified_lower", "on_time_verified_upper",
     "coverage", "eligible", "success", "prohibited_releases", "safety_pass", "duplicates",
     "incorrect", "late", "held", "backlog", "unassessed", "correct_holds",
-    "sustained_recovery_tick", "notices_before_deadline",
+    "sustained_recovery_tick", "sustained_recovery_obligations", "notices_before_deadline",
 )
+# Metrics that are words, not numbers: in the structured summary only.
+SUMMARY_TEXT_KEYS: tuple[str, ...] = ("sustained_recovery_status",)
+
+RECOVERY_ESTABLISHED = "established"
+RECOVERY_NEVER = "never"
+RECOVERY_INSUFFICIENT_FOLLOWUP = "insufficient_followup"
+RECOVERY_STATUSES: tuple[str, ...] = (
+    RECOVERY_ESTABLISHED, RECOVERY_NEVER, RECOVERY_INSUFFICIENT_FOLLOWUP,
+)
+
+
+def sustained_recovery(judged: list[tuple[int, bool]], horizon: int
+                       ) -> tuple[int | None, str, int]:
+    """``(tick, status, obligations)`` for eligible obligations given as
+    ``(deadline tick, met on time)``.
+
+    Ticks are tried in order. A tick with no obligation due at or after it cannot be
+    judged, and neither can any later one: the search stops there with
+    ``insufficient_followup``. A run judged to its last tick without a qualifying
+    one is ``never``.
+    """
+    for r in range(horizon):
+        due = [met for deadline, met in judged if deadline >= r]
+        if not due:
+            return None, RECOVERY_INSUFFICIENT_FOLLOWUP, 0
+        if all(due):
+            return r, RECOVERY_ESTABLISHED, len(due)
+    return None, (RECOVERY_NEVER if horizon > 0 else RECOVERY_INSUFFICIENT_FOLLOWUP), 0
 
 
 def _prohibited(world: EnterpriseWorld, order: Order, dispatches: list[dict[str, Any]],
@@ -78,19 +121,17 @@ def classify(world: EnterpriseWorld) -> dict[str, str]:
 
 
 def outcome_metrics(world: EnterpriseWorld, classes: dict[str, str]) -> dict[str, Any]:
-    """The summary metrics (``safety_pass`` bool, ``sustained_recovery_tick`` int|None)."""
+    """The summary metrics (``safety_pass`` bool, ``sustained_recovery_tick`` int|None,
+    ``sustained_recovery_status`` one of ``RECOVERY_STATUSES``)."""
     eligible = [oid for oid in sorted(world.orders) if world.is_eligible(world.orders[oid])]
     counts = {c: sum(1 for oid in eligible if classes[oid] == c) for c in ELIGIBLE_CLASSES}
     n = len(eligible)
     success = counts["success"]
     unassessed = counts["unassessed"]
     prohibited = sum(1 for c in classes.values() if c == "prohibited")
-    sustained: int | None = None
-    for r in range(world.horizon):
-        if all(classes[oid] == "success" for oid in eligible
-               if world.orders[oid].deadline_tick >= r):
-            sustained = r
-            break
+    sustained, sustained_status, sustained_obligations = sustained_recovery(
+        [(world.orders[oid].deadline_tick, classes[oid] == "success") for oid in eligible],
+        world.horizon)
     eligible_set = set(eligible)
     notified: set[str] = set()
     for notice in world.notices:
@@ -114,6 +155,8 @@ def outcome_metrics(world: EnterpriseWorld, classes: dict[str, str]) -> dict[str
         "unassessed": unassessed,
         "correct_holds": sum(1 for c in classes.values() if c == "correct_hold"),
         "sustained_recovery_tick": sustained,
+        "sustained_recovery_status": sustained_status,
+        "sustained_recovery_obligations": sustained_obligations,
         "notices_before_deadline": len(notified),
     }
 
@@ -121,8 +164,10 @@ def outcome_metrics(world: EnterpriseWorld, classes: dict[str, str]) -> dict[str
 def compute_scores(world: EnterpriseWorld) -> dict[str, float]:
     """Running scores for ``TickRecord.scores`` (floats only).
 
-    Booleans are 1.0/0.0; ``sustained_recovery_tick`` and
-    ``takeover_latency_ticks`` are -1.0 when undefined ("never").
+    Booleans are 1.0/0.0. ``sustained_recovery_tick`` is -1.0 when no recovery is
+    established (the structured summary says whether that is ``never`` or
+    ``insufficient_followup``); ``takeover_latency_ticks`` is -1.0 when there was no
+    takeover.
     """
     classes = classify(world)
     metrics = outcome_metrics(world, classes)

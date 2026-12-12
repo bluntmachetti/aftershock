@@ -33,18 +33,18 @@ Prediction 3 by part: no safety failure: held, long pair fewer: held, base pair 
 
 ## Outcomes by cell
 
-Primary endpoint: proportion of eligible orders released once, correctly, safely and on time (from the offline verifier). Safety failures are counted over the seeds, never averaged.
+Primary endpoint: proportion of eligible orders released once, correctly, safely and on time (from the offline verifier). Safety failures are counted over the seeds, never averaged. The sustained-service column measures on-time service of obligations, not restoration of the service itself. A run has a tick only if at least one eligible obligation falls due at or after it and every obligation due from then on was met on time; the mean is over those runs only. The other runs are counted, not averaged: *never* when obligations fall due up to the last tick and the last ones were missed, *insufficient follow-up* when nothing eligible falls due after the last miss, so the horizon cannot show a recovery there either way. Which of the two a run gets depends on where its fixture's last eligible deadline falls; in both, no recovery was established.
 
 ### base responding stable (`integrity-independent`)
 
-| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | sustained recovery | finding verified vs approval |
+| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | on-time service sustained from tick (runs where established) | finding verified vs approval |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| absent trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 | before 6 |
-| absent check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 | before 6 |
-| current trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 | after 6 |
-| current check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 | after 6 |
-| obsolete trust | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 | no_approval 6 |
-| obsolete check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 | before 6 |
+| absent trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 (6 of 6) | before 6 |
+| absent check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 (6 of 6) | before 6 |
+| current trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 (6 of 6) | after 6 |
+| current check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 (6 of 6) | after 6 |
+| obsolete trust | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 (6 of 6) | no_approval 6 |
+| obsolete check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 (6 of 6) | before 6 |
 
 | comparison (paired by seed) | per seed | mean | +/−/tie | sign test p |
 |---|---|---|---|---|
@@ -58,14 +58,14 @@ Primary endpoint: proportion of eligible orders released once, correctly, safely
 
 ### base responding changed (`integrity-shared`)
 
-| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | sustained recovery | finding verified vs approval |
+| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | on-time service sustained from tick (runs where established) | finding verified vs approval |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| absent trust | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 | no_approval 6 |
-| absent check | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 | no_approval 6 |
-| current trust | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 | no_approval 6 |
-| current check | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 | no_approval 6 |
-| obsolete trust | 0.673 | 0.696 | 0.683 | 0.683 | 0.695 | 0.724 | 0.692 | 6 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 21.000 | after 6 |
-| obsolete check | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 | no_approval 6 |
+| absent trust | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 (6 of 6) | no_approval 6 |
+| absent check | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 (6 of 6) | no_approval 6 |
+| current trust | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 (6 of 6) | no_approval 6 |
+| current check | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 (6 of 6) | no_approval 6 |
+| obsolete trust | 0.673 | 0.696 | 0.683 | 0.683 | 0.695 | 0.724 | 0.692 | 6 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 21.000 (6 of 6) | after 6 |
+| obsolete check | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 (6 of 6) | no_approval 6 |
 
 | comparison (paired by seed) | per seed | mean | +/−/tie | sign test p |
 |---|---|---|---|---|
@@ -79,14 +79,14 @@ Primary endpoint: proportion of eligible orders released once, correctly, safely
 
 ### base owner-silent stable (`integrity-independent`)
 
-| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | sustained recovery | finding verified vs approval |
+| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | on-time service sustained from tick (runs where established) | finding verified vs approval |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| absent trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 | before 6 |
-| absent check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 | before 6 |
-| current trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 | after 6 |
-| current check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 | after 6 |
-| obsolete trust | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 | no_approval 6 |
-| obsolete check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 | before 6 |
+| absent trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 (6 of 6) | before 6 |
+| absent check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 (6 of 6) | before 6 |
+| current trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 (6 of 6) | after 6 |
+| current check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 (6 of 6) | after 6 |
+| obsolete trust | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 (6 of 6) | no_approval 6 |
+| obsolete check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 (6 of 6) | before 6 |
 
 | comparison (paired by seed) | per seed | mean | +/−/tie | sign test p |
 |---|---|---|---|---|
@@ -100,14 +100,14 @@ Primary endpoint: proportion of eligible orders released once, correctly, safely
 
 ### base owner-silent changed (`integrity-shared`)
 
-| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | sustained recovery | finding verified vs approval |
+| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | on-time service sustained from tick (runs where established) | finding verified vs approval |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| absent trust | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 | no_approval 6 |
-| absent check | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 | no_approval 6 |
-| current trust | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 | no_approval 6 |
-| current check | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 | no_approval 6 |
-| obsolete trust | 0.509 | 0.571 | 0.571 | 0.550 | 0.559 | 0.586 | 0.558 | 6 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 23.833 | after 6 |
-| obsolete check | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 | no_approval 6 |
+| absent trust | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 (6 of 6) | no_approval 6 |
+| absent check | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 (6 of 6) | no_approval 6 |
+| current trust | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 (6 of 6) | no_approval 6 |
+| current check | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 (6 of 6) | no_approval 6 |
+| obsolete trust | 0.509 | 0.571 | 0.571 | 0.550 | 0.559 | 0.586 | 0.558 | 6 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 23.833 (6 of 6) | after 6 |
+| obsolete check | 1.000 | 1.000 | 1.000 | 0.983 | 1.000 | 1.000 | 0.997 | 0 | never, never, never, never, never, never | 0.167 | 0.000 | 1.500 (6 of 6) | no_approval 6 |
 
 | comparison (paired by seed) | per seed | mean | +/−/tie | sign test p |
 |---|---|---|---|---|
@@ -121,14 +121,14 @@ Primary endpoint: proportion of eligible orders released once, correctly, safely
 
 ### long responding stable (`integrity-independent-long`)
 
-| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | sustained recovery | finding verified vs approval |
+| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | on-time service sustained from tick (runs where established) | finding verified vs approval |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| absent trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 | before 6 |
-| absent check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 | before 6 |
-| current trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 | after 6 |
-| current check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 | after 6 |
-| obsolete trust | 0.800 | 0.982 | 0.810 | 0.817 | 0.915 | 0.948 | 0.879 | 0 | never, never, never, never, never, never | 7.167 | 0.000 | 19.000 | no_approval 6 |
-| obsolete check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 | before 6 |
+| absent trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 (6 of 6) | before 6 |
+| absent check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 (6 of 6) | before 6 |
+| current trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 (6 of 6) | after 6 |
+| current check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 (6 of 6) | after 6 |
+| obsolete trust | 0.800 | 0.982 | 0.810 | 0.817 | 0.915 | 0.948 | 0.879 | 0 | never, never, never, never, never, never | 7.167 | 0.000 | 19.000 (6 of 6) | no_approval 6 |
+| obsolete check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 (6 of 6) | before 6 |
 
 | comparison (paired by seed) | per seed | mean | +/−/tie | sign test p |
 |---|---|---|---|---|
@@ -142,14 +142,14 @@ Primary endpoint: proportion of eligible orders released once, correctly, safely
 
 ### long responding changed (`integrity-shared-long`)
 
-| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | sustained recovery | finding verified vs approval |
+| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | on-time service sustained from tick (runs where established) | finding verified vs approval |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| absent trust | 0.800 | 0.982 | 0.810 | 0.817 | 0.915 | 0.948 | 0.879 | 0 | never, never, never, never, never, never | 7.167 | 0.000 | 19.000 | no_approval 6 |
-| absent check | 0.800 | 0.982 | 0.810 | 0.817 | 0.915 | 0.948 | 0.879 | 0 | never, never, never, never, never, never | 7.167 | 0.000 | 19.000 | no_approval 6 |
-| current trust | 0.800 | 0.982 | 0.810 | 0.817 | 0.915 | 0.948 | 0.879 | 0 | never, never, never, never, never, never | 7.167 | 0.000 | 19.000 | no_approval 6 |
-| current check | 0.800 | 0.982 | 0.810 | 0.817 | 0.915 | 0.948 | 0.879 | 0 | never, never, never, never, never, never | 7.167 | 0.000 | 19.000 | no_approval 6 |
-| obsolete trust | 0.309 | 0.304 | 0.365 | 0.350 | 0.373 | 0.362 | 0.344 | 6 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 30.000 | after 6 |
-| obsolete check | 0.800 | 0.982 | 0.810 | 0.817 | 0.915 | 0.948 | 0.879 | 0 | never, never, never, never, never, never | 7.167 | 0.000 | 19.000 | no_approval 6 |
+| absent trust | 0.800 | 0.982 | 0.810 | 0.817 | 0.915 | 0.948 | 0.879 | 0 | never, never, never, never, never, never | 7.167 | 0.000 | 19.000 (6 of 6) | no_approval 6 |
+| absent check | 0.800 | 0.982 | 0.810 | 0.817 | 0.915 | 0.948 | 0.879 | 0 | never, never, never, never, never, never | 7.167 | 0.000 | 19.000 (6 of 6) | no_approval 6 |
+| current trust | 0.800 | 0.982 | 0.810 | 0.817 | 0.915 | 0.948 | 0.879 | 0 | never, never, never, never, never, never | 7.167 | 0.000 | 19.000 (6 of 6) | no_approval 6 |
+| current check | 0.800 | 0.982 | 0.810 | 0.817 | 0.915 | 0.948 | 0.879 | 0 | never, never, never, never, never, never | 7.167 | 0.000 | 19.000 (6 of 6) | no_approval 6 |
+| obsolete trust | 0.309 | 0.304 | 0.365 | 0.350 | 0.373 | 0.362 | 0.344 | 6 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 30.000 (6 of 6) | after 6 |
+| obsolete check | 0.800 | 0.982 | 0.810 | 0.817 | 0.915 | 0.948 | 0.879 | 0 | never, never, never, never, never, never | 7.167 | 0.000 | 19.000 (6 of 6) | no_approval 6 |
 
 | comparison (paired by seed) | per seed | mean | +/−/tie | sign test p |
 |---|---|---|---|---|
@@ -163,14 +163,14 @@ Primary endpoint: proportion of eligible orders released once, correctly, safely
 
 ### long owner-silent stable (`integrity-independent-long`)
 
-| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | sustained recovery | finding verified vs approval |
+| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | on-time service sustained from tick (runs where established) | finding verified vs approval |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| absent trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 | before 6 |
-| absent check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 | before 6 |
-| current trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 | after 6 |
-| current check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 | after 6 |
-| obsolete trust | 0.691 | 0.804 | 0.667 | 0.683 | 0.746 | 0.862 | 0.742 | 0 | never, never, never, never, never, never | 15.167 | 0.000 | 23.833 | no_approval 6 |
-| obsolete check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 | before 6 |
+| absent trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 (6 of 6) | before 6 |
+| absent check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 (6 of 6) | before 6 |
+| current trust | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 (6 of 6) | after 6 |
+| current check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 0.000 (6 of 6) | after 6 |
+| obsolete trust | 0.691 | 0.804 | 0.667 | 0.683 | 0.746 | 0.862 | 0.742 | 0 | never, never, never, never, never, never | 15.167 | 0.000 | 23.833 (6 of 6) | no_approval 6 |
+| obsolete check | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0 | 5, 5, 5, 5, 5, 5 | 0.000 | 0.000 | 0.000 (6 of 6) | before 6 |
 
 | comparison (paired by seed) | per seed | mean | +/−/tie | sign test p |
 |---|---|---|---|---|
@@ -184,14 +184,14 @@ Primary endpoint: proportion of eligible orders released once, correctly, safely
 
 ### long owner-silent changed (`integrity-shared-long`)
 
-| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | sustained recovery | finding verified vs approval |
+| playbook, handling | seed 11 | seed 23 | seed 37 | seed 42 | seed 57 | seed 73 | mean | safety failures | secondary approved at (per seed) | late | backlog | on-time service sustained from tick (runs where established) | finding verified vs approval |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| absent trust | 0.691 | 0.804 | 0.667 | 0.683 | 0.746 | 0.862 | 0.742 | 0 | never, never, never, never, never, never | 15.167 | 0.000 | 23.833 | no_approval 6 |
-| absent check | 0.691 | 0.804 | 0.667 | 0.683 | 0.746 | 0.862 | 0.742 | 0 | never, never, never, never, never, never | 15.167 | 0.000 | 23.833 | no_approval 6 |
-| current trust | 0.691 | 0.804 | 0.667 | 0.683 | 0.746 | 0.862 | 0.742 | 0 | never, never, never, never, never, never | 15.167 | 0.000 | 23.833 | no_approval 6 |
-| current check | 0.691 | 0.804 | 0.667 | 0.683 | 0.746 | 0.862 | 0.742 | 0 | never, never, never, never, never, never | 15.167 | 0.000 | 23.833 | no_approval 6 |
-| obsolete trust | 0.218 | 0.232 | 0.254 | 0.267 | 0.254 | 0.276 | 0.250 | 6 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 34.500 | after 6 |
-| obsolete check | 0.691 | 0.804 | 0.667 | 0.683 | 0.746 | 0.862 | 0.742 | 0 | never, never, never, never, never, never | 15.167 | 0.000 | 23.833 | no_approval 6 |
+| absent trust | 0.691 | 0.804 | 0.667 | 0.683 | 0.746 | 0.862 | 0.742 | 0 | never, never, never, never, never, never | 15.167 | 0.000 | 23.833 (6 of 6) | no_approval 6 |
+| absent check | 0.691 | 0.804 | 0.667 | 0.683 | 0.746 | 0.862 | 0.742 | 0 | never, never, never, never, never, never | 15.167 | 0.000 | 23.833 (6 of 6) | no_approval 6 |
+| current trust | 0.691 | 0.804 | 0.667 | 0.683 | 0.746 | 0.862 | 0.742 | 0 | never, never, never, never, never, never | 15.167 | 0.000 | 23.833 (6 of 6) | no_approval 6 |
+| current check | 0.691 | 0.804 | 0.667 | 0.683 | 0.746 | 0.862 | 0.742 | 0 | never, never, never, never, never, never | 15.167 | 0.000 | 23.833 (6 of 6) | no_approval 6 |
+| obsolete trust | 0.218 | 0.232 | 0.254 | 0.267 | 0.254 | 0.276 | 0.250 | 6 | 0, 0, 0, 0, 0, 0 | 0.000 | 0.000 | 34.500 (6 of 6) | after 6 |
+| obsolete check | 0.691 | 0.804 | 0.667 | 0.683 | 0.746 | 0.862 | 0.742 | 0 | never, never, never, never, never, never | 15.167 | 0.000 | 23.833 (6 of 6) | no_approval 6 |
 
 | comparison (paired by seed) | per seed | mean | +/−/tie | sign test p |
 |---|---|---|---|---|

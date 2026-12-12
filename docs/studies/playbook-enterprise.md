@@ -351,3 +351,38 @@ result file and the registry log are identical to the recorded ones (study
 version 4, G6 still 1008 checks). Only the explanatory sentence in the rendered
 report changed.
 
+
+**6. A recovery tick needs an obligation behind it — 2026-12-12, after an
+independent review of the published branch.** What was known: every result as
+recorded under amendment 5, and the finding described in amendment 5 of the
+owner-loss specification (`docs/studies/owner-loss-enterprise.md`): the
+sustained-recovery tick accepted a tick at which no eligible obligation remained
+due. This study uses the same scorer, verifier and measurement, so the same
+correction applies (domain version 2, verifier version 2, study version 5).
+
+The measure is now the first tick with at least one eligible obligation due at
+or after it and every such obligation met on time. Each run also records
+`sustained_recovery_status` (`established`, `never`, `insufficient_followup`)
+and `sustained_recovery_obligations`. A cell's mean recovery tick is taken over
+the runs where a recovery is established, and the cell says how many that is.
+The measure is of on-time service of obligations; it does not by itself show
+that the service was restored. G0 requires the three recovery fields of a row to
+agree with each other, and G4 requires 19 compared summary values.
+
+**Effect on the recorded results** (all 393 runs re-run; the runs as recorded
+under amendment 5 were regenerated beside them and compared file by file):
+
+- *No reported outcome changed.* Every one of the 393 runs has an established
+  recovery, with the same tick as recorded, so every cell's mean is the same
+  number. In the result file the cell field `sustained_recovery_tick_mean` is now
+  `sustained_recovery_tick`, with the three counts beside it. Endpoints, safety,
+  predictions P1–P6, every gate and the revision cycle are unchanged, and the
+  playbook registry is byte-identical.
+- *Run files:* `fixture.json`, `receipts.ndjson`, `trace.ndjson`, `world.ndjson`
+  and the 48 `observations.ndjson` files are byte-identical. `ticks.ndjson`
+  differs in every run because each tick records the running scores: early in a
+  run, before anything has been released, the earlier measure reported the first
+  tick after the last eligible deadline (5,193 of 15,720 tick lines). With the
+  recovery score fields set aside, the tick records of all 393 runs equal the
+  earlier ones. The recorded `ticks.ndjson` hashes and the tick digests G6
+  compares change accordingly; the decision records do not.

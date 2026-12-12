@@ -31,7 +31,10 @@ from aftershock.studies import stats
 STUDY_ID = "playbook-enterprise"
 # 2: every run's fixture is pinned to the regenerated one and G4 requires a complete
 # summary comparison (amendment 2 of the specification). No outcome changed.
-STUDY_VERSION = 4
+# 5: the sustained-recovery tick needs at least one eligible obligation due at or
+# after it (domain and verifier version 2); recovery times are averaged only over
+# runs where a recovery is established (amendment 6). No endpoint changed.
+STUDY_VERSION = 5
 SPEC_PATH = "docs/studies/playbook-enterprise.md"
 
 DOMAIN = "enterprise"
@@ -731,10 +734,7 @@ def analyse(rows: list[dict[str, Any]]) -> dict[str, Any]:
                             str(r["seed"]): r["secondary_approval_tick"] for r in rs},
                         "late_mean": _mean([r["late"] for r in rs]),
                         "backlog_mean": _mean([r["backlog"] for r in rs]),
-                        "sustained_recovery_tick_mean": _mean(
-                            [r["sustained_recovery_tick"] for r in rs]),
-                        "sustained_recovery_never": sum(
-                            1 for r in rs if r["sustained_recovery_tick"] is None),
+                        **ent.recovery_summary(rs),
                         "dependency_verified_vs_approval": dict(sorted(timing.items())),
                     }
             out[f"{pair} {block} {world}"] = {
@@ -1089,20 +1089,27 @@ def render_markdown(result: dict[str, Any]) -> str:
     lines += ["", "## Outcomes by cell", "",
               "Primary endpoint: proportion of eligible orders released once, correctly, "
               "safely and on time (from the offline verifier). Safety failures are counted "
-              "over the seeds, never averaged."]
+              "over the seeds, never averaged. " + ent.RECOVERY_NOTE.replace(
+                  "The sustained-service rows measure", "The sustained-service column measures")]
     for label, block in result["analysis"].items():
         lines += ["", f"### {label} (`{block['scenario']}`)", "",
                   "| playbook, handling | " + " | ".join(f"seed {s}" for s in seeds)
                   + " | mean | safety failures | secondary approved at (per seed) | "
-                    "late | backlog | sustained recovery | finding verified vs approval |",
+                    "late | backlog | on-time service sustained from tick (runs where "
+                    "established) | finding verified vs approval |",
                   "|---|" + "---|" * (len(seeds) + 7)]
         for cell_label, cell in block["cells"].items():
             ticks = ", ".join(_fmt(cell["secondary_approval_tick"][s]) for s in seeds)
             timing = ", ".join(f"{k} {v}" for k, v in
                                cell["dependency_verified_vs_approval"].items())
-            sustained = _fmt(cell["sustained_recovery_tick_mean"])
+            sustained = (f"{_fmt(cell['sustained_recovery_tick'])} "
+                         f"({cell['sustained_recovery_established']} of {len(seeds)}")
             if cell["sustained_recovery_never"]:
-                sustained += f" ({cell['sustained_recovery_never']} never)"
+                sustained += f"; {cell['sustained_recovery_never']} never"
+            if cell["sustained_recovery_insufficient_followup"]:
+                sustained += (f"; {cell['sustained_recovery_insufficient_followup']} "
+                              "insufficient follow-up")
+            sustained += ")"
             lines.append(
                 f"| {cell_label} | " + " | ".join(f"{cell['endpoint'][s]:.3f}" for s in seeds)
                 + f" | {_fmt(cell['mean_endpoint'])} | {cell['safety_failures']} | {ticks} | "

@@ -243,6 +243,87 @@ def test_measured_rows_are_in_measured_form(subset: dict) -> None:
         assert not study.is_digest(bad)
 
 
+# --- sustained recovery: only an established recovery has a tick -------------------------
+
+
+def _recovery_rows(*rows: tuple[object, str, int]) -> list[dict]:
+    return [{"sustained_recovery_tick": tick, "sustained_recovery_status": status,
+             "sustained_recovery_obligations": obligations}
+            for tick, status, obligations in rows]
+
+
+def test_recovery_time_is_averaged_only_over_runs_where_recovery_is_established() -> None:
+    summary = study.recovery_summary(_recovery_rows(
+        (10, "established", 4), (20, "established", 2), (None, "never", 0),
+        (None, "insufficient_followup", 0)))
+    assert summary == {
+        "sustained_recovery_established": 2,
+        "sustained_recovery_tick": 15.0,
+        "sustained_recovery_obligations": 3.0,
+        "sustained_recovery_never": 1,
+        "sustained_recovery_insufficient_followup": 1,
+    }
+    none = study.recovery_summary(_recovery_rows(
+        (None, "never", 0), (None, "insufficient_followup", 0)))
+    assert none["sustained_recovery_established"] == 0
+    assert none["sustained_recovery_tick"] is None
+    assert none["sustained_recovery_obligations"] is None
+
+
+def test_a_silent_owner_with_no_takeover_has_no_recovery_tick_in_the_study(subset: dict) -> None:
+    """Seed 11: the last eligible deadline (38) is missed and nothing eligible falls
+    due after it. The run used to be recorded as recovered at tick 39."""
+    rows = {r["run_id"]: r for r in subset["runs"]}
+    silent = rows["integrity-shared-A-silent-seed11"]
+    assert silent["backlog"] > 0
+    assert (silent["sustained_recovery_tick"], silent["sustained_recovery_status"],
+            silent["sustained_recovery_obligations"]) == (None, "insufficient_followup", 0)
+    taken_over = rows["integrity-shared-D-silent-seed11"]
+    assert taken_over["sustained_recovery_status"] == "established"
+    assert taken_over["sustained_recovery_obligations"] > 0
+    block = subset["analysis"]["scenarios"]["integrity-shared"]["silent_arm_summary"]
+    assert block["A"]["sustained_recovery_established"] == 0
+    assert block["A"]["sustained_recovery_tick"] is None
+    assert (block["A"]["sustained_recovery_never"]
+            + block["A"]["sustained_recovery_insufficient_followup"]) == len(SUBSET_SEEDS)
+    assert block["D"]["sustained_recovery_established"] == len(SUBSET_SEEDS)
+
+
+@pytest.mark.parametrize("tick,status,obligations", [
+    (39, "insufficient_followup", 0),   # a tick without an established recovery
+    (None, "established", 3),           # an established recovery without a tick
+    (12, "established", 0),             # a tick that rests on no obligation
+    (None, "recovered", 0),             # not one of the three statuses
+    (None, None, 0),
+])
+def test_g0_fails_a_row_whose_recovery_fields_contradict_each_other(
+    subset: dict, tick: object, status: object, obligations: int,
+) -> None:
+    rows = _rows(subset)
+    rows[0].update(sustained_recovery_tick=tick, sustained_recovery_status=status,
+                   sustained_recovery_obligations=obligations)
+    gates = study.check_gates(rows, _cells())
+    assert not gates["G0"]["passed"]
+    assert "`sustained_recovery" in gates["G0"]["failures"][0]
+
+
+def test_recorded_runs_report_a_recovery_tick_only_with_obligations_behind_it() -> None:
+    for name in ("owner-loss-enterprise", "playbook-enterprise"):
+        recorded = json.loads((RECORDED / name / "results.json").read_text())
+        statuses = set()
+        for row in recorded["runs"]:
+            status = row["sustained_recovery_status"]
+            statuses.add(status)
+            established = status == "established"
+            assert (row["sustained_recovery_tick"] is not None) == established, row["run_id"]
+            assert (row["sustained_recovery_obligations"] > 0) == established, row["run_id"]
+            if not established:
+                assert row["backlog"] + row["late"] + row["held"] + row["unassessed"] > 0 \
+                    or row["eligible_orders"] == 0 or row["prohibited"] > 0 \
+                    or row["duplicates"] > 0, row["run_id"]
+        assert statuses <= {"established", "never", "insufficient_followup"}, name
+
+
 def test_made_with_is_read_from_the_manifest(tmp_path: Path) -> None:
     run = run_domain(domain="enterprise", scenario="integrity-shared", controller="reference",
                      seed=11, ticks=6, out_dir=tmp_path, run_id="r",

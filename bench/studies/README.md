@@ -57,7 +57,15 @@ design (study version 3) and then to every option a run's manifest records
 playbook one). Each time all runs were re-run and no previously recorded value
 of any run changed; only verification fields were added or reshaped. A result
 file of an earlier study version does not compare equal to the current code's
-output: `--compare` reports the version first. `owner-loss-town/` has not been
+output: `--compare` reports the version first. Study version 5 (amendment 5 of
+the owner-loss specification, amendment 6 of the playbook one) corrects the
+sustained-recovery measure, which had counted a tick with no eligible obligation
+left to judge as a recovery tick. This is the one revision that changes recorded
+values: 27 of the 270 owner-loss runs lose a recovery tick they should not have
+had, arm A's recovery figure in two scenarios becomes "not established in any
+run", and every run's `ticks.ndjson` hash changes because each tick records the
+running scores. No endpoint, safety result, comparison or gate changed, and the
+playbook study's reported outcomes are all unchanged. `owner-loss-town/` has not been
 regenerated since it was recorded (amendment 1 of its specification changes gate
 code only, for cases its runs do not reach).
 

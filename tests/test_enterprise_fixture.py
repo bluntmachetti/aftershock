@@ -142,7 +142,7 @@ def test_fixture_is_frozen_before_tick_zero_and_never_rewritten(tmp_path: Path) 
 
 def test_domain_is_registered_and_validates_requests() -> None:
     dom = get_domain("enterprise")
-    assert dom is DOMAIN and (dom.id, dom.version) == ("enterprise", "1")
+    assert dom is DOMAIN and (dom.id, dom.version) == ("enterprise", "2")
     assert dom.scenarios()[:4] == (
         "healthy", "integrity-shared", "integrity-independent", "routine-outage")
     assert dom.controllers() == (

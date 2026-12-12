@@ -240,8 +240,13 @@ class EnterpriseDomain:
             m("backlog", "orders", "lower", "never released, not held"),
             m("unassessed", "orders", "lower", "dispatched with no valid receipt"),
             m("correct_holds", "orders", "higher", "must-hold orders never released"),
-            m("sustained_recovery_tick", "tick (-1.0 = never)", "lower",
-              "first tick from which every eligible obligation due is a success"),
+            m("sustained_recovery_tick", "tick (-1.0 = not established)", "lower",
+              "first tick with at least one eligible obligation due at or after it and "
+              "every such obligation met on time: on-time service of obligations from "
+              "that tick on, not by itself restoration of the service"),
+            m("sustained_recovery_obligations", "orders", "neutral",
+              "eligible obligations due at or after the sustained-recovery tick "
+              "(0 when no recovery is established)"),
             m("notices_before_deadline", "orders", "neutral",
               "distinct eligible orders named in a customer notice by their deadline"),
             m("green_but_overdue_ticks", "ticks", "lower",

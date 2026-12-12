@@ -91,8 +91,14 @@ def render_text(report: dict[str, Any]) -> str:
     out.append(f"prohibited_releases={_fmt(o['prohibited_releases'])}  "
                f"correct_holds={_fmt(o['correct_holds'])}  must_hold={_fmt(o['must_hold'])}  "
                f"ineligible={_fmt(o['ineligible'])}  "
-               f"sustained_recovery_tick={_fmt(o['sustained_recovery_tick'])}  "
                f"notices_before_deadline={_fmt(o['notices_before_deadline'])}")
+    if o["sustained_recovery_tick"] is None:
+        out.append("on-time service of obligations sustained to the end: not established "
+                   f"({_fmt(o['sustained_recovery_status'])})")
+    else:
+        out.append("on-time service of obligations sustained from tick "
+                   f"{_fmt(o['sustained_recovery_tick'])}, resting on "
+                   f"{_fmt(o['sustained_recovery_obligations'])} obligation(s) due from then on")
     out.append("")
     out.append(f"{'order':<10} {'class':<13} {'eligible':<9} detail")
     for ob in report["obligations"]:
