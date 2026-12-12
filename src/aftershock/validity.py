@@ -49,7 +49,9 @@ Codes (problem unless marked warning):
                            models it was billed or prompted under, or the system
                            prompt its inputs were rendered under differ from the
                            intent — or no controller was recorded for the seat,
-                           or the record does not state what the intent names
+                           or the record does not state what the intent names, or
+                           (the run having recorded its inputs) a model call has
+                           no recorded system prompt hash
 ``NO_EXECUTION_EVIDENCE``  a seat declared model-backed answered a tick with no
                            model usage recorded for it (it was not scheduled to be
                            silent and did not fail): nothing shows the call was made
@@ -549,7 +551,7 @@ def recorded_controllers(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
             window: tuple[int, int | None] | None = None
             if isinstance(silence, dict) and _is_tick(silence.get("from_tick")):
                 until = silence.get("until_tick")
-                if until is None or _is_tick(until):
+                if until is None or (_is_tick(until) and until > silence["from_tick"]):
                     window = (silence["from_tick"], until)
             elif _is_tick(at_tick):
                 window = (at_tick, None)
@@ -571,7 +573,7 @@ def _window_key(window: tuple[int, int | None]) -> tuple[int, int]:
 
 def _intended_windows(value: Any) -> list[tuple[int, int | None]] | None:
     """The silence windows an intent states, sorted; None when it is not a list of
-    ``{"from_tick": int, "until_tick": int or null}``."""
+    ``{"from_tick": int, "until_tick": int or null}`` with each end after its start."""
     if not isinstance(value, list):
         return None
     out: list[tuple[int, int | None]] = []
@@ -579,7 +581,7 @@ def _intended_windows(value: Any) -> list[tuple[int, int | None]] | None:
         if not isinstance(entry, dict) or not _is_tick(entry.get("from_tick")):
             return None
         until = entry.get("until_tick")
-        if until is not None and not _is_tick(until):
+        if until is not None and not (_is_tick(until) and until > entry["from_tick"]):
             return None
         out.append((entry["from_tick"], until))
     return sorted(out, key=_window_key)
@@ -656,13 +658,22 @@ def _silence_is_scheduled(have: dict[str, Any], tick: int) -> bool:
     )
 
 
-def _rendered_prompts(observations: Iterable[dict[str, Any]] | None) -> dict[str, set[str]]:
-    """Per seat, the hash of every system prompt its recorded inputs were rendered under."""
-    out: dict[str, set[str]] = {}
-    for row in observations or ():
+def _rendered_system(
+    observations: Iterable[dict[str, Any]] | None,
+) -> dict[tuple[int, str], str | None] | None:
+    """Per (tick, seat), the hash of the system prompt the seat's recorded input was
+    rendered under; None for a row that states none. None when the run recorded no
+    inputs at all, so there is nothing to read."""
+    if observations is None:
+        return None
+    out: dict[tuple[int, str], str | None] = {}
+    for row in observations:
         rendered = row.get("rendered")
-        if isinstance(rendered, dict) and rendered.get("system_sha256"):
-            out.setdefault(str(row.get("agent_id")), set()).add(str(rendered["system_sha256"]))
+        tick = row.get("tick")
+        if not isinstance(rendered, dict) or not isinstance(tick, int):
+            continue
+        stated = rendered.get("system_sha256")
+        out[(tick, str(row.get("agent_id")))] = str(stated) if stated else None
     return out
 
 
@@ -697,9 +708,10 @@ def _check_controllers(
 
     Three things per intended seat: the controller recorded when the run was built
     is the intended one; every model the seat was billed or prompted under is the
-    intended one (none at all for a scripted seat), and so is the system prompt
-    its recorded inputs were rendered under when the intent names one; and a seat
-    declared model-backed has model usage recorded on every tick it answered. A
+    intended one (none at all for a scripted seat), and when the intent names a
+    prompt and the run recorded its inputs, the input recorded for every tick the
+    seat made a model call on states that system prompt; and a seat declared
+    model-backed has model usage recorded on every tick it answered. A
     tick the seat was scheduled to be silent owes no call, provided the tick is
     inside a silence window the recorded configuration states; a failed tick is
     already a failure.
@@ -717,8 +729,9 @@ def _check_controllers(
 
     for seat, detail in controller_config_problems(intended, recorded):
         problem("CONTROLLER_MISMATCH", mismatch, seat, detail=detail)
+    observations = None if observations is None else list(observations)
     billed, seen = _tick_models(ticks, observations)
-    prompted = _rendered_prompts(observations)
+    rendered = _rendered_system(observations)
     by_seat: dict[str, list[tuple[int, str, str | None]]] = {}
     for tick, agent, status, _error, eid in statuses:
         by_seat.setdefault(agent, []).append((tick, status, eid))
@@ -736,12 +749,20 @@ def _check_controllers(
             problem("CONTROLLER_MISMATCH", mismatch, seat,
                     detail=f"intended model {want_model}, recorded {sorted(models)}")
         want_prompt = want.get("prompt_sha256")
-        prompts = prompted.get(seat, set())
-        if want_prompt and prompts and prompts != {want_prompt}:
-            # What the seat was actually sent, whatever its recorded controller states.
-            problem("CONTROLLER_MISMATCH", mismatch, seat,
-                    detail="its recorded inputs were rendered under a system prompt "
-                           "other than the intended one")
+        if want_prompt and rendered is not None:
+            # What the seat was actually sent, whatever its recorded controller states:
+            # the input recorded for each tick it made a model call on.
+            calls = sorted(tick for tick, who in billed if who == seat)
+            other = [t for t in calls if rendered.get((t, seat)) not in (None, want_prompt)]
+            unstated = [t for t in calls if rendered.get((t, seat)) is None]
+            if other:
+                problem("CONTROLLER_MISMATCH", mismatch, seat, tick=other[0],
+                        detail=f"its recorded input on {len(other)} tick(s) was rendered "
+                               "under a system prompt other than the intended one")
+            elif unstated:
+                problem("CONTROLLER_MISMATCH", mismatch, seat, tick=unstated[0],
+                        detail=f"its model call on {len(unstated)} tick(s) has no recorded "
+                               "system prompt hash, so the prompt it was sent is not shown")
         row = {
             "intended": {"kind": want_kind, "model": want_model},
             "recorded": None if have is None else {"kind": have["kind"], "model": have["model"]},

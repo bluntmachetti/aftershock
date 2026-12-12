@@ -366,6 +366,28 @@ def test_a_run_directory_that_is_a_link_is_refused(tmp_path: Path, overwrite: bo
     assert (out / "cell").is_symlink()
 
 
+def test_a_run_directory_swapped_for_a_link_while_the_run_is_built_is_not_cleared(
+    tmp_path: Path,
+) -> None:
+    """The directory is a plain one when the request is checked and a link by the time
+    it would be cleared: building the seats is the caller's code, and runs in between."""
+    out = tmp_path / "runs"
+    first = run_domain(domain="counter-test", seed=5, ticks=3, out_dir=out, run_id="cell")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep.txt").write_text("not a run file", encoding="utf-8")
+
+    def swap(setup: DomainSetup) -> dict[str, Any]:
+        first.run_dir.rename(tmp_path / "moved")
+        (out / "cell").symlink_to(elsewhere, target_is_directory=True)
+        return dict(setup.agents)
+
+    with pytest.raises(ValueError, match="link"):
+        run_domain(domain="counter-test", seed=5, ticks=3, out_dir=out, run_id="cell",
+                   overwrite=True, agent_factory=swap)
+    assert _files(elsewhere) == {"keep.txt": b"not a run file"}
+
+
 def test_a_manifest_that_cannot_be_written_is_refused_before_the_overwrite(
     tmp_path: Path,
 ) -> None:

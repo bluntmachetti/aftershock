@@ -251,7 +251,14 @@ def run_domain(
         raise ValueError(f"the run's manifest cannot be written as JSON: {exc}") from exc
 
     # Reached only with ``overwrite`` when the directory holds files, and only after
-    # every check above: a refused request has removed nothing.
+    # every check above: a refused request has removed nothing. The domain's build and
+    # the caller's agent_factory have run since the directory was first looked at, so
+    # that it is not a link is checked again here.
+    if run_dir.is_symlink():
+        raise ValueError(
+            f"{run_dir} is a link, not a directory of the output directory: nothing is "
+            "cleared through a link"
+        )
     for path in _run_files(run_dir):
         path.unlink()
 

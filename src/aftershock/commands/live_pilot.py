@@ -29,12 +29,15 @@ real provider built, wrapped in a :class:`~aftershock.llm.budget.BudgetedProvide
 and the cells run one by one. A cell is accepted only on evidence:
 
 - the seats built for it are the planned ones (kind, model, prompt hash, silence
-  schedule), checked before its first tick, so a substituted seat, or one silenced
-  when the plan does not say so, costs no call;
+  schedule), checked before its first tick from what the run is about to record of
+  them, so a substituted seat, or one the record shows silenced when the plan does
+  not say so, costs no call;
 - its run is valid (:func:`aftershock.validity.assess_run`), which for a planned
-  model seat means model usage recorded on every tick it answered, inputs rendered
-  under the planned prompt, and a silence only inside a window the run's
-  configuration states;
+  model seat means model usage recorded on every tick it answered, a recorded input
+  for each of those calls rendered under the planned prompt, and a silence only
+  inside a window the run's configuration states. A seat that goes silent in a way
+  its recorded configuration does not show is caught here, after its run, not
+  before it;
 - the calls the budget counted for the cell equal the calls the run recorded, so a
   seat whose calls never reached the budgeted provider is not accepted;
 - the offline verifier, which shares no code with the run, finds the evidence and
@@ -501,7 +504,8 @@ def cell_verification(report: dict[str, Any], manifest: dict[str, Any]) -> dict[
     if not report["authority_valid"]:
         failed.append("authority")
     absent = list(comparison.get("absent_in_production") or [])
-    if not comparison["production_present"] or comparison["source"] != STRUCTURED_SUMMARY:
+    if (not comparison.get("production_present")
+            or comparison.get("source") != STRUCTURED_SUMMARY):
         failed.append("summary_absent")
     elif comparison["mismatches"] or obligations or absent:
         failed.append("summary")
@@ -515,7 +519,7 @@ def cell_verification(report: dict[str, Any], manifest: dict[str, Any]) -> dict[
         "evidence_valid": report["evidence_valid"],
         "authority_valid": report["authority_valid"],
         "fixture_pinned": report["fixture"].get("pinned"),
-        "summary_source": comparison["source"],
+        "summary_source": comparison.get("source"),
         "summary_mismatches": list(comparison["mismatches"]),
         "summary_metrics_absent": absent,
         "obligation_mismatches": obligations,

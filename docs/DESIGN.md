@@ -118,9 +118,12 @@ name of one directory (`ValueError` for `.`, `..` or anything with a path separa
 the run directory may not be a link (`ValueError`), so the directory that is written to
 and cleared is always inside the output directory. "Every check that can refuse it" means
 the checks on the request: domain, scenario, controller, options, run id, the declared
-controllers, and that the manifest can be written as JSON. A failure after the clearing,
-in the domain's prepare hook or in the run itself, leaves the directory incomplete: the
-replaced run is gone and the new `run.json` has no `ticks_completed`.
+controllers, and that the manifest can be written as JSON. That the directory is not a
+link is checked when the request arrives and again immediately before the clearing,
+because the domain's build and the caller's `agent_factory` run in between. A failure
+after the clearing, in the domain's prepare hook or in the run itself, leaves the
+directory incomplete: the replaced run is gone and the new `run.json` has no
+`ticks_completed`.
 
 ### ledger.py
 
@@ -1949,7 +1952,7 @@ stable `code` with a `message`, an exact `count` and up to 20 `pointers` (`tick`
 | `UNROUTED` | problem | a proposal declined by `kernel:default` with "no arbiter configured" — the historical unrouted escalation; expected under the legacy protocol, and it makes an experiment that depends on those messages invalid |
 | `EMPTY_REASON` | problem | a rejection, or a declined ruling issued by the kernel/resolver (`kernel:*`), with an empty reason. A responder's own empty note is agent behaviour, not machinery, and is not flagged |
 | `UNPRICED` | warning | usage under a model `llm.provider.is_priced` does not know; usage is kept, `counts.cost_complete` is False |
-| `CONTROLLER_MISMATCH` | problem | `run.json["intended_controllers"]` (seat → `{kind, model}` and optionally `prompt_sha256` and `silence`) is not borne out by the controller the run recorded for that seat — `effective_config.controllers` (the seats that actually ran, after any `agent_factory`), or a probe's `actual_controllers` — in kind, model, prompt hash or silence schedule; or no controller was recorded for the seat; or the record does not state the model or prompt hash the intent names; or the seat was billed or prompted under another model (any model at all, for a scripted seat); or its recorded inputs were rendered under another system prompt than the intended one |
+| `CONTROLLER_MISMATCH` | problem | `run.json["intended_controllers"]` (seat → `{kind, model}` and optionally `prompt_sha256` and `silence`) is not borne out by the controller the run recorded for that seat — `effective_config.controllers` (the seats that actually ran, after any `agent_factory`), or a probe's `actual_controllers` — in kind, model, prompt hash or silence schedule; or no controller was recorded for the seat; or the record does not state the model or prompt hash the intent names; or the seat was billed or prompted under another model (any model at all, for a scripted seat); or, the run having recorded its inputs, the input recorded for one of its model calls states another system prompt hash than the intended one, or none |
 | `NO_EXECUTION_EVIDENCE` | problem | a seat declared `llm` answered a tick (it was not scheduled to be silent and did not fail) with no model usage recorded in that tick's response, or never answered at all |
 | `UNSCHEDULED_SILENCE` | problem | a seat with a declared intent reported a scheduled silence (`silenced@N`, `killed@N`) on a tick outside every silence window its recorded controller states. Only a window schedules a silence: a wrapper recorded with no window, or only by name, excuses nothing |
 | `SILENCE_NOT_KEPT` | problem | a seat with a declared intent answered (or failed) on a tick inside a silence window its recorded controller states: the silence the run was configured with is not what happened |
@@ -1973,10 +1976,18 @@ exactly as before and its verdict has no `controllers` key. When an intent is de
    settled by point 2.) An intent may state a seat's silence schedule as
    `"silence": [{"from_tick", "until_tick"}, ...]`, empty for a seat that is never to be
    silent; then the recorded windows must be exactly those, and a wrapper recorded with
-   no window is a mismatch. The live pilot states it for every seat.
+   no window is a mismatch. A window whose end is not after its start is not a window:
+   stated in an intent it makes the intent unreadable (a mismatch), recorded it schedules
+   nothing. The live pilot states the schedule for every seat. This comparison sees what
+   the run records of a seat (`fingerprint.describe_agent`, which follows wrappers
+   through `_base`); a seat that is silent without the record showing it is not refused
+   here but found by point 3, after the run.
 2. *What it was billed and prompted under.* Every model in the seat's usage and rendered
-   inputs must be the intended one, and when the intent names a prompt hash, every
-   recorded input of the seat must have been rendered under that system prompt.
+   inputs must be the intended one. When the intent names a prompt hash and the run
+   recorded its inputs (`observations.ndjson`), the input recorded for every tick the seat
+   made a model call on must state that system prompt's hash: another hash is a mismatch,
+   and so is a call with no hash recorded. A run that recorded no inputs cannot be checked
+   this way and is not failed for it.
 3. *That it ran, and was silent only as scheduled.* A seat declared model-backed must
    have model usage on every tick it answered. A scheduled silence owes no call but must
    fall inside a silence window the recorded configuration states, and a seat must not

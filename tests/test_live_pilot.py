@@ -709,6 +709,8 @@ def _report(**overrides: object) -> dict:
     (_report(summary_comparison={"production_present": False, "source": None,
                                  "mismatches": [], "obligation_mismatches": []}),
      ["summary_absent"]),
+    (_report(summary_comparison={"production_present": True, "mismatches": []}),
+     ["summary_absent"]),  # a report that does not say what it compared
 ])
 def test_what_the_verifier_reports_decides_the_cell(report: dict, failed: list[str]) -> None:
     check = live_pilot.cell_verification(report, {})

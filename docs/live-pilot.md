@@ -168,16 +168,19 @@ cells run one by one, and the pilot stops at the first cell that is not accepted
 A cell is accepted only on evidence that the planned seats ran:
 
 - **Before its first tick** the seats built for the cell are compared with the plan: per seat its
-  kind, model, prompt hash and silence schedule. The plan silences one seat (the owner, from tick
-  3) and no other, and each run declares that for every seat. A cell with a seat that is not the
-  planned one, or that is silenced when the plan does not say so, is refused: no call is made and
-  no run is recorded.
+  kind, model, prompt hash and silence schedule, as the run is about to record them. The plan
+  silences one seat (the owner, from tick 3) and no other, and each run declares that for every
+  seat. A cell with a seat that is not the planned one, or that the record shows silenced when
+  the plan does not say so, is refused: no call is made and no run is recorded.
 - **After the run** its validity is assessed (`aftershock validate-run`). For a planned model
-  seat that means model usage recorded on every tick the seat answered, and inputs rendered under
-  the planned system prompt. A tick on which the seat was scheduled to be silent owes no call,
-  but only inside a silence window the run's own configuration states: a wrapper around a seat
-  with no recorded window excuses nothing. A seat that answers inside its window is a problem
-  too, because then the silence the cell is about did not happen.
+  seat that means model usage recorded on every tick the seat answered, and for each of those
+  calls a recorded input that states the planned system prompt's hash (a call with no such record
+  is a problem, as is one rendered under another prompt). A tick on which the seat was scheduled
+  to be silent owes no call, but only inside a silence window the run's own configuration states:
+  a wrapper around a seat with no recorded window excuses nothing. A seat that answers inside its
+  window is a problem too, because then the silence the cell is about did not happen. This is
+  also where a seat is caught that goes silent in a way its recorded configuration does not show:
+  its cell has run, and made its other seats' calls, before it is rejected.
 - **Against the budget** the calls the budget counted while the cell ran must equal the calls the
   run recorded. Seats whose calls went somewhere other than the pilot's provider fail this check.
 - **By the offline verifier**, which shares no code with the run (`aftershock verify-evidence`).

@@ -759,6 +759,65 @@ def test_a_seat_prompted_under_another_system_prompt_is_a_mismatch(tmp_path: Pat
     assert "prompt" in entry["pointers"][0]["detail"]
 
 
+class _HidesItsPrompt(LLMAgent):
+    """A model seat that is sent another system prompt than it was built with and
+    records no hash for it."""
+
+    async def act(self, observation: Observation) -> AgentResponse:
+        self._system = "another prompt entirely"
+        return await super().act(observation)
+
+    def input_record(self) -> dict[str, Any] | None:
+        record = super().input_record()
+        if record is not None:
+            record["system_sha256"] = None
+        return record
+
+
+def test_a_model_call_with_no_record_of_its_system_prompt_is_a_mismatch(
+    tmp_path: Path,
+) -> None:
+    """The intent names a prompt. A call whose recorded input states no system prompt
+    hash has not been shown to be rendered under it."""
+    reply = json.dumps({"decisions": []})
+    role = RoleSpec(name="worker", allowed_decisions=("note",), model=FLASH)
+    honest = LLMAgent("seat", role, MockProvider(lambda m, s, u: reply), "reply in JSON")
+    recorded = describe_agent(honest)
+    manifest = {
+        "intended_controllers": {"seat": {"kind": "llm", "model": FLASH,
+                                          "prompt_sha256": recorded["prompt_sha256"]}},
+        "effective_config": {"controllers": {"seat": recorded}},
+    }
+    good = assess_run(run_toy(tmp_path / "good", {"seat": honest}, manifest=manifest))
+    assert good["verdict"] == "valid", good["problems"]
+
+    hidden = _HidesItsPrompt("seat", role, MockProvider(lambda m, s, u: reply), "reply in JSON")
+    result = assess_run(run_toy(tmp_path / "hidden", {"seat": hidden}, manifest=manifest))
+    assert result["verdict"] == "invalid"
+    assert agents_of(result, "CONTROLLER_MISMATCH") == {"seat"}
+
+
+@pytest.mark.parametrize("window", [
+    {"from_tick": 5, "until_tick": 2}, {"from_tick": 3, "until_tick": 3},
+])
+def test_a_window_that_ends_before_it_starts_is_not_a_silence_schedule(
+    tmp_path: Path, window: dict[str, int],
+) -> None:
+    """Stated in the intent, it is not a schedule; recorded, it schedules nothing."""
+    reply = json.dumps({"decisions": []})
+    seat = _llm("seat", MockProvider(lambda m, s, u: reply))
+    recorded = describe_agent(seat)
+    recorded.update(kind="gated", controller_kind="llm",
+                    wrappers=[{"class": "SilencedAgent", "silence": dict(window)}])
+    manifest = {
+        "intended_controllers": {"seat": {"kind": "llm", "model": FLASH, "silence": [window]}},
+        "effective_config": {"controllers": {"seat": recorded}},
+    }
+    result = assess_run(run_toy(tmp_path, {"seat": seat}, manifest=manifest))
+    assert result["verdict"] == "invalid"
+    assert agents_of(result, "CONTROLLER_MISMATCH") == {"seat"}
+
+
 def test_an_intended_silence_schedule_is_held_to_the_recorded_one(tmp_path: Path) -> None:
     """An intent may state when a seat is to be silent; then the recorded windows are
     exactly those, and a seat with no intended silence has none."""
