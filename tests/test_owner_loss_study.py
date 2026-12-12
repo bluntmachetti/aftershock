@@ -471,3 +471,26 @@ def test_cli_registers_study_command(tmp_path: Path, monkeypatch: pytest.MonkeyP
     with pytest.raises(SystemExit) as second:
         main()
     assert second.value.code == 2
+
+
+# --- gates do not pass on absent evidence ---------------------------------------------------
+
+
+def test_layer_neutrality_gate_does_not_pass_on_two_empty_world_files(tmp_path: Path) -> None:
+    from aftershock.studies.owner_loss import gate_g1
+
+    for name in ("layer", "legacy"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "world.ndjson").write_text("")
+    result = gate_g1(tmp_path / "layer", tmp_path / "legacy")
+    assert result == {"passed": False, "ticks": 0, "legacy_ticks": 0,
+                      "first_differing_tick": None}
+
+
+def test_a_gate_with_no_checks_has_not_passed() -> None:
+    from aftershock.studies.owner_loss import check_gates
+
+    gates = check_gates((), {}, {}, {})
+    assert {name: gate["passed"] for name, gate in gates.items()} == {
+        "G1": False, "G2": False, "G3": True, "G4": False, "G5": False}
+    assert all(gate["checks"] == {} for gate in gates.values())

@@ -307,7 +307,8 @@ def gate_g1(layer_dir: Path, legacy_dir: Path) -> dict[str, Any]:
     first_diff = next(
         (i for i, (a, b) in enumerate(zip(layer, legacy, strict=False)) if a != b), None
     )
-    ok = len(layer) == len(legacy) and first_diff is None
+    # Two empty files are equal too; a comparison of nothing is not a pass.
+    ok = len(layer) == len(legacy) and len(layer) > 0 and first_diff is None
     return {"passed": ok, "ticks": len(layer), "legacy_ticks": len(legacy),
             "first_differing_tick": first_diff}
 
@@ -725,8 +726,17 @@ def check_gates(seeds: tuple[int, ...], tick_of: dict[int, int | None],
                 g["G3"]["checks"][f"{arm}-seed{seed}"] = gate_g3(present, silent, tick_of[seed])
     for key in sorted(dirs):
         g["G5"]["checks"][key] = gate_g5(dirs[key], m.load(dirs[key]), specs[key])
-    for gate in g.values():
-        gate["passed"] = all(c["passed"] for c in gate["checks"].values())
+    # A gate that checked nothing has not passed. G3 compares the silent runs with the
+    # owner-present runs, so it has checks exactly when some seed has an intervention.
+    expects_checks = {
+        "G1": True, "G2": True, "G4": True, "G5": True,
+        "G3": any(tick_of[seed] is not None for seed in seeds),
+    }
+    for name, gate in g.items():
+        gate["passed"] = (
+            all(c["passed"] for c in gate["checks"].values())
+            and (bool(gate["checks"]) or not expects_checks[name])
+        )
     return g
 
 
