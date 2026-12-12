@@ -117,6 +117,9 @@ def _verification(domain_id: str, run_dir: Path) -> dict[str, Any] | None:
         "evidence_valid": report.get("evidence_valid"),
         "authority_valid": report.get("authority_valid"),
         "safety_pass": report.get("safety_pass"),
+        # sha256 of fixture.json and whether it was pinned to an outside hash
+        # (None: not pinned, so obligations are read from the run's own fixture).
+        "fixture": report.get("fixture"),
         "outcome": report.get("outcome"),
         "summary_comparison": report.get("summary_comparison"),
         "obligations": [

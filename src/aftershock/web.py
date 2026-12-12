@@ -386,6 +386,115 @@ def _count_ndjson_lines(path: Path) -> int:
     return total
 
 
+def _primary_metric_spec(manifest: dict[str, Any], domain_id: str | None) -> dict[str, Any] | None:
+    """The primary metric's {name, unit, direction} from the manifest, else the domain.
+
+    Manifests written by the domain runner carry their metric specs; older Town
+    manifests do not, so the domain's own declaration fills in (``lives_saved``).
+    """
+    specs = manifest.get("metrics")
+    if not isinstance(specs, list):
+        if domain_id is None:
+            return None
+        try:
+            from aftershock.domains import get_domain
+
+            specs = [m.to_dict() for m in get_domain(domain_id).metrics()]
+        except Exception:  # noqa: BLE001 — an unknown domain simply has no metric spec
+            return None
+    for spec in specs:
+        if isinstance(spec, dict) and spec.get("primary") and spec.get("name"):
+            return {"name": spec["name"], "unit": spec.get("unit"),
+                    "direction": spec.get("direction")}
+    return None
+
+
+def _controller_kinds(manifest: dict[str, Any]) -> list[str] | None:
+    """Sorted seat controller kinds (scripted / llm / ...) the manifest records, or None.
+
+    A wrapped seat (``kind: gated``) reports the controller it wraps; a seat that
+    plays back a recording reports ``replay``, and ``replay`` is also added when the
+    run is a replay of another run. Older manifests do not describe their
+    controllers; for those this is None (not guessed).
+    """
+    controllers = (manifest.get("effective_config") or {}).get("controllers")
+    kinds: set[str] = set()
+    if isinstance(controllers, dict):
+        for desc in controllers.values():
+            if not isinstance(desc, dict):
+                continue
+            if str(desc.get("class", "")).endswith(".ReplayAgent"):
+                kinds.add("replay")
+            elif desc.get("controller_kind") or desc.get("kind"):
+                kinds.add(str(desc.get("controller_kind") or desc["kind"]))
+    if manifest.get("replay"):
+        kinds.add("replay")
+    return sorted(kinds) if kinds else None
+
+
+def _recovery_fields(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Additive, domain-aware /api/runs fields, read from the manifest alone (cheap).
+
+    ``scenario_id`` (not ``scenario``) because the list row's ``scenario`` already
+    carries the real-data pack block the Map tab reads.
+    """
+    from aftershock.replay import run_spec
+
+    try:
+        spec = run_spec(manifest, 0)
+        domain, scenario_id, controller = spec.domain, spec.scenario, spec.controller
+    except Exception:  # noqa: BLE001 — a manifest we cannot read still lists, without these
+        domain = scenario_id = controller = None
+    metric = _primary_metric_spec(manifest, domain)
+    if metric is not None:
+        value = (manifest.get("final_scores") or {}).get(metric["name"])
+        metric = {**metric, "value": value if isinstance(value, int | float) else None}
+    return {
+        "domain": domain,
+        "scenario_id": scenario_id,
+        "controller": controller,
+        "controller_kinds": _controller_kinds(manifest),
+        "primary_metric": metric,
+    }
+
+
+_NO_OBSERVATIONS = "this run was not recorded with observations"
+
+
+def _read_views(run_dir: Path, tick: int | None) -> dict[str, Any]:
+    """What each seat was shown, exactly as recorded in ``observations.ndjson``.
+
+    Never reconstructs a view from world state: a run without the file reports
+    ``available: false``. The recorded model input (``rendered``) is not served.
+    """
+    path = run_dir / "observations.ndjson"
+    if not path.is_file():
+        return {"available": False, "reason": _NO_OBSERVATIONS, "ticks": {}}
+    ticks: dict[str, dict[str, Any]] = {}
+    recorded: set[int] = set()
+    with path.open(encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            row_tick = int(row["tick"])
+            recorded.add(row_tick)
+            if tick is not None and row_tick != tick:
+                continue
+            ticks.setdefault(str(row_tick), {})[str(row["agent_id"])] = {
+                "role": row.get("role"),
+                "digest": row.get("digest"),
+                "observation": row.get("observation"),
+            }
+    return {
+        "available": True,
+        "ticks_recorded": sorted(recorded),
+        "omitted": ["rendered"],
+        "ticks": {k: dict(sorted(v.items())) for k, v in sorted(ticks.items(),
+                                                                 key=lambda kv: int(kv[0]))},
+    }
+
+
 def _scan_runs(runs_root: Path) -> list[dict[str, Any]]:
     """Scan runs_root for valid run directories, newest first.
 
@@ -464,6 +573,8 @@ def _scan_runs(runs_root: Path) -> list[dict[str, Any]]:
             # Branch metadata (only on counterfactual runs); the Compare tab reads
             # divergeTick from this list row to draw the DIVERGES marker.
             "counterfactual": manifest.get("counterfactual"),
+            # Additive domain-aware fields for the Recovery view.
+            **_recovery_fields(manifest),
         }
         results.append((run_id.startswith("live-"), mtime, result))
 
@@ -1354,6 +1465,45 @@ def create_app(
             "worlds": worlds_page,
             "total": total,
         })
+
+    # ------------------------------------------------------------------
+    # GET /api/runs/{run_id}/evidence  (Recovery view)
+    # ------------------------------------------------------------------
+
+    @app.get("/api/runs/{run_id}/evidence")
+    async def run_evidence(run_id: str) -> JSONResponse:
+        from aftershock.evidence import export_run
+
+        run_dir = _validate_run_id(run_id, runs_root)
+        # Fixed messages: the underlying errors name the absolute run directory.
+        if not (run_dir / "run.json").is_file():
+            raise HTTPException(status_code=422, detail="not a readable run: no run.json")
+        if not (run_dir / "ticks.ndjson").is_file():
+            raise HTTPException(status_code=422, detail="not a readable run: no ticks.ndjson")
+        try:
+            export = await run_in_threadpool(export_run, run_dir, include_index=False)
+        except Exception:  # noqa: BLE001 — never leak paths or internals
+            logger.exception("evidence export failed for %s", run_id)
+            raise HTTPException(
+                status_code=422,
+                detail="not a readable run: evidence could not be derived from its files",
+            ) from None
+        return JSONResponse(export)
+
+    # ------------------------------------------------------------------
+    # GET /api/runs/{run_id}/views  (Recovery view: what each seat was shown)
+    # ------------------------------------------------------------------
+
+    @app.get("/api/runs/{run_id}/views")
+    async def run_views(run_id: str, tick: int | None = None) -> JSONResponse:
+        run_dir = _validate_run_id(run_id, runs_root)
+        try:
+            views = await run_in_threadpool(_read_views, run_dir, tick)
+        except Exception:  # noqa: BLE001 — never leak paths or internals
+            raise HTTPException(
+                status_code=422, detail="observations.ndjson is not readable",
+            ) from None
+        return JSONResponse(views)
 
     # ------------------------------------------------------------------
     # GET /api/bench
