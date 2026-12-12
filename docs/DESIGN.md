@@ -733,12 +733,12 @@ out: runs/bench
 ```
 
 ```python
-def run_bench(manifest: dict, provider: Provider | None,
-              out_dir: Path) -> BenchResult
-    # Runs each (arm, seed) cell sequentially via build_arm + Engine.
-    # Resume: a cell whose <out>/<arm>-seed<seed>/summary.json exists is skipped
-    # (deleted dir = rerun); each cell writes its full NDJSON run dir + summary.json
-    # {arm, seed, ticks_run, scores, cost, wall_s, models}.
+def run_bench(manifest: dict, provider: Provider | None, out_dir: Path, ...,
+              *, protocol: str = "current", on_conflict: str = "error") -> list[dict]
+    # Runs each (arm, seed) cell sequentially via build_arm + Engine (verified resume
+    # below); each cell writes its full NDJSON run dir + summary.json
+    # {arm, seed, ticks_requested, ticks_run, scores, cost, wall_s, models,
+    #  world_digest, config_fingerprint, protocol_version}.
 def aggregate(cells: list[dict]) -> dict
     # per-arm: n, mean & sample-sd of lives_saved, lives_lost, missions_resolved,
     # missions_failed, cost_usd, wall_s; lives_per_dollar = mean_lives/mean_cost
@@ -750,9 +750,67 @@ Cell summaries also carry `"tick_accounting_version"` next to `ticks_run` (absen
 old `last_tick + 1` value).
 
 CLI: `aftershock bench [--manifest PATH] [--arms a,b] [--seeds 1,2] [--ticks N]
-[--out DIR] [--fresh]` — flags override the manifest; prints the markdown tables and
-writes `results.json` + `RESULTS.md` to the out dir. LLM arms requested without
-`DASHSCOPE_API_KEY` ⇒ the friendly exit-2 hint before any cell runs.
+[--out DIR] [--fresh] [--protocol current|legacy] [--overwrite-mismatched]` — flags
+override the manifest; prints the markdown tables and writes `results.json` +
+`RESULTS.md` to the out dir. LLM arms requested without `DASHSCOPE_API_KEY` ⇒ the
+friendly exit-2 hint before any cell runs. `aftershock ablation` takes the same
+`--protocol` and `--overwrite-mismatched`.
+
+**Protocol.** `--protocol` (default `current`) is passed to both `build_arm`
+(`protocol=policy.version`: prompts, tool schemas, adapters) and `Engine(protocol=policy)`,
+recorded as `protocol_version` in each cell's run.json and summary.json, and is part of
+the fingerprint. Reproducing a published 2026 result requires `--protocol legacy`.
+
+#### Effective configuration and fingerprint (`src/aftershock/fingerprint.py`)
+
+Every bench, ablation and repeat-seed cell (and every `runner.run_domain` run) records
+at creation, in run.json, `effective_config` — the fully resolved configuration — and
+`config_fingerprint`, the SHA-256 of its canonical JSON; the fingerprint is repeated in
+summary.json. The configuration is built from an explicit allowlist:
+
+| key | contents |
+|---|---|
+| `code` | `sha256` over the installed package's `*.py`/`*.yaml` (sorted relative paths; no git needed); `git_sha`/`dirty` when available — informational, excluded from the hash |
+| `domain`, `scenario` | domain id + version; scenario pack id (+digest) or the synthetic generator name |
+| `arm`, `controllers`, `prompts` | controller set; per agent the resolved class and kind (`scripted`/`llm`/`gated` with its wrappers and their ticks), and for LLM agents the model id, system-prompt SHA-256 (doctrine, contract and lessons included), tool-schema SHA-256, provider host label and protocol |
+| `provider` | host label only (`dashscope-intl`, `openrouter`, `mock`, …) and the call timeout |
+| `resources`, `playbook`, `flags` | resolved pool sizes; doctrine file SHA-256 + enabled; `society_tools`, `seed_sampler`, `contract_trim`, `doctrine`, `role_models`, intervention spec |
+| `protocol`, `scoring`, `budget` | protocol version; scorer version ids; ticks requested + agent timeout |
+| `seed`, `replicate`, `options` | engine seed; replicate index (repeat-seed cells); domain options |
+
+Environment variables, API keys, tokens, endpoint URLs and absolute paths never enter
+it: `effective_config` refuses secret-like keys, URLs and absolute paths. The output
+directory, run id, wall-clock and run order are not part of it.
+
+#### Verified resume and the conflict policy
+
+`cell_state(cell_dir, expected_fingerprint)` classifies an existing cell:
+
+| state | meaning | action |
+|---|---|---|
+| `absent` | no directory, or an empty one | run |
+| `complete` | finalized (`ticks_completed`), our fingerprint, `verify_run_files` clean, summary parses with our fingerprint, summary `world_digest` = last recorded tick's digest | **reuse** (the engine does not run) |
+| `partial` | our fingerprint, but not finalized or files inconsistent | clear and re-run |
+| `corrupt` | unparseable run.json/summary.json, our fingerprint recoverable | clear and re-run |
+| `mismatch` | a different fingerprint (any setting, the tick budget or the code changed) | raise `CellConflictError` |
+| `legacy` | no fingerprint anywhere — a pre-fingerprint (archived) cell, or a damaged cell whose provenance cannot be established | raise `CellConflictError` |
+
+Only `complete` is ever reused. `CellConflictError` names the directory and the
+differing top-level configuration keys; archived evidence directories are legacy cells
+and are never overwritten implicitly. `on_conflict="rerun"` (CLI
+`--overwrite-mismatched`) replaces a `mismatch`/`legacy` cell instead. The arm is
+built before the check (cheap: no engine run, no provider call) so its prompts and
+controllers can be fingerprinted. The same kernel serves `run_bench`, both ablation
+kinds and `run_repeat_seeds`.
+
+#### Run-id collision guards
+
+`Recorder(..., exist_ok=False)` raises `FileExistsError` instead of truncating a
+directory that already holds a run.json; the bench cell path (after the resume check)
+and `run_counterfactual` use it. Counterfactual run ids are
+`…-cf-{kind}[-{target}]-at{N}[-r{k}]-{hash}` (`town.counterfactual.counterfactual_tag`;
+the hash covers kind, target, tick, params and replicate), so two branches of one
+baseline never share a directory; repeat-seed cells are `{arm}-seed{seed}-r{k}`.
 
 ### Engine: rejection memory
 
