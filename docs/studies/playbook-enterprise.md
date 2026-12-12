@@ -313,8 +313,8 @@ log are identical, and every previously recorded value of every run is
 unchanged. Only the shape of `made_with` changed. The recorded bundle was
 regenerated and is marked study version 4.
 
-**5. Decision records must be the decisions — 2026-12-12, after a second
-follow-up.** What was known: every result as recorded under amendment 4. Nothing
+**5. Decision records: form, and consistency with the tick records —
+2026-12-12, after a second follow-up.** What was known: every result as recorded under amendment 4. Nothing
 in the design, the predictions or the analysis changed, and the recorded result
 file is unchanged, byte for byte.
 
@@ -335,9 +335,16 @@ entries, and identical placeholders in every run never diverge.
    recorded study the two agree on all 720 pairs: 336 identical in both, 384
    different in both.
 
-What this does not do: a gate reads the rows the study measured in the same
-process. A row forged consistently in every field is beyond any gate;
-`--compare` regenerates every run from the code.
+What G6 establishes, and what it does not. It checks the *form* of the decision
+records and their *consistency* with the tick records: which runs agree, and
+where two runs first differ. It does not establish where the records came from.
+The digests are computed by `measure` from each run's tick file and G6 does not
+recompute them, so any relabelling that keeps equal records equal and different
+records different (hashing every digest again, for instance) passes exactly as
+the originals do. Provenance is the job of `--compare`, which regenerates every
+run from the code and compares the whole result document, and of `resimulate`
+for a single run. A gate reads the rows the study measured in the same process;
+it is a check on the study's own runs, not on a result file someone has edited.
 
 **Effect on the recorded results.** None: all 393 runs were re-run and the
 result file and the registry log are identical to the recorded ones (study

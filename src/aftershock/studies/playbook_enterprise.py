@@ -328,9 +328,11 @@ def required_options(row: dict[str, Any]) -> dict[str, Any]:
 def decision_evidence_problem(row: dict[str, Any]) -> str | None:
     """Why a run's decision evidence cannot be compared (None when it can).
 
-    One record per recorded tick, each the 16-character digest ``measure`` writes;
-    approvals as ``[tick, route]``; and the digest of the tick records they are
-    checked against.
+    One record per recorded tick, each in the form of the 16-character digest
+    ``measure`` writes; approvals as ``[tick, route]``; and the digest of the tick
+    records they are checked against. This is a check of form. It does not show that
+    a digest was computed from the run's ticks: the gates work on measured rows and
+    do not reread the files (``--compare`` regenerates them).
     """
     ticks = row.get("ticks")
     trace = row.get("decision_trace")
@@ -488,6 +490,8 @@ def check_gates(rows: list[dict[str, Any]],
                 # Same fixture, same silences: two runs of a group can differ only
                 # through what the seats decided. Decision records that agree while the
                 # tick records differ (or the reverse) are not the records of these runs.
+                # This holds the equality structure of the records to that of the ticks;
+                # it is not a proof of where each digest came from.
                 same_decisions = a["decision_trace"] == b["decision_trace"]
                 same_records = (a["ticks_digest_except_observations"]
                                 == b["ticks_digest_except_observations"])
@@ -1059,7 +1063,9 @@ def render_markdown(result: dict[str, Any]) -> str:
                   "compare in the form a measured run records it. G6 first requires one "
                   "well-formed decision record per tick of every run it compares, and "
                   "that two runs' decision records agree exactly when their tick records "
-                  "do. A gate that made no check has not passed."]
+                  "do (form and consistency; it does not recompute the records from the "
+                  "tick files, which is what `--compare` does). A gate that made no "
+                  "check has not passed."]
     if result["analysis"] is None:
         lines += ["", "**A validity gate failed. Outcomes, predictions and the revision cycle "
                       "are not reported; the affected runs are invalid until the cause is "

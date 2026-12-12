@@ -374,7 +374,8 @@ that made none has failed. Every value a gate compares must be in the form a
 measured run records it: two missing digests are not two equal runs. The playbook
 study's decision gate (G6) requires one well-formed decision record per tick of
 every run, and that two runs' decision records agree exactly when their tick
-records do. The Town study
+records do: a check of form and consistency, not of where the records came from.
+The Town study
 evaluates its gates over the planned seeds and arms, so a missing run is an
 error rather than a pass, lists every check it made, and fails any gate that
 made none.
