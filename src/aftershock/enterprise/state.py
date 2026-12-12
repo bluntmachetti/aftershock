@@ -205,7 +205,7 @@ def new_world(
                         tuple(spec["qualified"]), 0)
     if scenario in C.INTEGRITY_SCENARIOS:
         incident = "integrity"
-    elif scenario == C.SCENARIO_OUTAGE:
+    elif scenario in C.OUTAGE_SCENARIOS:
         incident = "outage"
     else:
         incident = "none"

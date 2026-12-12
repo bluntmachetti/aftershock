@@ -3,7 +3,11 @@
 Scenarios: ``healthy`` (listed first; the undisrupted reference world),
 ``integrity-shared`` (the default for experiments,
 ``constants.EXPERIMENT_DEFAULT_SCENARIO``), ``integrity-independent`` and
-``routine-outage``. Runs are meant to use ``ticks=40`` (the fixture horizon);
+``routine-outage``, plus the long-outage variants ``integrity-shared-long``,
+``integrity-independent-long`` and ``routine-outage-long`` (identical fixtures
+except a ``LONG_RESTORE_TICKS`` primary restore; added after the fast-restore
+variants sat at the ceiling for every safe policy).
+Runs are meant to use ``ticks=40`` (the fixture horizon);
 outcomes are always judged at that horizon.
 """
 
@@ -146,6 +150,10 @@ class EnterpriseDomain:
             manifest={
                 "fixture": {
                     "version": C.FIXTURE_VERSION, "horizon": C.HORIZON,
+                    "base_scenario": C.base_scenario(scenario),
+                    "restore_ticks": next(
+                        (w["required_ticks"] for w in fixture["work_items"]
+                         if w["id"] == C.ITEM_RESTORE_PRIMARY), None),
                     "file": "fixture.json", "receipts_file": RECEIPTS_FILE,
                 },
                 "experiment_default_scenario": C.EXPERIMENT_DEFAULT_SCENARIO,

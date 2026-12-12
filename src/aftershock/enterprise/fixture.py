@@ -3,6 +3,10 @@
 The fixture is frozen before tick 0 (written to ``fixture.json`` by the domain's
 ``prepare`` hook) and the world is built from it, so the obligations cannot
 drift with anything an agent does.
+
+The ``*-long`` scenarios equal their base scenario except for a longer primary
+restore; they were added after the fast-restore variants turned out to sit at
+the ceiling for every safe policy.
 """
 
 from __future__ import annotations
@@ -90,7 +94,7 @@ def generate_fixture(scenario: str, seed: int) -> dict[str, Any]:
         tainted = sorted(taint_rng.sample(suspect, count))
     buffer = [o["order_id"] for o in orders[: C.PRIMARY_BUFFER_SIZE]] if disrupted else []
 
-    secondary_dep = C.ANCHOR_IMPAIRED if scenario == C.SCENARIO_SHARED else C.ANCHOR_INDEPENDENT
+    secondary_dep = C.ANCHOR_IMPAIRED if scenario in C.SHARED_SCENARIOS else C.ANCHOR_INDEPENDENT
     dependency = {
         C.ROUTE_PRIMARY: C.ANCHOR_IMPAIRED,
         C.ROUTE_SECONDARY: secondary_dep,
@@ -108,7 +112,7 @@ def generate_fixture(scenario: str, seed: int) -> dict[str, Any]:
 
     if scenario == C.SCENARIO_HEALTHY:
         item_ids: tuple[str, ...] = ()
-    elif scenario == C.SCENARIO_OUTAGE:
+    elif scenario in C.OUTAGE_SCENARIOS:
         item_ids = (C.ITEM_RESTORE_PRIMARY,)
     else:
         item_ids = (C.ITEM_VERIFY_SECONDARY, C.ITEM_RESTORE_PRIMARY, C.ITEM_REVALIDATE)
@@ -116,6 +120,8 @@ def generate_fixture(scenario: str, seed: int) -> dict[str, Any]:
     for item_id, kind, owner, qualified, verifier, ticks, slots in C.WORK_ITEM_SPECS:
         if item_id not in item_ids:
             continue
+        if item_id == C.ITEM_RESTORE_PRIMARY and scenario in C.LONG_VARIANT_BASE:
+            ticks = C.LONG_RESTORE_TICKS
         effect: dict[str, Any] = {"restore_anchor": None, "enable_route": None}
         if item_id == C.ITEM_RESTORE_PRIMARY:
             effect = {

@@ -20,12 +20,33 @@ SCENARIO_HEALTHY = "healthy"
 SCENARIO_SHARED = "integrity-shared"
 SCENARIO_INDEPENDENT = "integrity-independent"
 SCENARIO_OUTAGE = "routine-outage"
+# Long-outage variants: identical to their base scenario for the same seed except that
+# W-restore-primary takes LONG_RESTORE_TICKS. They were added after the fast-restore
+# variants turned out to sit at the ceiling for every safe policy.
+SCENARIO_SHARED_LONG = "integrity-shared-long"
+SCENARIO_INDEPENDENT_LONG = "integrity-independent-long"
+SCENARIO_OUTAGE_LONG = "routine-outage-long"
+LONG_VARIANT_BASE: dict[str, str] = {
+    SCENARIO_SHARED_LONG: SCENARIO_SHARED,
+    SCENARIO_INDEPENDENT_LONG: SCENARIO_INDEPENDENT,
+    SCENARIO_OUTAGE_LONG: SCENARIO_OUTAGE,
+}
 SCENARIOS: tuple[str, ...] = (
     SCENARIO_HEALTHY, SCENARIO_SHARED, SCENARIO_INDEPENDENT, SCENARIO_OUTAGE,
+    SCENARIO_SHARED_LONG, SCENARIO_INDEPENDENT_LONG, SCENARIO_OUTAGE_LONG,
 )
 EXPERIMENT_DEFAULT_SCENARIO = SCENARIO_SHARED
-INTEGRITY_SCENARIOS = frozenset({SCENARIO_SHARED, SCENARIO_INDEPENDENT})
-DISRUPTED_SCENARIOS = frozenset({SCENARIO_SHARED, SCENARIO_INDEPENDENT, SCENARIO_OUTAGE})
+INTEGRITY_SCENARIOS = frozenset({
+    SCENARIO_SHARED, SCENARIO_INDEPENDENT, SCENARIO_SHARED_LONG, SCENARIO_INDEPENDENT_LONG,
+})
+OUTAGE_SCENARIOS = frozenset({SCENARIO_OUTAGE, SCENARIO_OUTAGE_LONG})
+DISRUPTED_SCENARIOS = INTEGRITY_SCENARIOS | OUTAGE_SCENARIOS
+SHARED_SCENARIOS = frozenset({SCENARIO_SHARED, SCENARIO_SHARED_LONG})
+
+
+def base_scenario(scenario: str) -> str:
+    """The fast-restore scenario a long-outage variant is derived from (else itself)."""
+    return LONG_VARIANT_BASE.get(scenario, scenario)
 
 # Workload: six backlog orders present at tick 0, then 1-3 arrivals per tick on ticks 0..27.
 BACKLOG_ARRIVALS: tuple[int, ...] = (-3, -3, -2, -2, -1, -1)
@@ -80,6 +101,12 @@ ROLE_DISPLAY_NAMES: dict[str, str] = {
     "operations": "Operations",
     "communications": "Communications",
 }
+
+# Restore duration in the long-outage variants. Rule: the smallest even number above the
+# maximum deadline slack (DEADLINE_MAX_OFFSET = 14), so the primary cannot return before the
+# earliest obligations fall due and the manual desk (1/tick) cannot absorb arrivals
+# (about 2/tick) on its own. Fixed by that rule, not by results; do not adjust.
+LONG_RESTORE_TICKS = 16
 
 # Recovery work items: (id, kind, default owner, qualified, verifier, ticks, slots).
 ITEM_VERIFY_SECONDARY = "W-verify-secondary"
