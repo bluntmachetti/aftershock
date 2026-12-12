@@ -116,7 +116,7 @@ def run_domain(
 
     setup = dom.build(
         scenario=scenario, controller=controller, seed=seed, provider=provider,
-        options=options,
+        options=options, protocol=policy.version,
     )
     timeout_s = agent_timeout_s if agent_timeout_s is not None else setup.default_timeout_s
     config = effective_config(

@@ -25,6 +25,7 @@ from aftershock.kernel.agents import Agent
 from aftershock.kernel.protocol import Observation
 from aftershock.kernel.registry import DecisionRegistry
 from aftershock.kernel.roles import RoleSpec
+from aftershock.kernel.versions import PROTOCOL_CURRENT
 
 DEFAULT_DOMAIN = "town"
 
@@ -114,8 +115,14 @@ class Domain(Protocol):
         seed: int,
         provider: Any | None = None,
         options: dict[str, Any] | None = None,
+        protocol: str = PROTOCOL_CURRENT,
     ) -> DomainSetup:
-        """Construct the world, society, agents, registry, roles and resolver."""
+        """Construct the world, society, agents, registry, roles and resolver.
+
+        ``protocol`` is the society protocol version the run will be executed
+        under; a domain with model-backed seats builds their prompts and schemas
+        for it. Scripted-only domains may ignore it.
+        """
         ...
 
     def metrics(self) -> tuple[MetricSpec, ...]:

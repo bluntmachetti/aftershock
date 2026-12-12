@@ -113,7 +113,10 @@ class _CounterDomain:
         if unknown:
             raise ValueError(f"unknown options: {sorted(unknown)}")
 
-    def build(self, *, scenario, controller, seed, provider=None, options=None) -> DomainSetup:
+    def build(
+        self, *, scenario, controller, seed, provider=None, options=None, protocol=""
+    ) -> DomainSetup:
+        self.built_for_protocol = protocol
         world = _World(target=3 if scenario == "short" else 1000)
         registry = DecisionRegistry()
         registry.register(_Increment())
@@ -168,6 +171,11 @@ class _CounterDomain:
 @pytest.fixture(autouse=True)
 def _registered() -> None:
     register_domain(_CounterDomain())
+
+
+def test_domain_is_told_which_protocol_the_run_uses(tmp_path: Path) -> None:
+    run_domain(domain="counter-test", seed=5, ticks=2, out_dir=tmp_path, protocol="legacy")
+    assert get_domain("counter-test").built_for_protocol == "society-protocol/1"
 
 
 def test_registry_lists_and_resolves_domains() -> None:
