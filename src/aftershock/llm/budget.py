@@ -1,27 +1,50 @@
 """Explicit spending limits for model calls, an abort file, and a run stopper.
 
 :class:`BudgetedProvider` wraps any :class:`~aftershock.llm.provider.Provider` and
-refuses a call, before it is made, when
+refuses a call, before it is sent, when
 
 - the model has no known price (:class:`UnpricedModel`) — an unpriced call can never
   be made through this wrapper, so a cost total is never silently incomplete;
 - the abort file exists (:class:`RunAborted`);
-- the call budget is spent, or the next call could push the spend past a limit
+- spending has already been stopped, the call budget is spent, the prompt is too
+  long for the per-call bound, or the call could push the spend past a limit
   (:class:`BudgetExceeded`).
 
-**Pre-call projection.** The wrapper cannot know a call's cost in advance, so it
-assumes the worst: one call uses at most ``max_tokens_per_call`` tokens (prompt plus
-completion), all billed at the model's higher per-token price. A call is refused
-when ``spent_usd + reserved_usd + worst_case_cost_of_one_call > max_usd`` (and the
-same for tokens when a token limit is set). ``reserved_usd`` is the worst case of
-calls still in flight, so concurrent seats cannot all pass the check at once. The
-bound is an assumption the caller makes, not something the endpoint enforces: when
-a finished call reports more tokens than the bound, the budget records the
-violation and refuses every later call.
+The wrapper fails closed:
 
-A call is counted when it starts, so a call that fails, times out or is cancelled
-still uses up one unit of the call budget. Its tokens are unknown and are not
-billed; :meth:`BudgetedProvider.report` counts such calls separately.
+**One call in flight.** The budget check, the call and the booking of its usage are
+one critical section, held under an ``asyncio.Lock``. Seats that call at the same
+time wait their turn (lock acquisition is first come, first served, so a
+deterministic caller gets a deterministic order), and every check sees the spend of
+every earlier call.
+
+**A bound on every call before it is sent.** The output is capped: the wrapped
+provider is passed ``max_output_tokens`` on every call (the configured cap, or, when
+none is configured, the room the prompt leaves under ``max_tokens_per_call``). The
+input is bounded by :func:`input_token_bound`: the UTF-8 byte length of the system
+prompt, the user prompt and the serialized tools, plus a fixed allowance per message
+for the chat template. The rule rests on one assumption about the endpoint: its
+tokenizer is a byte-level BPE (as Qwen's is), in which every token covers at least
+one byte of the text, so a text of ``n`` bytes is at most ``n`` tokens. A call whose
+input bound plus output cap exceeds ``max_tokens_per_call`` is refused without being
+sent. The call then reserves ``price(input bound, output cap)`` and is refused when
+``spent + reservation`` would exceed the USD limit (or, when a token limit is set,
+``tokens used + max_tokens_per_call`` would exceed it).
+
+**Unknown usage is charged in full.** A call that raises (any exception, including
+cancellation by a timeout) or returns no usage, or usage of zero prompt and zero
+completion tokens, is booked at its full reservation (and ``max_tokens_per_call``
+tokens), reported separately, and stops spending (:data:`STOP_UNKNOWN_USAGE`). The
+original exception is re-raised after booking.
+
+**Residual.** A call that reports more tokens than its bound (an endpoint that
+ignored the output cap, or a tokenizer the byte rule does not hold for) is booked
+at its reported usage and stops spending (:data:`STOP_BOUND`). Because only one call
+is ever in flight, the spend can then exceed the USD limit by at most that one
+call's excess over its reservation.
+
+A call is counted when it is sent, so a call that fails, times out or is cancelled
+still uses up one unit of the call budget.
 
 :func:`abort_when_exhausted` returns a tick listener for
 :func:`aftershock.runner.run_domain` that stops the run at the end of the tick in
@@ -34,6 +57,8 @@ marker, so :func:`aftershock.validity.assess_run` reports it as not valid.
 
 from __future__ import annotations
 
+import asyncio
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,7 +71,35 @@ STOP_USD = "USD budget spent"
 STOP_TOKENS = "token budget spent"
 STOP_ABORT_FILE = "abort file present"
 STOP_UNPRICED = "unpriced model refused"
-STOP_BOUND = "a call used more tokens than max_tokens_per_call"
+STOP_BOUND = "a call used more tokens than its pre-dispatch bound"
+STOP_UNKNOWN_USAGE = "a call ended with unknown usage; charged at its reservation"
+STOP_PROMPT_TOO_LONG = "a prompt's token bound plus the output cap exceeds max_tokens_per_call"
+
+# Chat-template allowance per message (role markers, separators); three messages are
+# counted: system, user, and the assistant turn the template opens for the reply.
+MESSAGE_OVERHEAD_TOKENS = 16
+TEMPLATE_MESSAGES = 3
+# Allowance for the text a chat template wraps around tool definitions.
+TOOLS_OVERHEAD_TOKENS = 512
+
+
+def input_token_bound(system: str, user: str, tools: list[dict] | None = None) -> int:
+    """An upper bound on the prompt tokens of one chat call, computed before it is sent.
+
+    UTF-8 bytes of the system and user text, plus the serialized tools (the longer
+    of the ASCII-escaped and the raw UTF-8 JSON forms, indented, so the bound holds
+    whichever form a template uses) and :data:`TOOLS_OVERHEAD_TOKENS`, plus
+    :data:`MESSAGE_OVERHEAD_TOKENS` for each of :data:`TEMPLATE_MESSAGES` messages.
+    Valid for byte-level BPE tokenizers, where every token covers at least one byte.
+    """
+    n = len(system.encode("utf-8")) + len(user.encode("utf-8"))
+    n += TEMPLATE_MESSAGES * MESSAGE_OVERHEAD_TOKENS
+    if tools:
+        n += TOOLS_OVERHEAD_TOKENS + max(
+            len(json.dumps(tools, indent=2, ensure_ascii=True).encode("utf-8")),
+            len(json.dumps(tools, indent=2, ensure_ascii=False).encode("utf-8")),
+        )
+    return n
 
 
 class BudgetExceeded(ProviderError):
@@ -117,16 +170,40 @@ def worst_case_call_usd(
     model: str,
     max_tokens_per_call: int,
     price_lookup: Callable[[str], tuple[float, float] | None] = price_of,
+    *,
+    max_output_tokens: int | None = None,
 ) -> float | None:
-    """Most one call can cost: every token billed at the higher price. None if unpriced."""
+    """Most the budget can charge for one call to ``model``. None if unpriced.
+
+    With ``max_output_tokens`` set, the call's input bound is at most
+    ``max_tokens_per_call - max_output_tokens`` tokens (a longer prompt is refused
+    before it is sent), so the most it can be charged is that many input tokens at
+    the input price plus the output cap at the output price. Without it, every token
+    is billed at the higher price, an upper bound for any split.
+    """
     prices = price_lookup(model)
     if prices is None:
         return None
-    return max_tokens_per_call * max(prices) / 1_000_000
+    if max_output_tokens is None:
+        return max_tokens_per_call * max(prices) / 1_000_000
+    return _price(prices, max_tokens_per_call - max_output_tokens, max_output_tokens)
+
+
+def _price(prices: tuple[float, float], prompt: int, completion: int) -> float:
+    return (prompt * prices[0] + completion * prices[1]) / 1_000_000
+
+
+def _positive_int(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and value > 0
 
 
 class BudgetedProvider:
-    """A :class:`Provider` that enforces a :class:`Budget` and an abort file."""
+    """A :class:`Provider` that enforces a :class:`Budget` and an abort file, fail closed.
+
+    ``max_output_tokens`` is the output cap passed to the wrapped provider on every
+    call; it must leave room for a prompt under ``max_tokens_per_call``. When it is
+    None the cap of each call is the room its prompt leaves.
+    """
 
     def __init__(
         self,
@@ -134,30 +211,36 @@ class BudgetedProvider:
         budget: Budget,
         *,
         max_tokens_per_call: int,
+        max_output_tokens: int | None = None,
         price_of: Callable[[str], tuple[float, float] | None] = price_of,
         abort_file: Path | None = None,
     ) -> None:
-        if (
-            isinstance(max_tokens_per_call, bool)
-            or not isinstance(max_tokens_per_call, int)
-            or max_tokens_per_call <= 0
-        ):
+        if not _positive_int(max_tokens_per_call):
             raise ValueError("max_tokens_per_call must be a positive integer")
+        if max_output_tokens is not None and (
+            not _positive_int(max_output_tokens) or max_output_tokens >= max_tokens_per_call
+        ):
+            raise ValueError(
+                "max_output_tokens must be a positive integer below max_tokens_per_call")
         self._inner = inner
         self.budget = budget
         self.max_tokens_per_call = max_tokens_per_call
+        self.max_output_tokens = max_output_tokens
         self._price_of = price_of
         self.abort_file = Path(abort_file) if abort_file is not None else None
         self.calls = 0
         self.calls_without_usage = 0
         self.prompt_tokens = 0
         self.completion_tokens = 0
+        self.assumed_tokens = 0
         self.spent_usd = 0.0
-        self._reserved_usd = 0.0
-        self._reserved_tokens = 0
+        self.assumed_usd = 0.0
         self.refused = 0
         self.stop_reason: str | None = None
         self.by_model: dict[str, dict[str, Any]] = {}
+        # One lock per event loop: a lock is bound to the loop it first waits in, and
+        # the pilot runs each cell in its own loop. Calls never span loops.
+        self._loop_lock: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
 
     @property
     def base_url(self) -> str:
@@ -173,7 +256,7 @@ class BudgetedProvider:
 
     @property
     def total_tokens(self) -> int:
-        return self.prompt_tokens + self.completion_tokens
+        return self.prompt_tokens + self.completion_tokens + self.assumed_tokens
 
     def abort_requested(self) -> bool:
         return self.abort_file is not None and self.abort_file.exists()
@@ -186,6 +269,12 @@ class BudgetedProvider:
         self.refused += 1
         self._stop(reason)
         return exc_type(f"{reason}: {detail}")
+
+    def _lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._loop_lock is None or self._loop_lock[0] is not loop:
+            self._loop_lock = (loop, asyncio.Lock())
+        return self._loop_lock[1]
 
     def exhausted(self) -> str | None:
         """Why no further call can be made, or None while one still could be."""
@@ -214,8 +303,37 @@ class BudgetedProvider:
         tool_choice: str | None = None,
         seed: int | None = None,
     ) -> ChatResult:
-        worst = worst_case_call_usd(model, self.max_tokens_per_call, self._price_of)
-        if worst is None:
+        async with self._lock():
+            prices, input_bound, output_cap, reservation = self._admit(
+                model, system, user, tools)
+            self.calls += 1
+            try:
+                result = await self._inner.chat(
+                    model=model, system=system, user=user, temperature=temperature,
+                    json_mode=json_mode, tools=tools, tool_choice=tool_choice, seed=seed,
+                    max_output_tokens=output_cap,
+                )
+            except BaseException:
+                self._book_unknown(model, reservation)
+                raise
+            usage = getattr(result, "usage", None)
+            prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
+            completion = int(getattr(usage, "completion_tokens", 0) or 0)
+            if usage is None or min(prompt, completion) < 0 or prompt + completion == 0:
+                self._book_unknown(model, reservation)
+            else:
+                self._book(model, prices, prompt, completion)
+                if (prompt > input_bound or completion > output_cap
+                        or prompt + completion > self.max_tokens_per_call):
+                    self._stop(STOP_BOUND)
+            return result
+
+    def _admit(
+        self, model: str, system: str, user: str, tools: list[dict] | None
+    ) -> tuple[tuple[float, float], int, int, float]:
+        """Every pre-dispatch check; returns (prices, input bound, output cap, reservation)."""
+        prices = self._price_of(model)
+        if prices is None:
             raise self._refuse(UnpricedModel, STOP_UNPRICED, f"{model!r} has no known price")
         if self.abort_requested():
             raise self._refuse(RunAborted, STOP_ABORT_FILE, "no further model calls")
@@ -224,68 +342,79 @@ class BudgetedProvider:
         if self.calls >= self.budget.max_calls:
             raise self._refuse(
                 BudgetExceeded, STOP_CALLS, f"{self.calls} of {self.budget.max_calls} calls used")
-        if self.spent_usd + self._reserved_usd + worst > self.budget.max_usd:
+        input_bound = input_token_bound(system, user, tools)
+        output_cap = (self.max_output_tokens if self.max_output_tokens is not None
+                      else self.max_tokens_per_call - input_bound)
+        if output_cap <= 0 or input_bound + output_cap > self.max_tokens_per_call:
+            raise self._refuse(
+                BudgetExceeded, STOP_PROMPT_TOO_LONG,
+                f"input bound {input_bound} + output cap {max(output_cap, 0)} tokens "
+                f"exceeds max_tokens_per_call {self.max_tokens_per_call}")
+        reservation = _price(prices, input_bound, output_cap)
+        if self.spent_usd + reservation > self.budget.max_usd:
             raise self._refuse(
                 BudgetExceeded, STOP_USD,
-                f"spent ${self.spent_usd:.6f} + in flight ${self._reserved_usd:.6f} + worst "
-                f"case ${worst:.6f} for one call exceeds ${self.budget.max_usd:.6f}")
+                f"spent ${self.spent_usd:.6f} + worst case ${reservation:.6f} for this call "
+                f"(input bound {input_bound} + output cap {output_cap} tokens) exceeds "
+                f"${self.budget.max_usd:.6f}")
         limit = self.budget.max_total_tokens
-        if limit is not None and (
-            self.total_tokens + self._reserved_tokens + self.max_tokens_per_call > limit
-        ):
+        if limit is not None and self.total_tokens + self.max_tokens_per_call > limit:
             raise self._refuse(
                 BudgetExceeded, STOP_TOKENS,
-                f"{self.total_tokens} tokens used + {self._reserved_tokens} in flight + "
-                f"{self.max_tokens_per_call} for one call exceeds {limit}")
+                f"{self.total_tokens} tokens used + {self.max_tokens_per_call} for one call "
+                f"exceeds {limit}")
+        return prices, input_bound, output_cap, reservation
 
-        self.calls += 1
-        self._reserved_usd += worst
-        self._reserved_tokens += self.max_tokens_per_call
-        try:
-            result = await self._inner.chat(
-                model=model, system=system, user=user, temperature=temperature,
-                json_mode=json_mode, tools=tools, tool_choice=tool_choice, seed=seed,
-            )
-        except BaseException:
-            self.calls_without_usage += 1
-            raise
-        finally:
-            self._reserved_usd -= worst
-            self._reserved_tokens -= self.max_tokens_per_call
-        self._book(model, result)
-        return result
+    def _model_row(self, model: str) -> dict[str, Any]:
+        return self.by_model.setdefault(model, {
+            "calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "usd": 0.0,
+            "calls_without_usage": 0})
 
-    def _book(self, model: str, result: ChatResult) -> None:
-        usage = result.usage
-        prices = self._price_of(model) or (0.0, 0.0)
-        prompt = int(usage.prompt_tokens)
-        completion = int(usage.completion_tokens)
+    def _book(self, model: str, prices: tuple[float, float], prompt: int, completion: int
+              ) -> None:
         # Priced from this wrapper's own table, so the budget never depends on how
         # the wrapped provider prices (or fails to price) a call.
-        cost = (prompt * prices[0] + completion * prices[1]) / 1_000_000
+        cost = _price(prices, prompt, completion)
         self.prompt_tokens += prompt
         self.completion_tokens += completion
         self.spent_usd += cost
-        row = self.by_model.setdefault(
-            model, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "usd": 0.0})
+        row = self._model_row(model)
         row["calls"] += 1
         row["prompt_tokens"] += prompt
         row["completion_tokens"] += completion
         row["usd"] += cost
-        if prompt + completion > self.max_tokens_per_call:
-            self._stop(STOP_BOUND)
+
+    def _book_unknown(self, model: str, reservation: float) -> None:
+        """Charge a call whose usage is unknown at its full reservation, and stop."""
+        self.calls_without_usage += 1
+        self.assumed_tokens += self.max_tokens_per_call
+        self.assumed_usd += reservation
+        self.spent_usd += reservation
+        row = self._model_row(model)
+        row["calls"] += 1
+        row["calls_without_usage"] += 1
+        row["usd"] += reservation
+        self._stop(STOP_UNKNOWN_USAGE)
 
     def report(self) -> dict[str, Any]:
-        """Calls, tokens and USD spent, the limits, and why spending stopped (if it did)."""
+        """Calls, tokens and USD spent, the limits, and why spending stopped (if it did).
+
+        ``usd`` and ``total_tokens`` include what was charged for calls with unknown
+        usage, which ``usd_assumed_for_unknown_usage`` and
+        ``tokens_assumed_for_unknown_usage`` report on their own.
+        """
         return {
-            "limits": {**self.budget.to_dict(), "max_tokens_per_call": self.max_tokens_per_call},
+            "limits": {**self.budget.to_dict(), "max_tokens_per_call": self.max_tokens_per_call,
+                       "max_output_tokens": self.max_output_tokens},
             "calls": self.calls,
             "calls_without_usage": self.calls_without_usage,
             "refused_calls": self.refused,
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
+            "tokens_assumed_for_unknown_usage": self.assumed_tokens,
             "total_tokens": self.total_tokens,
             "usd": round(self.spent_usd, 8),
+            "usd_assumed_for_unknown_usage": round(self.assumed_usd, 8),
             "by_model": {
                 m: {**row, "usd": round(row["usd"], 8)} for m, row in sorted(self.by_model.items())
             },

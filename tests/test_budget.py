@@ -6,18 +6,23 @@ import asyncio
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 from aftershock.enterprise_llm import seat_factory
 from aftershock.enterprise_llm.probe import reference_probe_provider
 from aftershock.kernel.protocol import TokenUsage
 from aftershock.llm.budget import (
+    MESSAGE_OVERHEAD_TOKENS,
     STOP_ABORT_FILE,
     STOP_BOUND,
     STOP_CALLS,
+    STOP_PROMPT_TOO_LONG,
     STOP_TOKENS,
+    STOP_UNKNOWN_USAGE,
     STOP_UNPRICED,
     STOP_USD,
+    TOOLS_OVERHEAD_TOKENS,
     Budget,
     BudgetedProvider,
     BudgetExceeded,
@@ -25,9 +30,10 @@ from aftershock.llm.budget import (
     RunStopped,
     UnpricedModel,
     abort_when_exhausted,
+    input_token_bound,
     worst_case_call_usd,
 )
-from aftershock.llm.provider import ChatResult, ProviderError, price_of
+from aftershock.llm.provider import ChatResult, ProviderError, QwenProvider, price_of
 from aftershock.runner import run_domain
 from aftershock.validity import assess_run
 
@@ -39,9 +45,13 @@ def lookup(model: str) -> tuple[float, float] | None:
 
 
 class FakeProvider:
-    """Returns fixed usage; never touches the network."""
+    """Returns fixed usage; never touches the network.
 
-    def __init__(self, prompt: int = 100, completion: int = 50, fail: bool = False) -> None:
+    The default usage (50 prompt tokens) stays within the input bound of the short
+    prompts these tests send, as a real byte-level tokenizer's would.
+    """
+
+    def __init__(self, prompt: int = 50, completion: int = 75, fail: bool = False) -> None:
         self.prompt = prompt
         self.completion = completion
         self.fail = fail
@@ -133,6 +143,8 @@ def test_call_budget_is_enforced() -> None:
 def test_usd_projection_refuses_a_call_whose_worst_case_would_exceed_the_limit() -> None:
     # Worst case of one call: 1000 tokens at the higher price (2.0 / 1M) = $0.002.
     assert worst_case_call_usd("m", 1000, lookup) == pytest.approx(0.002)
+    # This call reserves 50 input-bound tokens at $1/M + a 950-token output cap at
+    # $2/M = $0.00195, which does not fit $0.0019.
     inner = FakeProvider()
     p = wrapped(inner, Budget(100, 0.0019, None))
     with pytest.raises(BudgetExceeded, match="worst case"):
@@ -142,27 +154,27 @@ def test_usd_projection_refuses_a_call_whose_worst_case_would_exceed_the_limit()
 
 
 def test_spend_is_booked_from_usage_and_stops_at_the_usd_limit() -> None:
-    # Each call: 100 * 1.0/1M + 50 * 2.0/1M = $0.0002 spent; worst case $0.002.
+    # Each call: 50 * 1.0/1M + 75 * 2.0/1M = $0.0002 spent; reservation $0.00195.
     inner = FakeProvider()
     p = wrapped(inner, Budget(100, 0.0029, None))
     call(p)
     call(p)
     call(p)
-    call(p)  # spent 0.0006 + worst 0.002 <= 0.0029 still fits
-    call(p)  # 0.0008 + 0.002 fits
+    call(p)  # spent 0.0006 + reservation 0.00195 <= 0.0029 still fits
+    call(p)  # 0.0008 + 0.00195 fits
     with pytest.raises(BudgetExceeded):
-        call(p)  # 0.0010 + 0.002 > 0.0029
+        call(p)  # 0.0010 + 0.00195 > 0.0029
     report = p.report()
     assert report["calls"] == 5
     assert report["usd"] == pytest.approx(0.001)
-    assert report["prompt_tokens"] == 500 and report["completion_tokens"] == 250
+    assert report["prompt_tokens"] == 250 and report["completion_tokens"] == 375
     assert report["by_model"]["m"]["calls"] == 5
     assert report["limits"] == {"max_calls": 100, "max_usd": 0.0029, "max_total_tokens": None,
-                                "max_tokens_per_call": 1000}
+                                "max_tokens_per_call": 1000, "max_output_tokens": None}
 
 
 def test_token_budget_projection() -> None:
-    inner = FakeProvider(prompt=100, completion=50)
+    inner = FakeProvider(prompt=50, completion=100)
     p = wrapped(inner, Budget(100, 100.0, 1100))
     call(p)  # 0 + 1000 <= 1100
     with pytest.raises(BudgetExceeded):
@@ -184,7 +196,7 @@ def test_abort_file_refuses_every_call(tmp_path: Path) -> None:
 
 
 def test_a_call_over_the_token_bound_stops_further_calls() -> None:
-    inner = FakeProvider(prompt=900, completion=200)  # 1100 > bound 1000
+    inner = FakeProvider(prompt=900, completion=200)  # over the input bound and over 1000
     p = wrapped(inner, Budget(10, 1.0, None))
     call(p)
     with pytest.raises(BudgetExceeded):
@@ -193,23 +205,24 @@ def test_a_call_over_the_token_bound_stops_further_calls() -> None:
     assert p.report()["stopped"] == STOP_BOUND
 
 
-def test_failed_calls_still_count_against_the_call_budget() -> None:
+def test_a_failed_call_counts_against_the_call_budget_and_stops_spending() -> None:
     inner = FakeProvider(fail=True)
     p = wrapped(inner, Budget(2, 1.0, None))
-    for _ in range(2):
-        with pytest.raises(ProviderError):
-            call(p)
+    with pytest.raises(ProviderError):
+        call(p)
     with pytest.raises(BudgetExceeded):
         call(p)
     report = p.report()
-    assert report["calls"] == 2 and report["calls_without_usage"] == 2
-    assert report["usd"] == 0.0
+    assert inner.calls == 1
+    assert report["calls"] == 1 and report["calls_without_usage"] == 1
+    assert report["usd"] == pytest.approx(0.00195)  # charged at its reservation
 
 
 def test_concurrent_calls_reserve_their_worst_case() -> None:
-    # Room for exactly one worst-case call: two concurrent calls cannot both start.
+    # Room for exactly one call: the first reserves $0.00195 and books $0.0002; the
+    # second is checked after that booking and $0.0002 + $0.00195 > $0.0021.
     inner = FakeProvider()
-    p = wrapped(inner, Budget(10, 0.003, None))
+    p = wrapped(inner, Budget(10, 0.0021, None))
 
     async def both() -> list[object]:
         return await asyncio.gather(
@@ -222,6 +235,234 @@ def test_concurrent_calls_reserve_their_worst_case() -> None:
     assert sum(isinstance(r, ChatResult) for r in results) == 1
     assert sum(isinstance(r, BudgetExceeded) for r in results) == 1
     assert inner.calls == 1
+
+
+# --- fail closed: one call in flight, unknown usage charged, pre-dispatch bound -----------
+
+
+class Recording:
+    """A stand-in that logs entry/exit, the kwargs it was sent, and returns fixed usage."""
+
+    def __init__(self, prompt: int = 50, completion: int = 50, usage: bool = True) -> None:
+        self.prompt = prompt
+        self.completion = completion
+        self.usage = usage
+        self.log: list[tuple[str, str]] = []
+        self.kwargs: list[dict] = []
+
+    async def chat(self, **kw: object) -> ChatResult:
+        user = str(kw["user"])
+        self.log.append(("enter", user))
+        self.kwargs.append(dict(kw))
+        for _ in range(3):
+            await asyncio.sleep(0)
+        self.log.append(("exit", user))
+        usage = TokenUsage(prompt_tokens=self.prompt, completion_tokens=self.completion,
+                           model=str(kw["model"])) if self.usage else None
+        return ChatResult(text="{}", usage=usage)  # type: ignore[arg-type]
+
+
+def gather_calls(p: BudgetedProvider, users: list[str]) -> list[object]:
+    async def run() -> list[object]:
+        return await asyncio.gather(
+            *[p.chat(model="m", system="s", user=u, temperature=0.0) for u in users],
+            return_exceptions=True,
+        )
+
+    return asyncio.run(run())
+
+
+# Input bound of system "s" + a one-byte user: 2 bytes + 3 messages x 16 tokens of overhead.
+SMALL_BOUND = 2 + 3 * MESSAGE_OVERHEAD_TOKENS
+
+
+def test_input_token_bound_counts_utf8_bytes_plus_message_overhead() -> None:
+    assert input_token_bound("s", "u") == SMALL_BOUND == 50
+    # "é" is one character but two UTF-8 bytes.
+    assert input_token_bound("", "é" * 10) == 20 + 3 * MESSAGE_OVERHEAD_TOKENS
+    tools = [{"type": "function", "function": {"name": "f"}}]
+    assert input_token_bound("s", "u", tools) > SMALL_BOUND + TOOLS_OVERHEAD_TOKENS
+
+
+def test_concurrent_oversized_calls_send_exactly_one_and_stop() -> None:
+    # Reservation per call: 50 input tokens at $1/M + 450 output-cap tokens at $2/M =
+    # $0.00095, so three calls would all fit $0.0035 at once. Each call reports
+    # 2000 + 4000 tokens = $0.010, far over its bound.
+    inner = Recording(prompt=2000, completion=4000)
+    p = wrapped(inner, Budget(10, 0.0035, None), max_tokens_per_call=500)
+    results = gather_calls(p, ["a", "b", "c"])
+    assert len(inner.kwargs) == 1
+    assert isinstance(results[0], ChatResult)
+    assert all(isinstance(r, BudgetExceeded) for r in results[1:])
+    report = p.report()
+    reservation = (SMALL_BOUND * 1.0 + 450 * 2.0) / 1_000_000
+    assert reservation == pytest.approx(0.00095)
+    assert report["usd"] == pytest.approx(0.010)
+    excess = 0.010 - reservation
+    assert report["usd"] <= 0.0035 + excess + 1e-12
+    assert report["stopped"] == STOP_BOUND
+    assert report["calls"] == 1 and report["refused_calls"] == 2
+
+
+def test_reviewer_probe_two_concurrent_calls_at_a_tiny_budget_send_at_most_one() -> None:
+    # Budget $0.002; two concurrent calls each reporting usage worth $0.010.
+    inner = Recording(prompt=2000, completion=4000)
+    p = wrapped(inner, Budget(10, 0.002, None), max_tokens_per_call=500)
+    results = gather_calls(p, ["a", "b"])
+    assert len(inner.kwargs) == 1
+    assert sum(isinstance(r, ChatResult) for r in results) == 1
+    assert p.report()["usd"] == pytest.approx(0.010)
+
+
+def test_concurrent_calls_are_sent_one_at_a_time_in_order() -> None:
+    inner = Recording()
+    p = wrapped(inner, Budget(10, 1.0, None))
+    results = gather_calls(p, ["a", "b", "c"])
+    assert all(isinstance(r, ChatResult) for r in results)
+    assert inner.log == [("enter", "a"), ("exit", "a"), ("enter", "b"), ("exit", "b"),
+                         ("enter", "c"), ("exit", "c")]
+
+
+def test_the_wrapper_works_across_event_loops_under_contention() -> None:
+    # The pilot runs one event loop per cell; the lock must not be bound to the first.
+    inner = Recording()
+    p = wrapped(inner, Budget(10, 1.0, None))
+    gather_calls(p, ["a", "b"])
+    gather_calls(p, ["c", "d"])
+    assert [u for e, u in inner.log if e == "enter"] == ["a", "b", "c", "d"]
+
+
+def test_a_raising_call_is_charged_at_its_reservation_and_stops() -> None:
+    inner = FakeProvider(fail=True)
+    p = wrapped(inner, Budget(10, 1.0, 100_000), max_output_tokens=300)
+    with pytest.raises(ProviderError, match="boom"):
+        call(p)
+    reservation = (SMALL_BOUND * 1.0 + 300 * 2.0) / 1_000_000
+    report = p.report()
+    assert report["usd"] == pytest.approx(reservation)
+    assert report["usd_assumed_for_unknown_usage"] == pytest.approx(reservation)
+    assert report["calls_without_usage"] == 1
+    assert report["tokens_assumed_for_unknown_usage"] == 1000
+    assert report["total_tokens"] == 1000
+    assert report["stopped"] == STOP_UNKNOWN_USAGE
+    with pytest.raises(BudgetExceeded):
+        call(p)
+    assert inner.calls == 1
+
+
+def test_a_cancelled_call_is_charged_at_its_reservation_and_stops() -> None:
+    class Hanging:
+        calls = 0
+
+        async def chat(self, **_: object) -> ChatResult:
+            Hanging.calls += 1
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    p = wrapped(Hanging(), Budget(10, 1.0, None))  # type: ignore[arg-type]
+
+    async def timed_out() -> None:
+        await asyncio.wait_for(p.chat(model="m", system="s", user="u", temperature=0.0), 0.01)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(timed_out())
+    assert p.report()["stopped"] == STOP_UNKNOWN_USAGE
+    assert p.report()["usd_assumed_for_unknown_usage"] > 0
+    with pytest.raises(BudgetExceeded):
+        call(p)
+    assert Hanging.calls == 1
+
+
+@pytest.mark.parametrize("inner", [FakeProvider(prompt=0, completion=0),
+                                   Recording(usage=False)])
+def test_missing_or_zero_usage_is_charged_at_the_reservation_and_stops(inner) -> None:
+    p = wrapped(inner, Budget(10, 1.0, None), max_output_tokens=300)
+    call(p)  # returns normally
+    reservation = (SMALL_BOUND * 1.0 + 300 * 2.0) / 1_000_000
+    report = p.report()
+    assert report["usd"] == pytest.approx(reservation)
+    assert report["usd_assumed_for_unknown_usage"] == pytest.approx(reservation)
+    assert report["calls_without_usage"] == 1
+    assert report["stopped"] == STOP_UNKNOWN_USAGE
+    with pytest.raises(BudgetExceeded):
+        call(p)
+
+
+def test_an_over_long_prompt_is_refused_before_it_is_sent() -> None:
+    inner = Recording()
+    p = wrapped(inner, Budget(10, 1.0, None), max_output_tokens=300)
+    # 1000 - 300 = 700 tokens of room; 330 two-byte characters + "s" + overhead = 709.
+    with pytest.raises(BudgetExceeded, match="exceeds max_tokens_per_call"):
+        asyncio.run(p.chat(model="m", system="s", user="é" * 330, temperature=0.0))
+    assert inner.kwargs == []
+    report = p.report()
+    assert report["calls"] == 0 and report["refused_calls"] == 1
+    assert report["stopped"] == STOP_PROMPT_TOO_LONG
+
+
+def test_the_output_cap_reaches_the_wrapped_provider_on_every_call() -> None:
+    inner = Recording()
+    p = wrapped(inner, Budget(10, 1.0, None), max_output_tokens=300)
+    for user in ("a", "bb", "ccc"):
+        asyncio.run(p.chat(model="m", system="s", user=user, temperature=0.0))
+    assert [kw["max_output_tokens"] for kw in inner.kwargs] == [300, 300, 300]
+    # Without an explicit cap, the cap is the room the prompt leaves.
+    inner = Recording()
+    p = wrapped(inner, Budget(10, 1.0, None))
+    call(p)
+    assert inner.kwargs[0]["max_output_tokens"] == 1000 - SMALL_BOUND
+
+
+def test_the_reservation_never_exceeds_the_planned_worst_case() -> None:
+    # A prompt that uses exactly the room the output cap leaves is charged the planned
+    # worst case, and that worst case is below "every token at the higher price".
+    inner = Recording(usage=False)
+    p = wrapped(inner, Budget(10, 1.0, None), max_output_tokens=300)
+    user = "x" * (700 - SMALL_BOUND + 1)
+    assert input_token_bound("s", user) == 700
+    asyncio.run(p.chat(model="m", system="s", user=user, temperature=0.0))
+    planned = worst_case_call_usd("m", 1000, lookup, max_output_tokens=300)
+    assert planned == pytest.approx((700 * 1.0 + 300 * 2.0) / 1_000_000)
+    assert p.report()["usd"] == pytest.approx(planned)
+    assert planned <= worst_case_call_usd("m", 1000, lookup)
+
+
+def test_max_output_tokens_must_fit_the_per_call_bound() -> None:
+    with pytest.raises(ValueError):
+        BudgetedProvider(FakeProvider(), Budget(1, 1.0, None), max_tokens_per_call=100,
+                         max_output_tokens=100)
+    with pytest.raises(ValueError):
+        BudgetedProvider(FakeProvider(), Budget(1, 1.0, None), max_tokens_per_call=100,
+                         max_output_tokens=0)
+
+
+def _body(max_output_tokens: int | None) -> dict:
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "{}"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}})
+
+    provider = QwenProvider(api_key="k", base_url="https://dashscope-intl.example/v1",
+                            transport=httpx.MockTransport(handler), max_retries=0)
+    kwargs = {} if max_output_tokens is None else {"max_output_tokens": max_output_tokens}
+    asyncio.run(provider.chat(model="qwen3.5-flash", system="sys", user="usr",
+                              temperature=0.3, seed=7, **kwargs))
+    return captured[0]
+
+
+def test_request_bodies_are_unchanged_without_an_output_cap() -> None:
+    expected = {
+        "model": "qwen3.5-flash",
+        "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "usr"}],
+        "temperature": 0.3, "seed": 7,
+        "response_format": {"type": "json_object"}, "enable_thinking": False,
+    }
+    assert _body(None) == expected
+    assert list(_body(None)) == list(expected)
+    assert _body(256) == {**expected, "max_tokens": 256}
 
 
 # --- the run stopper, end to end ------------------------------------------------------------
@@ -251,7 +492,7 @@ def test_exhausted_budget_stops_the_run_after_the_tick_and_leaves_it_incomplete(
     tmp_path: Path,
 ) -> None:
     probe = reference_probe_provider("peer")
-    budgeted = BudgetedProvider(probe, Budget(10, 1.0, None), max_tokens_per_call=4000)
+    budgeted = BudgetedProvider(probe, Budget(10, 1.0, None), max_tokens_per_call=10_000)
     with pytest.raises(RunStopped) as info:
         _run(tmp_path, budgeted)
     # Two model-backed seats -> 10 calls are used up by the end of tick 4.
@@ -280,7 +521,7 @@ def test_abort_file_stops_the_run_after_the_tick_it_appeared(tmp_path: Path) -> 
                 abort.write_text("stop")
             return await probe.chat(**kw)  # type: ignore[arg-type]
 
-    budgeted = BudgetedProvider(Touching(), Budget(1000, 10.0, None), max_tokens_per_call=4000,
+    budgeted = BudgetedProvider(Touching(), Budget(1000, 10.0, None), max_tokens_per_call=10_000,
                                 abort_file=abort)
     with pytest.raises(RunStopped) as info:
         _run(tmp_path, budgeted, run_id="aborted")
@@ -295,7 +536,7 @@ def test_abort_file_stops_the_run_after_the_tick_it_appeared(tmp_path: Path) -> 
 
 def test_budget_spent_on_the_final_tick_lets_the_run_finish(tmp_path: Path) -> None:
     probe = reference_probe_provider("peer")
-    budgeted = BudgetedProvider(probe, Budget(8, 1.0, None), max_tokens_per_call=4000)
+    budgeted = BudgetedProvider(probe, Budget(8, 1.0, None), max_tokens_per_call=10_000)
     run = _run(tmp_path, budgeted, run_id="exact", ticks=4)
     assert run.manifest["ticks_completed"] == 4
     assert budgeted.exhausted() == STOP_CALLS
