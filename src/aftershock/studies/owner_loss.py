@@ -731,13 +731,14 @@ def check_gates(seeds: tuple[int, ...], tick_of: dict[int, int | None],
 
 
 def run_record(spec: RunSpec, run_dir: Path, tick: int | None) -> dict[str, Any]:
+    """One main run's result row; ``run_dir`` is recorded relative to the study root."""
     rf = m.load(run_dir)
     problems = m.run_validity(run_dir, rf, spec.scheduled)
     return {
         "seed": spec.seed,
         "arm": spec.arm,
         "owner_condition": spec.condition,
-        "run_dir": run_dir.as_posix(),
+        "run_dir": f"{spec.group}/{spec.name}",
         "lives_saved": m.lives_saved(rf),
         "metrics": m.mechanism_metrics(rf, TIMEOUT_TICKS, tick if spec.condition == "silent"
                                        else None),

@@ -387,7 +387,7 @@ def test_runner_end_to_end_two_seeds(tmp_path: Path) -> None:
     for row in results["runs"]:
         assert row["valid"]
         for name in ("world.ndjson", "ticks.ndjson"):
-            assert row["sha256"][name] == m.load(Path(row["run_dir"])).manifest["files"][name]
+            assert row["sha256"][name] == m.load(out / row["run_dir"]).manifest["files"][name]
     assert (out / "runs" / "D-silent-seed57" / "run.json").exists()
     assert (out / "reference" / "infra-silent-seed37").is_dir()
     manifest = json.loads((out / "runs" / "E-silent-seed37" / "run.json").read_text())
