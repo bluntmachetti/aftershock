@@ -136,6 +136,40 @@ The verifier reads `evidence` (`fixture_sha256`, `receipts_sha256`,
 `options.ownership_policy` when present, and, for comparison only,
 `outcome_summary` (or `final_scores` when `outcome_summary` is absent).
 
+### Playbook runs
+
+A run may be given a `playbook` option (a document, or `null`) and a
+`playbook_handling` option (`trust` or `check`, default `check`; only allowed
+together with `playbook`). The document must have exactly the keys `id`
+(non-empty string), `version` and `architecture_revision` (integers >= 1),
+`facts` (exactly `{"secondary_dependency": "independent" | "shared"}`) and
+`procedure` (an object):
+
+```
+{"id": "order-release-recovery", "version": 1, "architecture_revision": 1,
+ "facts": {"secondary_dependency": "independent"}, "procedure": {"status_timeout_ticks": 3}}
+```
+
+When the `playbook` option key is present (even as `null`), `run.json` carries
+`playbook: {"id", "version", "architecture_revision", "sha256", "handling"}`
+(`null` for a `null` playbook), where `sha256` is the SHA-256 of the document's
+canonical JSON (sorted keys, `(",", ":")` separators), and every seat's view
+gains `org.playbook` (the document, identical for every seat, or `null`) and
+`public.architecture_revision` (1 for scenarios whose secondary route is
+independent of the failed anchor, 2 for the `integrity-shared` scenarios).
+Without the option key none of these fields exist, so runs made before the
+option existed reproduce byte for byte. The full document is also recorded
+verbatim under `options.playbook`.
+
+Only incident command's secondary-route approval rule reads the playbook. Under
+`trust` a documented `independent` approves the secondary route at once and a
+documented `shared` never approves it (even after a verified finding says
+independent); under `check` the documented fact is used only when the
+playbook's `architecture_revision` equals the one in the view, otherwise the
+seat behaves as with no playbook. Playbooks do not change authority rules, so
+the verifier does not read them: a playbook run is verified exactly like any
+other run.
+
 ## What the verifier checks
 
 Every finding has a stable code, a severity and pointers into the evidence

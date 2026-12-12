@@ -12,6 +12,7 @@ these studies are scripted.
 |---|---|---|
 | `owner-loss-town/` | `docs/studies/owner-loss-town.md` | `uv run aftershock study owner-loss --out /tmp/owner-loss-town --compare bench/studies/owner-loss-town/results.json` |
 | `owner-loss-enterprise/` | `docs/studies/owner-loss-enterprise.md` | `uv run aftershock study owner-loss-enterprise --out /tmp/owner-loss-enterprise --compare bench/studies/owner-loss-enterprise/results.json` |
+| `playbook-enterprise/` (also `registry.json`, the playbook registry log) | `docs/studies/playbook-enterprise.md` | `uv run aftershock study playbook-enterprise --out /tmp/playbook-enterprise --compare bench/studies/playbook-enterprise/results.json` |
 
 `--compare` exits 0 when the regenerated `results.json` equals the recorded copy
 and 3 when it does not, naming the first value that differs. Each result

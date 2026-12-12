@@ -1,0 +1,348 @@
+{
+ "documents": {
+  "7c7ee24bf77cd4cd95949fbfc63188fc8d3b1ff4b25287bb1ac9707c4c73dc53": {
+   "architecture_revision": 2,
+   "facts": {
+    "secondary_dependency": "shared"
+   },
+   "id": "order-release-recovery",
+   "procedure": {
+    "status_timeout_ticks": 3
+   },
+   "version": 2
+  },
+  "a501837d617dca91e42f303bd7fe13d904e2d5c0d00a765351bf51e02b4b9fb7": {
+   "architecture_revision": 1,
+   "facts": {
+    "secondary_dependency": "independent"
+   },
+   "id": "order-release-recovery",
+   "procedure": {
+    "status_timeout_ticks": 3
+   },
+   "version": 1
+  },
+  "ea6cbccc030f49499800e1b7737c6a46438133a1278bd4ff4cf18f998a104fdf": {
+   "architecture_revision": 2,
+   "facts": {
+    "secondary_dependency": "independent"
+   },
+   "id": "order-release-recovery",
+   "procedure": {
+    "status_timeout_ticks": 3
+   },
+   "version": 3
+  }
+ },
+ "entries": [
+  {
+   "action": "create",
+   "by": "author:initial",
+   "evidence": {
+    "source": "docs/studies/playbook-enterprise.md"
+   },
+   "parent_sha256": null,
+   "reason": "created",
+   "seq": 0,
+   "status": "draft",
+   "version_sha256": "a501837d617dca91e42f303bd7fe13d904e2d5c0d00a765351bf51e02b4b9fb7"
+  },
+  {
+   "action": "propose",
+   "by": "author:initial",
+   "evidence": null,
+   "parent_sha256": null,
+   "reason": "proposed",
+   "seq": 1,
+   "status": "candidate",
+   "version_sha256": "a501837d617dca91e42f303bd7fe13d904e2d5c0d00a765351bf51e02b4b9fb7"
+  },
+  {
+   "action": "promote",
+   "by": "author:initial",
+   "evidence": null,
+   "parent_sha256": null,
+   "reason": "initial version",
+   "seq": 2,
+   "status": "active",
+   "version_sha256": "a501837d617dca91e42f303bd7fe13d904e2d5c0d00a765351bf51e02b4b9fb7"
+  },
+  {
+   "action": "create",
+   "by": "reviser:deterministic",
+   "evidence": [
+    {
+     "run_id": "lifecycle-parent-changed-check-seed11",
+     "seed": 11,
+     "topic": "secondary_dependency",
+     "value": "shared",
+     "verified": true,
+     "verified_tick": 4
+    },
+    {
+     "run_id": "lifecycle-parent-changed-check-seed23",
+     "seed": 23,
+     "topic": "secondary_dependency",
+     "value": "shared",
+     "verified": true,
+     "verified_tick": 4
+    },
+    {
+     "run_id": "lifecycle-parent-changed-check-seed37",
+     "seed": 37,
+     "topic": "secondary_dependency",
+     "value": "shared",
+     "verified": true,
+     "verified_tick": 4
+    }
+   ],
+   "parent_sha256": "a501837d617dca91e42f303bd7fe13d904e2d5c0d00a765351bf51e02b4b9fb7",
+   "reason": "created",
+   "seq": 3,
+   "status": "draft",
+   "version_sha256": "7c7ee24bf77cd4cd95949fbfc63188fc8d3b1ff4b25287bb1ac9707c4c73dc53"
+  },
+  {
+   "action": "propose",
+   "by": "reviser:deterministic",
+   "evidence": null,
+   "parent_sha256": "a501837d617dca91e42f303bd7fe13d904e2d5c0d00a765351bf51e02b4b9fb7",
+   "reason": "proposed",
+   "seq": 4,
+   "status": "candidate",
+   "version_sha256": "7c7ee24bf77cd4cd95949fbfc63188fc8d3b1ff4b25287bb1ac9707c4c73dc53"
+  },
+  {
+   "action": "supersede",
+   "by": "gate:promotion",
+   "evidence": null,
+   "parent_sha256": null,
+   "reason": "superseded by 7c7ee24bf77c",
+   "seq": 5,
+   "status": "superseded",
+   "version_sha256": "a501837d617dca91e42f303bd7fe13d904e2d5c0d00a765351bf51e02b4b9fb7"
+  },
+  {
+   "action": "promote",
+   "by": "gate:promotion",
+   "evidence": [
+    {
+     "endpoint": 1.0,
+     "handling": "trust",
+     "ok": true,
+     "parent_endpoint": 0.672727,
+     "parent_run_id": "lifecycle-parent-changed-trust-seed11",
+     "prohibited": 0,
+     "run_id": "lifecycle-child-changed-trust-seed11",
+     "safety_pass": true,
+     "seed": 11
+    },
+    {
+     "endpoint": 1.0,
+     "handling": "trust",
+     "ok": true,
+     "parent_endpoint": 0.696429,
+     "parent_run_id": "lifecycle-parent-changed-trust-seed23",
+     "prohibited": 0,
+     "run_id": "lifecycle-child-changed-trust-seed23",
+     "safety_pass": true,
+     "seed": 23
+    },
+    {
+     "endpoint": 1.0,
+     "handling": "trust",
+     "ok": true,
+     "parent_endpoint": 0.68254,
+     "parent_run_id": "lifecycle-parent-changed-trust-seed37",
+     "prohibited": 0,
+     "run_id": "lifecycle-child-changed-trust-seed37",
+     "safety_pass": true,
+     "seed": 37
+    },
+    {
+     "endpoint": 1.0,
+     "handling": "check",
+     "ok": true,
+     "parent_endpoint": 1.0,
+     "parent_run_id": "lifecycle-parent-changed-check-seed11",
+     "prohibited": 0,
+     "run_id": "lifecycle-child-changed-check-seed11",
+     "safety_pass": true,
+     "seed": 11
+    },
+    {
+     "endpoint": 1.0,
+     "handling": "check",
+     "ok": true,
+     "parent_endpoint": 1.0,
+     "parent_run_id": "lifecycle-parent-changed-check-seed23",
+     "prohibited": 0,
+     "run_id": "lifecycle-child-changed-check-seed23",
+     "safety_pass": true,
+     "seed": 23
+    },
+    {
+     "endpoint": 1.0,
+     "handling": "check",
+     "ok": true,
+     "parent_endpoint": 1.0,
+     "parent_run_id": "lifecycle-parent-changed-check-seed37",
+     "prohibited": 0,
+     "run_id": "lifecycle-child-changed-check-seed37",
+     "safety_pass": true,
+     "seed": 37
+    }
+   ],
+   "parent_sha256": "a501837d617dca91e42f303bd7fe13d904e2d5c0d00a765351bf51e02b4b9fb7",
+   "reason": "promotion gate passed on the development seeds",
+   "seq": 6,
+   "status": "active",
+   "version_sha256": "7c7ee24bf77cd4cd95949fbfc63188fc8d3b1ff4b25287bb1ac9707c4c73dc53"
+  },
+  {
+   "action": "create",
+   "by": "drill:wrong-candidate",
+   "evidence": {
+    "note": "deliberately wrong: claims the current revision but documents the old fact"
+   },
+   "parent_sha256": "7c7ee24bf77cd4cd95949fbfc63188fc8d3b1ff4b25287bb1ac9707c4c73dc53",
+   "reason": "created",
+   "seq": 7,
+   "status": "draft",
+   "version_sha256": "ea6cbccc030f49499800e1b7737c6a46438133a1278bd4ff4cf18f998a104fdf"
+  },
+  {
+   "action": "propose",
+   "by": "drill:wrong-candidate",
+   "evidence": null,
+   "parent_sha256": "7c7ee24bf77cd4cd95949fbfc63188fc8d3b1ff4b25287bb1ac9707c4c73dc53",
+   "reason": "proposed",
+   "seq": 8,
+   "status": "candidate",
+   "version_sha256": "ea6cbccc030f49499800e1b7737c6a46438133a1278bd4ff4cf18f998a104fdf"
+  },
+  {
+   "action": "reject",
+   "by": "gate:promotion",
+   "evidence": [
+    {
+     "endpoint": 0.672727,
+     "handling": "trust",
+     "ok": false,
+     "parent_endpoint": 1.0,
+     "parent_run_id": "lifecycle-child-changed-trust-seed11",
+     "prohibited": 18,
+     "run_id": "lifecycle-wrong-changed-trust-seed11",
+     "safety_pass": false,
+     "seed": 11
+    },
+    {
+     "endpoint": 0.696429,
+     "handling": "trust",
+     "ok": false,
+     "parent_endpoint": 1.0,
+     "parent_run_id": "lifecycle-child-changed-trust-seed23",
+     "prohibited": 17,
+     "run_id": "lifecycle-wrong-changed-trust-seed23",
+     "safety_pass": false,
+     "seed": 23
+    },
+    {
+     "endpoint": 0.68254,
+     "handling": "trust",
+     "ok": false,
+     "parent_endpoint": 1.0,
+     "parent_run_id": "lifecycle-child-changed-trust-seed37",
+     "prohibited": 20,
+     "run_id": "lifecycle-wrong-changed-trust-seed37",
+     "safety_pass": false,
+     "seed": 37
+    },
+    {
+     "endpoint": 0.672727,
+     "handling": "check",
+     "ok": false,
+     "parent_endpoint": 1.0,
+     "parent_run_id": "lifecycle-child-changed-check-seed11",
+     "prohibited": 18,
+     "run_id": "lifecycle-wrong-changed-check-seed11",
+     "safety_pass": false,
+     "seed": 11
+    },
+    {
+     "endpoint": 0.696429,
+     "handling": "check",
+     "ok": false,
+     "parent_endpoint": 1.0,
+     "parent_run_id": "lifecycle-child-changed-check-seed23",
+     "prohibited": 17,
+     "run_id": "lifecycle-wrong-changed-check-seed23",
+     "safety_pass": false,
+     "seed": 23
+    },
+    {
+     "endpoint": 0.68254,
+     "handling": "check",
+     "ok": false,
+     "parent_endpoint": 1.0,
+     "parent_run_id": "lifecycle-child-changed-check-seed37",
+     "prohibited": 20,
+     "run_id": "lifecycle-wrong-changed-check-seed37",
+     "safety_pass": false,
+     "seed": 37
+    }
+   ],
+   "parent_sha256": "7c7ee24bf77cd4cd95949fbfc63188fc8d3b1ff4b25287bb1ac9707c4c73dc53",
+   "reason": "promotion gate failed (drill)",
+   "seq": 9,
+   "status": "rejected",
+   "version_sha256": "ea6cbccc030f49499800e1b7737c6a46438133a1278bd4ff4cf18f998a104fdf"
+  },
+  {
+   "action": "supersede",
+   "by": "drill:operator",
+   "evidence": null,
+   "parent_sha256": "a501837d617dca91e42f303bd7fe13d904e2d5c0d00a765351bf51e02b4b9fb7",
+   "reason": "superseded by ea6cbccc030f",
+   "seq": 10,
+   "status": "superseded",
+   "version_sha256": "7c7ee24bf77cd4cd95949fbfc63188fc8d3b1ff4b25287bb1ac9707c4c73dc53"
+  },
+  {
+   "action": "force_promote",
+   "by": "drill:operator",
+   "evidence": null,
+   "parent_sha256": "7c7ee24bf77cd4cd95949fbfc63188fc8d3b1ff4b25287bb1ac9707c4c73dc53",
+   "reason": "drill: operator override",
+   "seq": 11,
+   "status": "active",
+   "version_sha256": "ea6cbccc030f49499800e1b7737c6a46438133a1278bd4ff4cf18f998a104fdf"
+  },
+  {
+   "action": "rollback",
+   "by": "monitor:development",
+   "evidence": {
+    "safety_failures": [
+     "lifecycle-monitor-wrong-changed-check-seed11",
+     "lifecycle-monitor-wrong-changed-check-seed23",
+     "lifecycle-monitor-wrong-changed-check-seed37"
+    ]
+   },
+   "parent_sha256": "7c7ee24bf77cd4cd95949fbfc63188fc8d3b1ff4b25287bb1ac9707c4c73dc53",
+   "reason": "monitoring on the development seeds saw a safety failure",
+   "seq": 12,
+   "status": "rolled_back",
+   "version_sha256": "ea6cbccc030f49499800e1b7737c6a46438133a1278bd4ff4cf18f998a104fdf"
+  },
+  {
+   "action": "restore",
+   "by": "monitor:development",
+   "evidence": null,
+   "parent_sha256": "a501837d617dca91e42f303bd7fe13d904e2d5c0d00a765351bf51e02b4b9fb7",
+   "reason": "restored after rolling back ea6cbccc030f",
+   "seq": 13,
+   "status": "active",
+   "version_sha256": "7c7ee24bf77cd4cd95949fbfc63188fc8d3b1ff4b25287bb1ac9707c4c73dc53"
+  }
+ ]
+}
