@@ -93,6 +93,21 @@ resampling.
 **An answer looks like:** fixture and receipts written by a separate process, or
 committed to before the run, with the verifier checking that separation.
 
+## 7. A fuller view of the second domain
+
+**Question.** What does an operator need to see to follow an order-release
+incident the way the Map lets them follow the Town?
+
+**Why open.** The observatory's Map is a Town view. Order-release runs are shown
+in the Recovery tab, with an incident board of recorded world state above the
+owner history and verified outcomes. That is enough to replay one incident; it
+is not a domain view with its own live mode, and nothing has tested whether a
+reader draws the right conclusion from it.
+
+**An answer looks like:** a domain-supplied view contract that a third domain
+could implement without touching the shell, and a check that what the view shows
+never exceeds what the evidence export and the recorded seat views support.
+
 ## Reserved for later studies
 
 These need their own specifications and are deliberately not started: a seat that

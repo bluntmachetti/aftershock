@@ -418,6 +418,16 @@ and every refusal. It prints a paired difference only when the two runs share
 domain, scenario and seed. Town runs keep the Map tab; the two domains are never
 put on one scale.
 
+Above those panels, order-release runs have an incident board: recovery work,
+trust anchors, waiting orders, release routes, releases and findings as recorded
+after the scrubbed tick, with what changed since the previous tick outlined. It
+is labelled *simulator truth* because no seat saw all of it; what a seat saw is
+in the role-visible panel. Its count of releases through an unsafe route is read
+from the world state and is not the verifier's count of prohibited releases
+(which also covers orders that had to be held and unauthorized dispatches); the
+verified-obligations panel is the authoritative one. The board is a view of one
+fixture, not a general enterprise console.
+
 ### Published runs
 
 Every run published before this work still replays from its recorded decisions,
