@@ -41,6 +41,11 @@ POLICY_AUTO_TIMEOUT = "auto_timeout"
 POLICY_COMMANDER = "commander"
 POLICY_PEER = "peer"
 
+# Refusal reasons are fed back to the seat that asked. They say what is not allowed,
+# never which policy is in force: a policy label would tell a seat which experimental
+# condition it is in.
+RULE_IN_FORCE = "the ownership rule in force"
+
 REASSIGNMENT_POLICIES: tuple[str, ...] = (
     POLICY_FIXED,
     POLICY_AUTO_TIMEOUT,
@@ -273,7 +278,7 @@ class OwnershipLedger:
         if reason is not None:
             return reason
         if self.policy != POLICY_PEER:
-            return f"ownership policy {self.policy!r} does not allow a peer claim"
+            return f"{RULE_IN_FORCE} does not allow a peer claim"
         item = self.items[item_id]
         if item.owner == actor:
             return f"already the owner of {item_id!r}"
@@ -293,7 +298,7 @@ class OwnershipLedger:
         if reason is not None:
             return reason
         if self.policy != POLICY_COMMANDER:
-            return f"ownership policy {self.policy!r} does not allow an assignment"
+            return f"{RULE_IN_FORCE} does not allow an assignment"
         if actor not in self.assigners:
             return (
                 f"{actor!r} may not assign work "
@@ -320,7 +325,7 @@ class OwnershipLedger:
         if reason is not None:
             return reason
         if self.policy == POLICY_FIXED:
-            return f"ownership policy {self.policy!r} does not allow a handoff"
+            return f"{RULE_IN_FORCE} does not allow a handoff"
         item = self.items[item_id]
         if item.owner != actor:
             return (

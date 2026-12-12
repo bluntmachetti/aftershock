@@ -164,7 +164,7 @@ def test_peer_claim_only_under_peer_policy(policy: str) -> None:
     if policy == POLICY_PEER:
         assert reason is None
     else:
-        assert reason == f"ownership policy '{policy}' does not allow a peer claim"
+        assert reason == "the ownership rule in force does not allow a peer claim"
 
 
 @pytest.mark.parametrize("policy", REASSIGNMENT_POLICIES)
@@ -174,7 +174,33 @@ def test_assignment_only_under_commander_policy(policy: str) -> None:
     if policy == POLICY_COMMANDER:
         assert reason is None
     else:
-        assert reason == f"ownership policy '{policy}' does not allow an assignment"
+        assert reason == "the ownership rule in force does not allow an assignment"
+
+
+@pytest.mark.parametrize("policy", REASSIGNMENT_POLICIES)
+def test_no_refusal_reason_names_the_policy_in_force(policy: str) -> None:
+    """A refusal is shown to the seat that asked. Naming the policy would tell a
+    model-backed seat which experimental condition it is in."""
+    ledger = _ledger(policy)
+    reasons = [
+        ledger.claim_error("m1", "rescue", expected_version=1),
+        ledger.claim_error("m1", "rescue", expected_version=9),
+        ledger.claim_error("m1", "nobody", expected_version=1),
+        ledger.assign_error("m1", "commander", "rescue", expected_version=1),
+        ledger.assign_error("m1", "rescue", "rescue", expected_version=1),
+        ledger.transfer_error("m1", "infrastructure", "rescue", expected_version=1),
+        ledger.transfer_error("m1", "rescue", "infrastructure", expected_version=1),
+        ledger.authority_error("m1", "rescue", tick=0),
+    ]
+    # "commander" is also a seat's name in this ledger, so it may appear as an actor;
+    # "peer claim" is the name of the action. Neither says which policy is in force.
+    labels = [label for label in REASSIGNMENT_POLICIES if label != "commander"]
+    for reason in reasons:
+        if reason is None:
+            continue
+        assert "policy" not in reason, reason
+        for label in labels:
+            assert label not in reason.replace("peer claim", ""), reason
 
 
 @pytest.mark.parametrize("policy", REASSIGNMENT_POLICIES)
@@ -193,7 +219,7 @@ def test_handoff_allowed_everywhere_except_fixed(policy: str) -> None:
     ledger = _ledger(policy)
     reason = ledger.transfer_error("m1", "infrastructure", "rescue", expected_version=1)
     if policy == POLICY_FIXED:
-        assert reason == "ownership policy 'fixed' does not allow a handoff"
+        assert reason == "the ownership rule in force does not allow a handoff"
     else:
         assert reason is None
 
