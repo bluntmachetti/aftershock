@@ -7,6 +7,7 @@ built from it by ``society.py`` and agents never hold a reference to it.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -118,6 +119,12 @@ class EnterpriseWorld:
     orphaned_item_ticks: int = 0
     capacity_slot_ticks: int = 0
     takeover_latencies: list[int] = field(default_factory=list)
+    # Playbook option (static for the run; not part of world_state, so world digests do not
+    # depend on it). Views show the two fields below only when ``playbook_in_view`` is set,
+    # i.e. when the run was given a ``playbook`` option key at all (even an explicit null).
+    architecture_revision: int = 1
+    playbook: dict[str, Any] | None = None
+    playbook_in_view: bool = False
 
     # ------------------------------------------------------------------
     def event(self, tick: int, kind: str, payload: dict[str, Any]) -> WorldEvent:
@@ -168,7 +175,8 @@ class EnterpriseWorld:
 
 def new_world(
     scenario: str, seed: int, *, ownership_policy: str = "fixed",
-    fixture: dict[str, Any] | None = None,
+    fixture: dict[str, Any] | None = None, playbook: dict[str, Any] | None = None,
+    playbook_in_view: bool = False,
 ) -> EnterpriseWorld:
     """Build the tick-0 world from the fixture for (scenario, seed)."""
     fixture = fixture if fixture is not None else generate_fixture(scenario, seed)
@@ -214,6 +222,8 @@ def new_world(
         impaired_anchors=set(truth["impaired_anchors"]), items=items, ledger=ledger,
         buffer=list(truth["primary_buffer"]), replay_pending=bool(truth["primary_buffer"]),
         incident_kind=incident,
+        architecture_revision=C.architecture_revision(scenario),
+        playbook=copy.deepcopy(playbook), playbook_in_view=playbook_in_view,
     )
     # Creation events, emitted first in tick 0: default ownership, then backlog arrivals.
     for item_id in sorted(items):

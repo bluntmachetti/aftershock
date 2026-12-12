@@ -24,6 +24,13 @@ def render_observation(observation: Observation) -> str:
         "PUBLIC (what customers can see):",
         f"  status page: {view.get('public', {}).get('status_page', '')}",
         f"  notices sent: {_dump(view.get('public', {}).get('notices', []))}",
+    ]
+    if "architecture_revision" in view.get("public", {}):
+        lines.append(f"  architecture revision: {view['public']['architecture_revision']}")
+    if "playbook" in org:
+        lines.append("")
+        lines.append(f"PLAYBOOK (shared by the whole response): {_dump(org['playbook'])}")
+    lines += [
         "",
         "ORGANISATION (shared by the whole response):",
         f"  incident: {_dump(org.get('incident', {}))}",

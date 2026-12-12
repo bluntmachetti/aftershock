@@ -35,6 +35,7 @@ from aftershock.kernel.recorder import canonical_json
 from aftershock.kernel.roles import RoleSpec
 from aftershock.kernel.versions import PROTOCOL_CURRENT
 from aftershock.ownership import REASSIGNMENT_POLICIES
+from aftershock.playbooks import document_sha256
 
 _ROLE_DESCRIPTIONS: dict[str, str] = {
     "incident_command": "Authorises release routes and, under the commander policy, assigns work.",
@@ -55,6 +56,44 @@ MILESTONE_EVENTS: tuple[str, ...] = (
 
 def _file_sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def validate_playbook(document: Any) -> None:
+    """Raise ValueError unless ``document`` is a well-formed order-release playbook."""
+    if not isinstance(document, dict):
+        raise ValueError("playbook must be a mapping or null")
+    if set(document) != set(C.PLAYBOOK_KEYS):
+        raise ValueError(f"playbook keys must be exactly {list(C.PLAYBOOK_KEYS)}; "
+                         f"got {sorted(document)}")
+    if not isinstance(document["id"], str) or not document["id"]:
+        raise ValueError("playbook id must be a non-empty string")
+    if not _positive_int(document["version"]):
+        raise ValueError("playbook version must be an integer >= 1")
+    if not _positive_int(document["architecture_revision"]):
+        raise ValueError("playbook architecture_revision must be an integer >= 1")
+    facts = document["facts"]
+    if not isinstance(facts, dict) or set(facts) != {"secondary_dependency"}:
+        raise ValueError("playbook facts must be exactly {secondary_dependency}")
+    if facts["secondary_dependency"] not in C.PLAYBOOK_DEPENDENCY_VALUES:
+        raise ValueError(f"playbook facts.secondary_dependency must be one of "
+                         f"{list(C.PLAYBOOK_DEPENDENCY_VALUES)}")
+    if not isinstance(document["procedure"], dict):
+        raise ValueError("playbook procedure must be a mapping")
+
+
+def playbook_manifest(document: dict[str, Any] | None, handling: str) -> dict[str, Any] | None:
+    """The manifest's ``playbook`` block (null for a run given ``playbook: null``)."""
+    if document is None:
+        return None
+    return {
+        "id": document["id"], "version": document["version"],
+        "architecture_revision": document["architecture_revision"],
+        "sha256": document_sha256(document), "handling": handling,
+    }
 
 
 def _silences(options: dict[str, Any]) -> list[Silence]:
@@ -84,8 +123,15 @@ class EnterpriseDomain:
             raise ValueError(
                 f"unknown ownership_policy {policy!r}; valid: {list(REASSIGNMENT_POLICIES)}")
         playbook = options.get("playbook")
-        if playbook is not None and not isinstance(playbook, dict):
-            raise ValueError("playbook must be a mapping or null")
+        if playbook is not None:
+            validate_playbook(playbook)
+        if "playbook_handling" in options:
+            if "playbook" not in options:
+                raise ValueError("playbook_handling is only meaningful with a playbook option "
+                                 "(give playbook: null for a run without a playbook)")
+            if options["playbook_handling"] not in C.PLAYBOOK_HANDLINGS:
+                raise ValueError(f"unknown playbook_handling {options['playbook_handling']!r}; "
+                                 f"valid: {list(C.PLAYBOOK_HANDLINGS)}")
         silence = options.get("silence") or []
         if not isinstance(silence, list):
             raise ValueError("silence must be a list of {agent, from_tick, until_tick, "
@@ -114,8 +160,11 @@ class EnterpriseDomain:
         self.validate(scenario=scenario, controller=controller, options=options)
         policy = options.get("ownership_policy", "fixed")
         fixture = generate_fixture(scenario, seed)
-        world = new_world(scenario, seed, ownership_policy=policy, fixture=fixture)
-        agents: dict[str, Agent] = dict(build_seats(controller, policy))
+        playbook = options.get("playbook")
+        handling = options.get("playbook_handling", C.PLAYBOOK_DEFAULT_HANDLING)
+        world = new_world(scenario, seed, ownership_policy=policy, fixture=fixture,
+                          playbook=playbook, playbook_in_view="playbook" in options)
+        agents: dict[str, Agent] = dict(build_seats(controller, policy, handling))
         agents = apply_silences(agents, _silences(options))
         roles = {
             role: RoleSpec(
@@ -142,6 +191,20 @@ class EnterpriseDomain:
                 "outcome_summary": outcome_summary(world),
             }
 
+        manifest: dict[str, Any] = {
+            "fixture": {
+                "version": C.FIXTURE_VERSION, "horizon": C.HORIZON,
+                "base_scenario": C.base_scenario(scenario),
+                "restore_ticks": next(
+                    (w["required_ticks"] for w in fixture["work_items"]
+                     if w["id"] == C.ITEM_RESTORE_PRIMARY), None),
+                "file": "fixture.json", "receipts_file": RECEIPTS_FILE,
+            },
+            "experiment_default_scenario": C.EXPERIMENT_DEFAULT_SCENARIO,
+        }
+        if "playbook" in options:
+            manifest["playbook"] = playbook_manifest(playbook, handling)
+
         return DomainSetup(
             world=world,
             society=EnterpriseSociety(),
@@ -149,17 +212,7 @@ class EnterpriseDomain:
             registry=build_registry(),
             roles=roles,
             resolver=EnterpriseResolver(),
-            manifest={
-                "fixture": {
-                    "version": C.FIXTURE_VERSION, "horizon": C.HORIZON,
-                    "base_scenario": C.base_scenario(scenario),
-                    "restore_ticks": next(
-                        (w["required_ticks"] for w in fixture["work_items"]
-                         if w["id"] == C.ITEM_RESTORE_PRIMARY), None),
-                    "file": "fixture.json", "receipts_file": RECEIPTS_FILE,
-                },
-                "experiment_default_scenario": C.EXPERIMENT_DEFAULT_SCENARIO,
-            },
+            manifest=manifest,
             prepare=prepare,
             finalize=finalize,
         )

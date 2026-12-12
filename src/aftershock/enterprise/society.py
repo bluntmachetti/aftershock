@@ -10,6 +10,7 @@ another role's block, the ownership policy or any intervention.
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from aftershock.enterprise import constants as C
@@ -130,7 +131,7 @@ def role_block(world: EnterpriseWorld, role: str, tick: int) -> dict[str, Any]:
 
 
 def build_view(world: EnterpriseWorld, agent_id: str, tick: int) -> dict[str, Any]:
-    return {
+    view: dict[str, Any] = {
         "tick": tick,
         "public": {
             "status_page": STATUS_PAGE[world.incident_kind],
@@ -150,6 +151,12 @@ def build_view(world: EnterpriseWorld, agent_id: str, tick: int) -> dict[str, An
         },
         "role": role_block(world, agent_id, tick),
     }
+    if world.playbook_in_view:
+        # Only when the run was given a playbook option: without it views stay as they were,
+        # so runs made before the option existed reproduce byte for byte.
+        view["public"]["architecture_revision"] = world.architecture_revision
+        view["org"]["playbook"] = copy.deepcopy(world.playbook)
+    return view
 
 
 def _issue_receipt(world: EnterpriseWorld, index: int, tick: int) -> WorldEvent:

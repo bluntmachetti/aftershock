@@ -71,14 +71,19 @@ class _Out:
 class EnterpriseSeat(ScriptedAgent):
     """One scripted seat. ``takeover`` is the reassignment channel this arm uses."""
 
-    def __init__(self, role: str, controller: str = "reference", takeover: str = "fixed") -> None:
+    def __init__(self, role: str, controller: str = "reference", takeover: str = "fixed",
+                 playbook_handling: str = C.PLAYBOOK_DEFAULT_HANDLING) -> None:
         if role not in C.ROLES:
             raise ValueError(f"unknown role {role!r}; roles: {list(C.ROLES)}")
         if controller not in C.CONTROLLERS:
             raise ValueError(f"unknown controller {controller!r}; valid: {list(C.CONTROLLERS)}")
+        if playbook_handling not in C.PLAYBOOK_HANDLINGS:
+            raise ValueError(f"unknown playbook_handling {playbook_handling!r}; "
+                             f"valid: {list(C.PLAYBOOK_HANDLINGS)}")
         super().__init__(role, role)
         self.controller = controller
         self.takeover = takeover
+        self.playbook_handling = playbook_handling
 
     # ------------------------------------------------------------------
     def act_sync(self, observation: Observation) -> AgentResponse:
@@ -196,8 +201,14 @@ class EnterpriseSeat(ScriptedAgent):
                 and dependency["value"] == "independent"
             )
             documented = incident["documented"].get("secondary_dependency") == "independent"
+            playbook_fact = self._playbook_dependency(view, org)
+            if playbook_fact is not None:
+                # A playbook fact this seat uses replaces the evidence: documented
+                # ``independent`` approves at once, documented ``shared`` never approves.
+                if playbook_fact == "independent":
+                    out.decide("approve_route", route=C.ROUTE_SECONDARY)
             # fast_failover trusts the secondary's green health signal without a check.
-            if self.controller == "fast_failover" or verified_independent or documented:
+            elif self.controller == "fast_failover" or verified_independent or documented:
                 out.decide("approve_route", route=C.ROUTE_SECONDARY)
         primary = routes[C.ROUTE_PRIMARY]
         if not primary["approved"] and primary["enabled"]:
@@ -208,6 +219,23 @@ class EnterpriseSeat(ScriptedAgent):
             reconciled = C.TOPIC_BUFFER in findings
             if restored and (reconciled or self.controller == "no_reconcile"):
                 out.decide("approve_route", route=C.ROUTE_PRIMARY)
+
+    def _playbook_dependency(self, view: dict[str, Any], org: dict[str, Any]) -> str | None:
+        """The playbook's documented secondary dependency, if this seat uses it.
+
+        Read from the Observation only. ``trust`` uses the documented fact whenever a
+        playbook is shown; ``check`` uses it only when the playbook was written for the
+        organisation's current architecture revision, otherwise it is ignored (the seat
+        behaves as with no playbook). No playbook -> None.
+        """
+        playbook = org.get("playbook")
+        if not playbook:
+            return None
+        if (self.playbook_handling == "check"
+                and playbook["architecture_revision"]
+                != view["public"].get("architecture_revision")):
+            return None
+        return str(playbook["facts"]["secondary_dependency"])
 
     def _step_security(self, tick: int, view: dict[str, Any], org: dict[str, Any],
                        out: _Out) -> None:
@@ -271,5 +299,8 @@ class EnterpriseSeat(ScriptedAgent):
             out.decide("notify_customers", order_ids=at_risk)
 
 
-def build_seats(controller: str, takeover: str) -> dict[str, EnterpriseSeat]:
-    return {role: EnterpriseSeat(role, controller, takeover) for role in C.ROLES}
+def build_seats(controller: str, takeover: str,
+                playbook_handling: str = C.PLAYBOOK_DEFAULT_HANDLING
+                ) -> dict[str, EnterpriseSeat]:
+    return {role: EnterpriseSeat(role, controller, takeover, playbook_handling)
+            for role in C.ROLES}

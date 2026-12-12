@@ -140,6 +140,20 @@ CONTROLLERS: tuple[str, ...] = (
     "reference", "no_response", "fast_failover", "manual_only", "no_reconcile",
 )
 
-OPTION_KEYS = frozenset({"ownership_policy", "silence", "playbook"})
+OPTION_KEYS = frozenset({"ownership_policy", "silence", "playbook", "playbook_handling"})
+
+# Playbooks (stale-playbook study). Every view shows the organisation's current architecture
+# revision when a run was given a ``playbook`` option: 2 for the scenarios whose secondary
+# route shares the failed anchor, 1 otherwise. It says that the architecture changed, not what.
+PLAYBOOK_KEYS: tuple[str, ...] = (
+    "id", "version", "architecture_revision", "facts", "procedure",
+)
+PLAYBOOK_DEPENDENCY_VALUES: tuple[str, ...] = ("independent", "shared")
+PLAYBOOK_HANDLINGS: tuple[str, ...] = ("trust", "check")
+PLAYBOOK_DEFAULT_HANDLING = "check"
+
+
+def architecture_revision(scenario: str) -> int:
+    return 2 if scenario in SHARED_SCENARIOS else 1
 
 ZERO_HASH = "0" * 64

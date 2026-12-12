@@ -206,7 +206,8 @@ def test_scripted_seats_hold_no_reference_to_world_truth_or_other_agents() -> No
                 assert not (isinstance(obj, dict) and "truth" in obj), agent_id
                 assert not (isinstance(obj, Agent) and id(obj) not in own), agent_id
     seat = EnterpriseSeat("operations", "reference", "peer")
-    assert set(vars(seat)) == {"agent_id", "role", "controller", "takeover"}
+    assert set(vars(seat)) == {"agent_id", "role", "controller", "takeover",
+                               "playbook_handling"}
 
 
 ROLE_KEYS: dict[str, set[str]] = {
