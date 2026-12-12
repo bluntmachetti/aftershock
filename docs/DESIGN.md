@@ -1761,6 +1761,136 @@ reanalysis lives in `bench/reanalysis/2026-12-conformance-v2/`.
   inspector show a conformance badge when data exists; the AAR drawer renders
   doctrine_notes.
 
+## Preflight and run validity (`src/aftershock/preflight.py`, `src/aftershock/validity.py`)
+
+Two offline checks about an experiment's *machinery*, never its outcome. Neither reads
+credentials or touches the network; both are pure functions of a setup or a run directory.
+
+### validity.py — `assess_run(run_dir, *, max_failed_fraction=0.0)`
+
+Reads `run.json`, `ticks.ndjson`, `world.ndjson`, `trace.ndjson` and (when present)
+`observations.ndjson`; writes nothing. Returns `{"verdict", "problems", "warnings",
+"by_agent", "counts", "max_failed_fraction"}`. Each problem/warning is one entry per
+stable `code` with a `message`, an exact `count` and up to 20 `pointers` (`tick`,
+`agent`, trace `event` id, `detail`).
+
+- `valid` — no problem. A run in which everyone died is valid.
+- `invalid` — at least one problem.
+- `unassessable` — no problem, but no `trace.ndjson` (the run predates the lifecycle
+  trace), so feedback, routing and anomaly checks could not run. Never `valid` by
+  default. File checks, failure classification and unrouted-escalation detection still
+  run from the tick records, so a pre-trace run with an unrouted escalation is `invalid`.
+
+| code | severity | rule |
+|---|---|---|
+| `FILES` | problem | `verify_run_files` problems; a file whose SHA-256 differs from `run.json["files"]`; an unparseable line; a recorded tick with no `agent.response` for some seat (truncated trace); trace events outside the recorded ticks |
+| `NOT_FINALIZED` | problem | no `ticks_completed` marker in a run-format-2 run |
+| `PRE_MARKER_FORMAT` | warning | no marker, no `run_format_version`, no trace: a run made before the marker existed (completeness unprovable → `unassessable`) |
+| `AGENT_FAILURE` | problem | an `agent.response` with `status: error` that is not a scheduled silence (`interventions.is_scheduled_silence`, or the counterfactual `killed@N`), on more than `max_failed_fraction` of that seat's ticks. Classes: `timeout`, `exception`, `provider`, `parse`, `adapter` |
+| `AGENT_FAILURE_TOLERATED` | warning | failures within `max_failed_fraction` |
+| `ANOMALY` | problem | any `kernel.anomaly` event |
+| `MISSING_FEEDBACK` | problem | an outcome event (`proposal.resolved` → the sender of its submitted cause; `proposal.rejected` → `sender`; `reply.rejected` → `responder`; `decision.rejected` → `agent`) with no later `feedback.delivered` to that agent citing it |
+| `FEEDBACK_AFTER_END` | warning | the same, for an outcome on the last recorded tick |
+| `UNROUTED` | problem | a proposal declined by `kernel:default` with "no arbiter configured" — the historical unrouted escalation; expected under the legacy protocol, and it makes an experiment that depends on those messages invalid |
+| `EMPTY_REASON` | problem | a rejection, or a declined ruling issued by the kernel/resolver (`kernel:*`), with an empty reason. A responder's own empty note is agent behaviour, not machinery, and is not flagged |
+| `UNPRICED` | warning | usage under a model `llm.provider.is_priced` does not know; usage is kept, `counts.cost_complete` is False |
+| `CONTROLLER_MISMATCH` | problem | `run.json["intended_controllers"]` (seat → `{kind, model}`) disagrees with `run.json["actual_controllers"]` or with the models usage was billed/prompted under |
+
+`by_agent[seat]` reports `ticks`, `ok_ticks`, `chose_silence_ticks` (an empty answer —
+valid behaviour), `scheduled_silent_ticks` (intentional), `failed_ticks`,
+`failed_fraction` and `failure_classes`.
+
+Run findings on the legacy protocol, for orientation: the published society runs carry
+`UNROUTED` escalations (in the model-tier study, 26 of its 30 runs have between 2 and 9
+each; the other 4 are `unassessable`), and a legacy
+scripted run already shows `MISSING_FEEDBACK` for answered escalations. Under the current
+protocol a 60-tick scripted run is `valid`. The kernel feeds back at most 12 rejections
+per observation; a thirteenth rejection in one tick is never delivered and is reported as
+`MISSING_FEEDBACK`.
+
+### preflight.py — `preflight(setup, *, protocol, ticks=4, expected=None, provider_prompts=None, seed=0, out_dir=None)`
+
+Runs an already-built setup (`ArmSetup`, `DomainSetup`, or anything with `world`,
+`society`, `agents`, `registry`, `roles`, `resolver`) for a few recorded ticks in a
+scratch directory with the trace and observation records on, then returns a
+`PreflightReport` (`ok` is False when any problem is present; `to_dict()` is
+deterministic and holds no paths). The setup is consumed. It reports:
+
+- **controllers** — per seat: class unwrapped through wrappers (`SilencedAgent.base`,
+  `GatedAgent`), the wrapper chain, kind (`scripted`/`llm`/`other`), the effective model
+  and mode taken from the input record of what was actually sent, the billed models, a
+  `fallback` when those differ, and the intent. `expected_controllers(arm, role_models)`
+  gives the intent for Town arms.
+- **actions** — per seat, each advertised decision type: handler registered, attempts,
+  applied, rejections by stage.
+- **first_actions** — each acting seat's first decision / proposal / reply, its outcome
+  (`applied`, `accepted`/`declined` with `decided_by` and reason, `rejected` with stage
+  and reason, `counted` for a reply, `pending`) and feedback (`delivered` with tick and
+  event, `not_required` for an applied decision or a counted reply, `after_end`,
+  `missing`).
+- **feedback checks** — every `feedback.delivered` is checked against what the seat was
+  actually given: for a model-backed seat, the rendered prompt matched by the
+  `user_sha256` of its input record among the prompts the provider received
+  (`provider_prompts`: a `MockProvider` or its `(model, system, user)` calls); for any
+  other seat, the recorded Observation.
+- **resource_signals** — see the heuristic below.
+- **run_verdict** — `assess_run` on the probe run; its codes are merged into the
+  report's problems/warnings with `source: "run"`.
+
+| code | severity | rule |
+|---|---|---|
+| `SILENT_SUBSTITUTION` | problem | a seat's kind or model differs from `expected`, or a seat is missing/extra |
+| `ADVERTISED_UNEXECUTABLE` | problem | an advertised type has no handler, or every attempt by that seat in the probe was refused at `authorize` |
+| `CONTROLLER_FAILURE` | problem | a seat's controller failed in the probe (not a chosen/scheduled silence) |
+| `MISSING_FEEDBACK` | problem | a first action's outcome was never delivered, or a delivered outcome is absent from the rendered input / observation |
+| `INVISIBLE_REASON` | problem | a delivered reason is not wholly contained in the rendered input (the renderer caps reasons at 200 characters, so a reason whose actionable tail lies past the cap is lost) |
+| `INCONSISTENT_RESOURCE_SIGNAL` | problem | a heuristic signal (below) |
+| `PROBE_FAILED` | problem | the engine refused the setup |
+| `NO_ACTION_IN_PROBE` | warning | a seat that neither acted nor failed |
+| `RENDERED_INPUT_UNCHECKED` | warning | model-backed seats but no provider prompts to check against |
+
+**Resource-signal heuristic.** A `decision.rejected` whose reason uses scarcity wording
+(available / exhausted / insufficient / not enough) and names a key of a top-level
+name→int mapping in the seat's observation view for that tick that showed a positive
+count, where the rejection was made against the world the observation was built from
+(stage `validate`) or at `apply` with no decision applied earlier in the tick. Limits:
+it sees no quantity it does not parse, no resource a view does not expose as a flat
+mapping, and no consumption by scheduled events; a domain can replace it with an exact
+check.
+
+**Probe provider.** `probe_provider_for_town(addressed_escalation=True)` is a
+`MockProvider` driven by the rendered prompt only: on the first tick a seat sees an open
+mission it takes one action its role permits (`dispatch`, `set_priority`, `broadcast`,
+`repair_road`, or a `resource_request` for an unmet resource), the first non-commanding
+seat that may propose sends one escalation (to `commander`, or unaddressed), and the
+commanding seat answers each escalation once. Positive controls (Town scripted, and
+society with the probe provider, current protocol) are `ok` with a `valid` probe run;
+deliberately broken controls (legacy protocol, silent substitution, an advertised action
+refused to its role, feedback stripped before the model, a reason cut by the renderer,
+an over-reported pool, controller failures vs silences, an unpriced model, a tampered
+run directory) are each caught by their code in `tests/test_preflight.py` and
+`tests/test_validity.py`.
+
+**Action reachability.** `tests/test_action_reachability.py` derives its table from the
+society, swarm and solo role files: every (role, advertised type) pair is accepted by
+the real registry and has its effect in a prepared world; every registered type a role
+does not advertise is rejected with a reason and leaves the world digest equal to a
+silent tick; every society seat reaches `dispatch` through the auction. A new action in a
+role file without a case fails the table. No advertised Town action is unreachable.
+
+### CLI (commands/preflight.py)
+
+```
+aftershock preflight --arm scripted|solo|swarm|society [--seed N] [--ticks 4]
+                     [--protocol current|legacy] [--role-model role=model,...] [--json]
+aftershock preflight --domain ID [--scenario S] [--controller C] [--json]
+aftershock validate-run <run_dir> [--max-failed-fraction F] [--json]
+```
+
+`preflight` exits 0 when ok, 1 when not, 2 when the setup could not be built (for
+example an unavailable domain id). `validate-run` exits 0 valid, 1 invalid,
+2 unassessable.
+
 ## CLI
 
 ```
