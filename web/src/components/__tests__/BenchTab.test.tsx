@@ -178,4 +178,34 @@ describe('BenchTab — paired stats credibility', () => {
     expect(screen.getByText(/excluded from tie and win counts/i)).toBeInTheDocument()
   })
 
+  // An unpriced model has no cost, so lives-per-dollar is null: never NaN, never a crash.
+  it('renders an unpriced (null) lives-per-dollar without NaN', async () => {
+    const unpriced: BenchResult = {
+      ...frontierResult,
+      arms: {
+        ...frontierResult.arms,
+        'openai/gpt-5': { ...frontierResult.arms['openai/gpt-5'], lives_per_dollar: null },
+      },
+      comparator: { ...frontierResult.comparator!, lives_per_dollar: null },
+    }
+    const unpricedSociety: BenchResult = {
+      ...benchResult,
+      arms: {
+        ...benchResult.arms,
+        society: { ...benchResult.arms.society, lives_per_dollar: null },
+      },
+    }
+    vi.mocked(api.bench).mockResolvedValue([unpricedSociety, unpriced])
+    render(<BenchTab />)
+    // Main arm table: null reads "unpriced", never "∞" (that is for a free arm).
+    expect(await screen.findByText('unpriced')).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/NaN/)
+    const panelButton = await screen.findByRole('button', { name: /12-model frontier/i })
+    fireEvent.click(panelButton)
+
+    expect(screen.getByTestId('frontier-panel')).toBeInTheDocument()
+    expect(screen.getByText(/unpriced lives\/\$/i)).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/NaN/)
+  })
+
 })
