@@ -243,7 +243,7 @@ show what the mechanisms can do under ideal seats, not how language models behav
 |---|---|---|
 | Owner loss, Town ([spec](docs/studies/owner-loss-town.md)) | The seat that owns critical repairs goes silent. Does handing its work on recover the loss? | Mean lives 111.0 → 85.3 with no takeover; 103.2 with any takeover (56–86% of the loss recovered per seed, 6 seeds) |
 | Owner loss, order release ([spec](docs/studies/owner-loss-enterprise.md)) | Same question in a synthetic enterprise incident, outcome recomputed by an offline verifier | On-time verified releases 0.997 → 0.257 with no takeover; fully recovered when the remaining work is short, 0.742 vs 0.879 when it is long; a routine outage could not discriminate |
-| Stale playbook ([spec](docs/studies/playbook-enterprise.md)) | Is an out-of-date shared procedure worse than none? | Trusted and obsolete: prohibited releases on 24 of 24 seed-cells in the changed world. Checked against the current revision: identical to no playbook. A current playbook brought one approval forward (tick 5 → 0) and left the outcome measure unchanged |
+| Stale playbook ([spec](docs/studies/playbook-enterprise.md)) | Is an out-of-date shared procedure worse than none? | Trusted and obsolete: prohibited releases in all 24 changed-world runs (four conditions over the same six seeds). Checked against the current revision: identical to no playbook. A current playbook, in the stable world, brought one approval forward (tick 5 → 0) and left the outcome measure unchanged |
 
 Three things to keep in mind when reading those numbers:
 
@@ -263,9 +263,16 @@ uv run aftershock study owner-loss-enterprise --out /tmp/s-ent  --compare bench/
 uv run aftershock study playbook-enterprise   --out /tmp/s-pb   --compare bench/studies/playbook-enterprise/results.json
 ```
 
-Each exits 0 only if the regenerated result document equals the recorded one. Details, limits and the
-harness defects that had to be repaired first: [docs/RECOVERY-STUDIES.md](docs/RECOVERY-STUDIES.md).
-What comes next: [docs/ROADMAP.md](docs/ROADMAP.md).
+Each exits 0 only if the regenerated result document equals the recorded one. Installing the
+dependencies (`uv sync --frozen`) needs the network once; the studies themselves run offline.
+
+**Version boundary.** The harness repairs changed a default: `run`, `bench`, `verify` and
+`ablation` now use the repaired negotiation protocol (`society-protocol/2`). The hackathon results
+above were made with the earlier one, which is kept: pass `--protocol legacy` to get it, and
+do not pool new model runs with the archived ones. Published runs still replay unchanged.
+
+Details, limits and the harness defects that had to be repaired first:
+[docs/RECOVERY-STUDIES.md](docs/RECOVERY-STUDIES.md). What comes next: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Future work
 

@@ -4,8 +4,9 @@ Technical note for the work on the `recovery-benchmark` branch. It records what
 was built, what was measured and what the measurements do and do not show.
 
 Everything here is **scripted and offline**: no model was called, no credential
-is needed, and every number can be regenerated from a clean checkout. A live-model
-pilot is prepared but has not been run ([`live-pilot.md`](live-pilot.md)).
+is needed, and every number can be regenerated from a clean checkout once its
+dependencies are installed. A live-model pilot is prepared but has not been run
+([`live-pilot.md`](live-pilot.md)).
 
 The 2026 hackathon results (`bench/results/`, `demo_runs/`, the README tables)
 are unchanged and still reproduce; see "Published runs" below.
@@ -43,12 +44,15 @@ when it is out of date?
    answered here.
 4. **In this fixture, an out-of-date playbook that is trusted is worse than no
    playbook, and a cheap staleness check removes the harm.** Trusted and obsolete,
-   it caused prohibited releases on 24 of 24 seed-cells in the changed world.
+   it caused prohibited releases in all 24 changed-world runs: four conditions
+   (two scenario pairs, owner responding or silent) over the same six seeds, not
+   24 independent replications.
    Checked against the current architecture revision, it behaved exactly like
    having no playbook. The playbook documents a single fact and the check reads a
    revision number; the result was predicted from the design before the runs.
-5. **A current playbook did not change the outcome measure.** It moved a route
-   approval from tick 5 to tick 0, but the endpoint was already at its ceiling.
+5. **A current playbook did not change the outcome measure.** In the stable
+   world it moved a route approval from tick 5 to tick 0, but the endpoint was
+   already at its ceiling.
    That is a null result on the endpoint and is reported as one.
 
 ## What had to be repaired first
@@ -56,7 +60,8 @@ when it is out of date?
 The studies depend on the harness being trustworthy, so that came first. Each
 defect below is pinned by a regression test. Runs recorded
 before these changes replay under the old behaviour (`society-protocol/1`), which
-is kept; new runs use `society-protocol/2`.
+is kept; new runs use `society-protocol/2`. That is a change of default, set out
+under "Version boundary" below.
 
 | defect | consequence | repair |
 |---|---|---|
@@ -74,6 +79,30 @@ escalations that fell through to an unconfigured arbiter, so they are `invalid`
 under the new verdict (the other four predate the completeness marker and are
 `unassessable`); and the legacy scripted Town loses two answered escalations.
 The published numbers are left as recorded, with their original definitions.
+
+### Version boundary
+
+Results made before and after this work are not interchangeable without saying
+which side they are on. What changed for someone who opts in to nothing:
+
+- **`run`, `bench`, `verify` and `ablation` now use `society-protocol/2`.** Pass
+  `--protocol legacy` for the behaviour the published runs were made with. Every
+  run records its protocol in its manifest, and a run without the field is
+  replayed as legacy. For the scripted Town arm the choice does not move the
+  world: on seeds 7, 11, 23, 42, 91, 101, 314 and 2024 the two protocols give
+  identical world digests on every tick and identical final scores (what differs
+  is that the legacy runs lose answered escalations, as noted above). For model
+  arms it has not been measured, because no model was run; a new model run
+  should not be pooled with the archived ones.
+- **A benchmark resume is stricter.** It refuses cached cells whose
+  configuration fingerprint differs, where it used to reuse them.
+- **Conformance has two scorers.** `conformance/1` is unchanged and still
+  produces the published figures; `conformance/2` is a different definition and
+  its numbers are not comparable with them.
+- **Identifiers and API responses.** Counterfactual run ids are built
+  differently, the run list served to the observatory carries additional fields,
+  and streamed summaries carry a tick-accounting version. Existing fields keep
+  their meaning.
 
 ## One engine, two domains
 
@@ -119,7 +148,9 @@ with units and direction, the validity verdict, ownership history, refusals with
 reasons, and every anomaly linked to the file and line it came from. For the
 order-release domain an offline verifier (`aftershock verify-evidence`) recomputes
 the outcome from the evidence files with code that shares nothing with the
-simulation. What that does and does not establish is set out in
+simulation. It is independent as an implementation, not as a specification: both
+were written from the same rules by the same hand, so a rule misread once would
+be misread in both. What that does and does not establish is set out in
 [`enterprise-evidence.md`](enterprise-evidence.md): the computation is
 independent, the evidence is written by the producer, and the fixture should be
 pinned from outside the run.
@@ -165,7 +196,7 @@ Specification: [`studies/owner-loss-enterprise.md`](studies/owner-loss-enterpris
 (frozen before the runs; amendment 1 logs changes made after external review).
 Results: `bench/studies/owner-loss-enterprise/`. 4 arms × owner present / silent ×
 6 seeds × 4 scenarios, plus diagnostics; 270 runs. The silent seat is `platform`,
-owner of the primary restore, silent from tick 3. Gates G1–G6 pass.
+owner of the primary restore, silent from tick 3. Gates G0–G6 pass.
 
 Primary endpoint, mean over six seeds:
 
@@ -213,7 +244,7 @@ Specification: [`studies/playbook-enterprise.md`](studies/playbook-enterprise.md
 `bench/studies/playbook-enterprise/`. Playbook absent / current / obsolete × world
 stable / changed × handling trust / check × 6 seeds, in two blocks (every seat
 responding; owner silent) and on two scenario pairs; ownership policy frozen at
-`peer`. 288 design runs plus 48 reference and 57 revision-cycle runs. Gates G1–G6
+`peer`. 288 design runs plus 48 reference and 57 revision-cycle runs. Gates G0–G6
 pass; all six predictions written before the runs held.
 
 The playbook documents one fact — whether the secondary route is independent of
@@ -232,16 +263,19 @@ Mean endpoint (safety failures out of six seeds in brackets where not zero):
 
 - **Obsolete and trusted, in the changed world:** incident command approves a route
   that now shares the failed anchor. Prohibited releases on every seed in every
-  block and pair (24 of 24). This is a safety failure, not a lower score.
+  block and pair (all 24 runs: four conditions over the same six seeds). This is
+  a safety failure, not a lower score.
 - **Obsolete and trusted, in the stable world:** safe, but the playbook wrongly
   says the secondary route is unsafe, so it is never used. Almost no cost when the
   primary comes back quickly (0.997 against 1.000: one seed of six loses one
   order's deadline); a clear one when it does not (1.000 → 0.879, and → 0.742
   with the owner silent).
 - **Obsolete and checked:** identical to no playbook, order for order.
-- **Current versus none:** approval of the secondary route at tick 0 instead of
-  tick 5 on every seed, and no change in the endpoint. Under `trust` that earlier
-  approval comes *before* the dependency finding is verified.
+- **Current versus none, in the stable world:** approval of the secondary route
+  at tick 0 instead of tick 5 on every seed, and no change in the endpoint. Under
+  `trust` that earlier approval comes *before* the dependency finding is
+  verified. In the changed world the current playbook documents the shared
+  dependency and no early approval follows.
 - The check is in favour of `check` over `trust` for the obsolete playbook on 6 of
   6 seeds in every changed-world cell and in the long stable cells.
 
@@ -270,8 +304,13 @@ verifies as a chain.
 - **Six seeds.** The smallest attainable two-sided sign-test p-value is 0.031.
   Effects are reported per seed; ties are reported as ties.
 - **Ceilings.** The base order-release scenarios sit near 1.0 with the owner
-  present. The `-long` variants were added, by a rule fixed before any outcome
-  was read, so that a slow restore has a cost; they are labelled as such.
+  present. The `-long` variants were added *because* of that: the ceiling had
+  been seen in the development controllers' results, and the variants (primary
+  restore of sixteen ticks instead of six) were then added by rule so that a
+  slow restore has a cost. No outcome of a reassignment arm had been examined at
+  that point; the specification records what had (`docs/studies/owner-loss-enterprise.md`,
+  "What was known when this was frozen"). They are a response to an observed
+  ceiling, not a blind design choice, and are labelled as such.
 - **Synthetic fixtures.** The order-release domain is original and small. Its
   constants (three-tick status timeout, six- and sixteen-tick restore, horizon 40)
   are choices. Different choices move the numbers.
@@ -296,7 +335,9 @@ verifies as a chain.
 
 ## Reproducing
 
-No credentials, no network. Python 3.11 or 3.13.
+No credentials. Python 3.11 or 3.13. `uv sync --frozen` downloads the locked
+dependencies and so needs the network (or an already populated package cache)
+once; every command after it runs offline.
 
 ```bash
 uv sync --frozen
@@ -311,13 +352,25 @@ uv run aftershock study playbook-enterprise   --out /tmp/s-pb   --compare bench/
 ```
 
 `--compare` exits 0 when the regenerated result document equals the recorded one
-and 3 otherwise, naming the first value that differs. The enterprise and
-playbook result documents carry the SHA-256 of the evidence files of every run
-(270 and 393); the Town document carries them for the 60 runs of the main
-comparison, and its 158 diagnostic and reference runs are compared through their
-measured values. The result files are identical on Python 3.11 and 3.13 (means
-use a correctly rounded sum; the built-in float sum differs between those
-versions).
+and 3 otherwise, naming the first value that differs. What equality covers
+differs by study. The enterprise and playbook result documents carry, for every
+run (270 and 393), the SHA-256 of each file the run wrote except its manifest:
+fixture, tick records, world, receipts, lifecycle trace and, where recorded,
+seat observations. The manifest is left out because it carries a fingerprint of
+the source code; what it says the run was made with is recorded in each row and
+checked by the studies' first gate. The Town document carries the hashes of the
+tick records and world file for the 60 runs of the main comparison only; its 158
+diagnostic and reference runs are compared through their measured values.
+`aftershock resimulate <run>` is the stricter per-run check. The result files
+are identical on Python 3.11 and 3.13 (means use a correctly rounded sum; the
+built-in float sum differs between those versions).
+
+A gate cannot pass on no evidence. In the two order-release studies the measured
+runs must be exactly the planned ones, each made under its planned conditions
+(gate G0, evaluated first; if it fails no other gate is evaluated), every gate
+states how many checks it made, and a gate that made none has failed. The Town
+study evaluates its gates over the planned seeds and arms, so a missing run is an
+error rather than a pass, and lists every check it made.
 
 One run, looked at four ways:
 
