@@ -107,6 +107,11 @@ def _price_for(model: str) -> tuple[float, float] | None:
     return MODEL_PRICES_USD_PER_MTOK.get(model) or _load_extra_prices().get(model)
 
 
+def price_of(model: str) -> tuple[float, float] | None:
+    """(usd_per_1M_input, usd_per_1M_output) for a model, or None when it is unpriced."""
+    return _price_for(model)
+
+
 def known_models() -> set[str]:
     """All models with a known price (Qwen table + AFTERSHOCK_MODEL_PRICES)."""
     return set(MODEL_PRICES_USD_PER_MTOK) | set(_load_extra_prices())
