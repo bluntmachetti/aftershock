@@ -1067,8 +1067,8 @@ covers the directory, this covers the files read from inside it. The run list an
 replay resolver do not make that check.
 
 The Recovery routes (`evidence`, `views`, `board`) are bounded in what they read, build and
-send. A run whose files exceed `_RECOVERY_MAX_RUN_BYTES` (16 MiB; a study run is about
-1.3 MB) is refused with 422, and so is a response that would exceed
+send. A run whose files exceed `_RECOVERY_MAX_RUN_BYTES` (16 MiB; a study run is one to
+two megabytes) is refused with 422, and so is a response that would exceed
 `_RECOVERY_MAX_RESPONSE_BYTES` (8 MiB; the largest from a study run is about 0.2 MB).
 `evidence` and `board` are derived once per state of the run's files and kept as encoded
 bytes in a small store (keyed by each file's name, size and modification time; at most 16
@@ -1081,20 +1081,28 @@ reader refuses from entity counts before it draws a frame. Past a limit the boar
 All three routes pass their response through the same withholding (`_withhold`). What a
 failing seat reported is free text written at run time (an exception message can name local
 paths, an endpoint or model output): it is read from the run's `ticks.ndjson` and replaced
-by a fixed marker wherever a response repeats it, whole or as the 160-character quotation
-other records carry. Path- and URL-like text (absolute or home-relative paths of any
-length, Windows drive paths, anything with a scheme) is replaced in every string and every
-key. Record pointers stay, so the text can be found in the run's own files, and a scheduled
-silence is a fixed marker and is kept. A run with no failing seat and no path in its records
-is served exactly as recorded (tested on every tick of a study run). `views` adds
-`text_withheld`: when true, the digest beside a view is of the recorded observation and not
-of the text displayed, and the page says so. The patterns do a bounded amount of work at
-each position, and the search for seat error text has an allowance (`_WITHHOLD_MAX_WORK`,
-in characters compared); a response that would exceed it is refused with 422 rather than
-served unsearched. This is pattern-based: it removes the kinds of
-text named here, not everything a run file could contain, so the observatory should serve
-only run directories its operator would be willing to show. `aftershock export-evidence`
-is not affected and stays complete.
+by a fixed marker wherever a value repeats it, whole or as the 160-character quotation
+other records carry. An error text shorter than 16 characters is replaced only where it is
+the whole of a value: replacing a word wherever it occurs would damage the record and hide
+nothing. Path- and URL-like text is replaced in every string value: anything with a scheme;
+absolute paths of one segment or more, including `//server/share`; paths from a home
+directory (`~/x`, `~name/x`), from the current one (`./x`, `../x`) or from a variable
+(`$HOME/x`); Windows paths with a
+drive, with either slash, or with a server (`\\server\share`). A slash after a word
+character (`orders/tick`, `3/4`) is not a path. Keys are part of a record's shape: path- and
+URL-like text is replaced in them too, an error text never is, and two keys that would be
+rewritten to the same text are kept apart with a number, so no key of a response's schema is
+renamed and no entry is dropped. Record pointers stay, so the text can be found in the run's
+own files, and a scheduled silence is a fixed marker and is kept. A run with no failing seat
+and no path in its records is served exactly as recorded (tested on every tick of a study
+run). `views` adds `text_withheld`: when true, the digest beside a view is of the recorded
+observation and not of the text displayed, and the page says so. The patterns do a bounded
+amount of work at each position, and the search for seat error text has an allowance
+(`_WITHHOLD_MAX_WORK`, in characters compared); a response that would exceed it is refused
+with 422 rather than served unsearched. This is pattern-based: it removes the kinds of text
+named here, not everything a run file could contain (a host name without a scheme, an
+address, a name), so the observatory should serve only run directories its operator would be
+willing to show. `aftershock export-evidence` is not affected and stays complete.
 
 **UI.** Pure derivations live in `web/src/lib/recovery.ts` (owner lanes, scrubber markers,
 per-tick filters, metric formatting, controller labels, comparability). Runs are grouped by

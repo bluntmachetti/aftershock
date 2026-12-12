@@ -490,7 +490,7 @@ _NO_OBSERVATIONS = "this run was not recorded with observations"
 # --- Recovery routes: how much they read, and what text they pass on -----------------------
 
 # Most bytes of regular files directly inside a run directory that the Recovery routes
-# will read for one request. A run of the recorded studies is about 1.3 MB.
+# will read for one request. A run of the recorded studies is one to two megabytes.
 _RECOVERY_MAX_RUN_BYTES = 16 * 1024 * 1024
 # Most bytes one Recovery response may be. The largest from a recorded study run is the
 # incident board, about 0.2 MB.
@@ -504,18 +504,32 @@ _RUN_TOO_LARGE = "not a readable run: its files exceed the size the Recovery vie
 _RESPONSE_TOO_LARGE = "not a readable run: the document derived from it is too large to serve"
 _WITHHELD_ERROR = "[error text withheld from the web view; it is in the run's own files]"
 _WITHHELD_PATH = "[path withheld]"
-# URLs, absolute or home-relative paths (one segment is enough), Windows drive paths.
-# A slash that follows a word character ("orders/tick", "3/4") is not a path.
+# What is taken for an address or a path, and replaced:
+#   - anything with a scheme (``https://…``, ``file://…``);
+#   - an absolute path, of one segment or more, with one or more leading slashes
+#     (``/x``, ``/srv/a/b``, ``//server/share``);
+#   - a path from a home directory (``~/x``, ``~name/x``), from here (``./x``, ``../x``)
+#     or from a variable (``$HOME/x``, ``${TMP}/x``);
+#   - a Windows path with a drive (``C:\x``, ``C:/x``) or a server (``\\server\share``).
+# A slash that follows a word character or a percent sign ("orders/tick", "3/4",
+# "and/or", "50%/tick") is not a path.
 # Every part does a bounded amount of work at each position, so a long unbroken token
 # costs time in proportion to its length (the scheme is looked for in the 16 characters
 # before "://", not in the whole token).
+_PATH_END = r"[^\s'\":,;<>)\]}]"
 _PATH_OR_URL_RE = re.compile(
     r"[A-Za-z][A-Za-z0-9+.-]{0,15}://[^\s'\"<>)\]}]+"
-    r"|(?<![\w./~-])~?/[^\s/'\":,;<>)\]}]+(?:/[^\s/'\":,;<>)\]}]*)*"
-    r"|\b[A-Za-z]:\\[^\s'\"<>)\]}]+"
+    rf"|(?<![\w./~%$}}\\-])(?:~[\w.-]{{0,64}}|\.{{1,2}}|\$\{{?[A-Za-z_]\w{{0,63}}\}}?)?"
+    rf"/+(?:(?!/){_PATH_END})+(?:/{_PATH_END}*)*"
+    r"|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s'\"<>)\]}]+"
+    r"|(?<!\\)\\\\[^\s\\'\"<>)\]}]+(?:\\[^\s'\"<>)\]}]*)*"
 )
 # How much of a seat's error text other records quote (see validity.py).
 _QUOTED_ERROR_CHARS = 160
+# An error text shorter than this is withheld only where it is the whole of a value.
+# Replacing a word such as "tick" wherever it occurs would damage the record and hide
+# nothing.
+_SHORT_ERROR_CHARS = 16
 # Searching a response for seat error text costs (texts to look for) x (text searched).
 # The allowance is in characters compared, with a fixed charge per string; a study run
 # with a few hundred distinct errors uses well under a tenth of it. Past it the route
@@ -592,24 +606,34 @@ class _DocumentCache:
 
 
 def _withhold(value: Any, errors: tuple[str, ...] = ()) -> Any:
-    """A copy of ``value`` safe to serve: in every string, and every key, each text in
-    ``errors`` and every path- or URL-like run of characters is replaced by a fixed
-    marker. Applied to every Recovery response.
+    """A copy of ``value`` safe to serve.
+
+    In every string value, each text in ``errors`` is replaced by a fixed marker
+    (a text shorter than ``_SHORT_ERROR_CHARS`` only where it is the whole value),
+    and every path- or URL-like run of characters by another. Keys are part of the
+    shape of a record: only path- and URL-like text is replaced in them, never an
+    error text, and two keys that would become the same are kept apart with a
+    number, so nothing is renamed out of a schema and nothing is dropped. Applied to
+    every Recovery response.
 
     Raises ``_TooMuchToWithhold`` when searching for ``errors`` would cost more than
     ``_WITHHOLD_MAX_WORK``; nothing is returned half-searched.
     """
-    shortest = min(map(len, errors), default=0)
+    whole = frozenset(e for e in errors if len(e) < _SHORT_ERROR_CHARS)
+    anywhere = tuple(e for e in errors if len(e) >= _SHORT_ERROR_CHARS)
+    shortest = min(map(len, anywhere), default=0)
     work = 0
 
     def text(string: str) -> str:
         nonlocal work
+        if string in whole:
+            return _WITHHELD_ERROR
         # A string shorter than every error text cannot contain one.
-        if errors and len(string) >= shortest:
-            work += len(errors) * (len(string) + _WITHHOLD_STRING_CHARGE)
+        if anywhere and len(string) >= shortest:
+            work += len(anywhere) * (len(string) + _WITHHOLD_STRING_CHARGE)
             if work > _WITHHOLD_MAX_WORK:
                 raise _TooMuchToWithhold
-            for error in errors:
+            for error in anywhere:
                 if error in string:
                     string = string.replace(error, _WITHHELD_ERROR)
         return _PATH_OR_URL_RE.sub(_WITHHELD_PATH, string)
@@ -618,8 +642,22 @@ def _withhold(value: Any, errors: tuple[str, ...] = ()) -> Any:
         if isinstance(item, str):
             return text(item)
         if isinstance(item, dict):
-            return {text(key) if isinstance(key, str) else key: walk(inner)
-                    for key, inner in item.items()}
+            out: dict[Any, Any] = {}
+            numbered: dict[str, int] = {}
+            for key, inner in item.items():
+                served_key = _PATH_OR_URL_RE.sub(_WITHHELD_PATH, key) if isinstance(
+                    key, str) else key
+                if served_key != key:
+                    # Rewritten: keep it apart from every other key of this object.
+                    base, n = served_key, numbered.get(served_key, 0)
+                    while True:
+                        n += 1
+                        served_key = base if n == 1 else f"{base} ({n})"
+                        if served_key not in item and served_key not in out:
+                            break
+                    numbered[base] = n
+                out[served_key] = walk(inner)
+            return out
         if isinstance(item, list):
             return [walk(inner) for inner in item]
         return item

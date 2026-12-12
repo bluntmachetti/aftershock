@@ -405,10 +405,50 @@ def test_paths_of_one_segment_and_keys_are_withheld_and_ordinary_text_is_not() -
     assert web._withhold({"/etc/shadow": {"https://endpoint.invalid/v1": ["/tmp/a"]}}) == {
         marker: {marker: [marker]}}
     assert web._withhold({3: "kept", "plain": 4}) == {3: "kept", "plain": 4}
+    for path in ("//server/share", "//server/share/x.txt", "~bob/notes/x", "~/notes",
+                 "../secret/key.pem", "./local/file", "C:/Users/me/k.txt",
+                 "C:\\Users\\me\\k.txt", "\\\\server\\share\\f.txt", "file:///etc/passwd",
+                 "/a", "$HOME/secret/key.pem", "${TMPDIR}/x"):
+        assert web._withhold(path) == marker, path
+        assert web._withhold(f"see {path} now") == f"see {marker} now", path
+        assert web._withhold(f"key=({path})") == f"key=({marker})", path
     for ordinary in ("orders/tick", "3/4 released", "and/or", "a / b", "n/a", "t5 -> t6",
                      "docs/studies/owner-loss-enterprise.md", "ticks.ndjson:4",
-                     "approved on an impaired anchor", "1 / 2", "on-time/verified"):
+                     "approved on an impaired anchor", "1 / 2", "on-time/verified",
+                     "50%/tick", "ratio 12:30", "x: y", "a.b.c", "...", "//", "/", "a\\b",
+                     "T12 / 39", "version 2.0/3.0", "p=0.031", "silenced@3", "e.g. x",
+                     "$5/order", "cost $0.31", "${x}"):
         assert web._withhold(ordinary) == ordinary, ordinary
+
+
+def test_withholding_keeps_the_shape_of_a_record() -> None:
+    """Keys are schema. An error text never renames one, and two keys that would be
+    rewritten to the same text stay two keys."""
+    marker, withheld = web._WITHHELD_PATH, web._WITHHELD_ERROR
+    long_error = "ProviderError: connection refused by upstream"
+    errors = web._error_texts(["tick", "ticks_recorded", long_error])
+    record = {"tick": 4, "ticks": {"4": {}}, "ticks_recorded": [0, 1],
+              "note": "tick", "file": "ticks.ndjson", long_error: "tick 4",
+              "detail": f"failed: {long_error}"}
+    assert web._withhold(record, errors) == {
+        "tick": 4, "ticks": {"4": {}}, "ticks_recorded": [0, 1],
+        "note": withheld,                    # a short error text, as the whole value
+        "file": "ticks.ndjson",              # ... but never inside another word
+        long_error: "tick 4",                # keys are not searched for error text
+        "detail": f"failed: {withheld}"}
+    # distinct path-like keys stay distinct, in order, and never take an existing name
+    served = web._withhold({"/first": {"value": 1}, "/second": {"value": 2},
+                            marker: {"value": 3}, "/third": {"value": 4}})
+    assert served == {f"{marker} (2)": {"value": 1}, f"{marker} (3)": {"value": 2},
+                      marker: {"value": 3}, f"{marker} (4)": {"value": 4}}
+    assert list(web._withhold({"/a": 1, "/b": 2})) == [marker, f"{marker} (2)"]
+    # many such keys cost time in proportion to their number
+    import time
+
+    many = {f"/k{n}": n for n in range(200_000)}
+    started = time.perf_counter()
+    assert len(web._withhold(many)) == len(many)
+    assert time.perf_counter() - started < 10
 
 
 def test_withholding_takes_time_in_proportion_to_the_text() -> None:
@@ -431,11 +471,12 @@ def test_withholding_takes_time_in_proportion_to_the_text() -> None:
 
 
 def test_searching_for_seat_errors_has_a_work_allowance(monkeypatch: pytest.MonkeyPatch) -> None:
-    errors = web._error_texts(["E" * 40, "F" * 400])
-    assert [len(e) for e in errors] == [400, 160, 40]
+    errors = web._error_texts(["E" * 40, "F" * 400, "brief"])
+    assert [len(e) for e in errors] == [400, 160, 40, 5]   # the short one is not searched for
     document = {"a": ["short", "x" * 1000, "y" * 1000], "b" * 50: "z"}
-    # strings shorter than every error text cannot contain one and cost nothing
-    charged = 3 * (1000 + 64) * 2 + 3 * (50 + 64)
+    # strings shorter than every error text cannot contain one and cost nothing, and
+    # keys are not searched for error text at all
+    charged = 3 * (1000 + 64) * 2
     monkeypatch.setattr(web, "_WITHHOLD_MAX_WORK", charged)
     assert web._withhold(document, errors) == document
     monkeypatch.setattr(web, "_WITHHOLD_MAX_WORK", charged - 1)
