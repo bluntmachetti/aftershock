@@ -20,6 +20,7 @@ from aftershock.kernel.protocol import (
     TokenUsage,
 )
 from aftershock.kernel.roles import RoleSpec
+from aftershock.kernel.versions import PROTOCOL_LEGACY
 from aftershock.llm.agent import LLMAgent, sample_seed
 from aftershock.llm.provider import MockProvider, ProviderError
 
@@ -162,7 +163,10 @@ async def test_valid_response_proposals_mapped() -> None:
 
 @pytest.mark.asyncio
 async def test_inbox_filtering_drops_unknown_proposal_ids() -> None:
-    """Responses whose proposal_id is not in inbox are dropped."""
+    """Under PROTOCOL_LEGACY, responses whose proposal_id is not in inbox are dropped.
+
+    (The current protocol passes them to the kernel — see test_addressing_contract.py.)
+    """
     inbox_prop = Proposal(
         proposal_id="commander-t1-p0",
         sender="commander",
@@ -182,7 +186,7 @@ async def test_inbox_filtering_drops_unknown_proposal_ids() -> None:
     )
     provider = MockProvider(script=[response_json])
     role = _make_role()
-    agent = LLMAgent("medical", role, provider, "")
+    agent = LLMAgent("medical", role, provider, "", protocol=PROTOCOL_LEGACY)
     obs = _make_obs(tick=2, inbox=(inbox_prop,))
 
     result = await agent.act(obs)

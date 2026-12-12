@@ -5,6 +5,8 @@ DECISION_DOCS        — one usage line per registered decision type (auction-fr
 DECISION_DOCS_DIRECT — same decision types but dispatch is documented as directly usable;
                        for swarm/solo arms where agents dispatch without an auction.
 PROPOSAL_DOCS        — one usage line per ProposalKind value (four total).
+PROPOSAL_DOCS_CURRENT — the same four lines under the current protocol, each stating
+                       its addressing rule (who goes in ``recipient``).
 build_llm_agents     — constructs six LLMAgents for the town society.
 """
 
@@ -12,6 +14,7 @@ from __future__ import annotations
 
 from aftershock.kernel.agents import Agent
 from aftershock.kernel.roles import RoleSpec
+from aftershock.kernel.versions import PROTOCOL_CURRENT, PROTOCOL_LEGACY
 from aftershock.llm.agent import LLMAgent
 from aftershock.llm.contract import decision_contract
 from aftershock.llm.provider import Provider
@@ -142,6 +145,67 @@ PROPOSAL_DOCS_VERBOSE: dict[str, str] = {
     ),
 }
 
+# Current-protocol proposal docs. The kernel routes on ``recipient`` (resource_request
+# must be null; info_share null broadcasts, an id sends a direct note; escalation and
+# task_handoff REQUIRE a known agent id other than the sender), so each line states
+# its rule in the same words the tool schema enforces. The published PROPOSAL_DOCS
+# never told a model to set ``recipient`` on an escalation; under PROTOCOL_LEGACY
+# they are still used byte-for-byte.
+PROPOSAL_DOCS_CURRENT: dict[str, str] = {
+    "resource_request": (
+        "resource_request, recipient null, body {mission_id, resource, qty, urgency 1-10}:"
+        " bid for a contested resource; the auction ranks by priority, severity,"
+        " deadline, urgency — if outbid, the ruling names what won, so reassess before"
+        " re-bidding"
+    ),
+    "task_handoff": (
+        "task_handoff, recipient REQUIRED = agent_id taking the task,"
+        " body {mission_id, why}: hand a task to that agent"
+    ),
+    "escalation": (
+        "escalation, recipient REQUIRED = agent_id who should act (commander for"
+        " command attention), body {mission_id, why}: use when deadline pressure is"
+        " high and staffing far below need"
+    ),
+    "info_share": (
+        "info_share, recipient null = all agents or one agent_id, body {message}:"
+        " share situational info; auto-accepted — never grants resources"
+    ),
+}
+
+# Current-protocol counterpart of PROPOSAL_DOCS_VERBOSE for the contract on/off
+# ablation control (contract_trim=False): the verbose wording, with the same
+# addressing rules as PROPOSAL_DOCS_CURRENT.
+PROPOSAL_DOCS_VERBOSE_CURRENT: dict[str, str] = {
+    "resource_request": (
+        "resource_request, recipient null, body {mission_id, resource, qty, urgency"
+        " 1-10}: bid in the contested-resource auction; the auction ranks bids by mission"
+        " priority, severity, deadline, and urgency — if outbid the ruling names what"
+        " won, so adjust urgency or reassess before re-bidding"
+    ),
+    "task_handoff": (
+        "task_handoff, recipient REQUIRED = the agent_id taking the task, body"
+        " {mission_id, why}: transfer responsibility for a task to that specific agent"
+    ),
+    "escalation": (
+        "escalation, recipient REQUIRED = the agent_id who should act (the commander for"
+        " command-level attention), body {mission_id, why}: use when deadline pressure is"
+        " high and staffing is critically below requirements"
+    ),
+    "info_share": (
+        "info_share, recipient null = all other agents or one agent_id for a direct note,"
+        " body {message}: share situational information; automatically accepted by the"
+        " kernel — never grants resources"
+    ),
+}
+
+
+def proposal_docs_for(protocol: str, trim: bool = True) -> dict[str, str]:
+    """The proposal-doc map for a protocol version and contract-trim setting."""
+    if protocol == PROTOCOL_LEGACY:
+        return PROPOSAL_DOCS if trim else PROPOSAL_DOCS_VERBOSE
+    return PROPOSAL_DOCS_CURRENT if trim else PROPOSAL_DOCS_VERBOSE_CURRENT
+
 
 # ---------------------------------------------------------------------------
 # LLM agent factory
@@ -162,6 +226,7 @@ def build_llm_agents(
     doctrine: bool = True,
     role_models: dict[str, str] | None = None,
     contract_trim: bool = True,
+    protocol: str = PROTOCOL_CURRENT,
 ) -> dict[str, Agent]:
     """Build one LLMAgent per town role, sharing the same provider instance.
 
@@ -210,6 +275,13 @@ def build_llm_agents(
                   PROPOSAL_DOCS_VERBOSE — the untrimmed control for the contract on/off
                   ablation (FIELD-NOTES §21). No effect on tool-mode roles (the JSON
                   contract is the trimmed surface). Δ = trimmed − untrimmed.
+        protocol: the society protocol version (``aftershock.kernel.versions``).
+                  ``PROTOCOL_LEGACY`` renders every prompt, contract and tool schema
+                  byte-identically to the published studies and keeps the adapter's
+                  legacy reply filter. The current protocol (default) states each
+                  proposal kind's addressing rule, lists the valid recipient ids (the
+                  roster minus the agent itself) and gives escalation/task_handoff
+                  tools a required ``recipient`` enum.
 
     Returns:
         dict mapping agent_id -> LLMAgent for all six town agents.
@@ -238,7 +310,8 @@ def build_llm_agents(
     # contract_trim selects the §21 trimmed proposal-doc descriptions (default) or the
     # pre-§21 verbose ones (the untrimmed ablation control). Only the JSON-mode
     # decision_contract path consumes this; tool-mode roles keep the trimmed PROPOSAL_DOCS.
-    proposal_docs = PROPOSAL_DOCS if contract_trim else PROPOSAL_DOCS_VERBOSE
+    proposal_docs = proposal_docs_for(protocol, trim=contract_trim)
+    tool_proposal_docs = proposal_docs_for(protocol, trim=True)
 
     agents: dict[str, Agent] = {}
     for agent_id in _TOWN_AGENT_IDS:
@@ -273,14 +346,18 @@ def build_llm_agents(
         if updates:
             role = role.model_copy(update=updates)
 
+        # Valid recipients for this agent: the roster minus itself (sorted).
+        recipients = tuple(a for a in _TOWN_AGENT_IDS if a != agent_id)
         if role.use_tools:
-            contract = tool_contract(has_proposals=True)
+            contract = tool_contract(has_proposals=True, protocol=protocol)
             tool_defs = build_role_tools(
                 allowed=role.allowed_decisions,
                 decision_docs=DECISION_DOCS,
-                proposal_docs=PROPOSAL_DOCS,
+                proposal_docs=tool_proposal_docs,
                 decision_param_schemas=decision_param_schemas,
                 proposal_param_schemas=proposal_param_schemas,
+                protocol=protocol,
+                recipients=recipients,
             )
             agents[agent_id] = LLMAgent(
                 agent_id=agent_id,
@@ -290,6 +367,7 @@ def build_llm_agents(
                 tool_defs=tool_defs,
                 tool_mapper=map_tool_calls,
                 engine_seed=engine_seed,
+                protocol=protocol,
             )
         else:
             contract = decision_contract(
@@ -297,6 +375,8 @@ def build_llm_agents(
                 decision_docs=DECISION_DOCS,
                 proposal_docs=proposal_docs,
                 trim=contract_trim,
+                protocol=protocol,
+                recipients=recipients,
             )
             agents[agent_id] = LLMAgent(
                 agent_id=agent_id,
@@ -304,5 +384,6 @@ def build_llm_agents(
                 provider=provider,
                 contract=contract,
                 engine_seed=engine_seed,
+                protocol=protocol,
             )
     return agents

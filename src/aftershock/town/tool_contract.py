@@ -18,11 +18,25 @@ from aftershock.kernel.protocol import (
     Proposal,
     ProposalKind,
     ProposalResponse,
+    Rejection,
 )
+from aftershock.kernel.versions import PROTOCOL_CURRENT, PROTOCOL_LEGACY
+from aftershock.llm.parse import normalise_recipient
 
 _DECISION_TOOLS = frozenset({"set_priority", "recall", "repair_road", "broadcast"})
 _PROPOSAL_KINDS = frozenset({"resource_request", "task_handoff", "escalation", "info_share"})
 _DISPATCH = "dispatch"
+
+# Addressing rule per proposal kind under the current protocol (the kernel enforces
+# the same table): "null" = arbitrated, no recipient; "optional" = null broadcasts,
+# an agent id sends a direct note; "required" = a known agent id other than the sender.
+RECIPIENT_RULE: dict[str, str] = {
+    "escalation": "required",
+    "info_share": "optional",
+    "resource_request": "null",
+    "task_handoff": "required",
+}
+_VALID_KINDS = ", ".join(sorted(k.value for k in ProposalKind))
 
 
 def build_role_tools(
@@ -31,8 +45,23 @@ def build_role_tools(
     proposal_docs: dict[str, str],
     decision_param_schemas: dict[str, dict[str, Any]],
     proposal_param_schemas: dict[str, dict[str, Any]],
+    protocol: str = PROTOCOL_CURRENT,
+    recipients: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
+    """Build the role's native tool definitions.
+
+    Under ``PROTOCOL_LEGACY`` the proposal tools keep the published schemas (an
+    optional free-text ``recipient`` on every kind). Under the current protocol the
+    ``recipient`` parameter follows RECIPIENT_RULE: required with an ``enum`` of
+    ``recipients`` for escalation/task_handoff, optional with the same enum for
+    info_share, absent for resource_request.
+    """
     tools: list[dict[str, Any]] = []
+    default_params = (
+        _proposal_default_params
+        if protocol == PROTOCOL_LEGACY
+        else lambda kind: _proposal_params_current(kind, recipients)
+    )
 
     for dtype in allowed:
         if dtype == _DISPATCH:
@@ -53,7 +82,7 @@ def build_role_tools(
                 _make_proposal_tool(
                     kind=kind,
                     description=proposal_docs[kind],
-                    params_schema=proposal_param_schemas.get(kind, _proposal_default_params(kind)),
+                    params_schema=proposal_param_schemas.get(kind, default_params(kind)),
                 )
             )
 
@@ -211,6 +240,30 @@ def _proposal_default_params(kind: str) -> dict[str, Any]:
     return base
 
 
+def _proposal_params_current(kind: str, recipients: tuple[str, ...]) -> dict[str, Any]:
+    """Current-protocol params schema: the recipient parameter follows RECIPIENT_RULE."""
+    base = _proposal_default_params(kind)
+    props: dict[str, Any] = base["properties"]
+    rule = RECIPIENT_RULE[kind]
+    if rule == "null":
+        del props["recipient"]
+        return base
+    recipient: dict[str, Any] = {"type": "string"}
+    if rule == "required":
+        recipient["description"] = (
+            "agent_id of whoever takes the task"
+            if kind == "task_handoff"
+            else "agent_id of whoever should act (commander for command attention)"
+        )
+        base["required"] = ["recipient", *base.get("required", [])]
+    else:
+        recipient["description"] = "One agent_id for a direct note; omit to tell everyone"
+    if recipients:
+        recipient["enum"] = list(recipients)
+    props["recipient"] = recipient
+    return base
+
+
 # ---------------------------------------------------------------------------
 # map_tool_calls — always returns AgentResponse
 # ---------------------------------------------------------------------------
@@ -221,7 +274,33 @@ def map_tool_calls(
     agent_id: str,
     tick: int,
     inbox_ids: frozenset[str],
+    *,
+    protocol: str = PROTOCOL_CURRENT,
+    adapter_rejections: list[Rejection] | None = None,
 ) -> AgentResponse:
+    """Map a tool_call array to an AgentResponse; never raises.
+
+    Under ``PROTOCOL_LEGACY`` behaviour is exactly as published: unknown tools,
+    unparsable arguments and unknown proposal kinds are skipped, and replies whose
+    proposal_id is not in ``inbox_ids`` are dropped. Under the current protocol
+    nothing is dropped silently: each unmappable call appends a Rejection to
+    ``adapter_rejections`` (so the agent can tell the model), replies are passed to
+    the kernel to accept or reject with a reason, and null-like recipient strings
+    are normalised to None.
+    """
+    current = protocol != PROTOCOL_LEGACY
+
+    def _reject(decision_id: str, decision_type: str, reason: str) -> None:
+        if current and adapter_rejections is not None:
+            adapter_rejections.append(
+                Rejection(
+                    decision_id=decision_id,
+                    agent_id=agent_id,
+                    decision_type=decision_type,
+                    reason=reason,
+                )
+            )
+
     if not tool_calls:
         return AgentResponse(
             agent_id=agent_id,
@@ -247,6 +326,18 @@ def map_tool_calls(
         try:
             args: dict[str, Any] = json.loads(args_str)
         except (json.JSONDecodeError, TypeError):
+            _reject(
+                f"{agent_id}-t{tick}-d{i}",
+                "tool_call",
+                f"tool '{name}': arguments are not valid JSON",
+            )
+            continue
+        if current and not isinstance(args, dict):
+            _reject(
+                f"{agent_id}-t{tick}-d{i}",
+                "tool_call",
+                f"tool '{name}': arguments must be a JSON object",
+            )
             continue
 
         if name in _DECISION_TOOLS:
@@ -265,13 +356,21 @@ def map_tool_calls(
             try:
                 kind = ProposalKind(kind_str)
             except ValueError:
+                _reject(
+                    f"{agent_id}-t{tick}-p{i}",
+                    "proposal",
+                    f"unknown proposal kind '{kind_str}'; valid kinds: {_VALID_KINDS}",
+                )
                 continue
             recognized += 1
+            recipient = args.get("recipient")
+            if current:
+                recipient = normalise_recipient(None if recipient is None else str(recipient))
             proposals.append(
                 Proposal(
                     proposal_id=f"{agent_id}-t{tick}-p{i}",
                     sender=agent_id,
-                    recipient=args.get("recipient"),
+                    recipient=recipient,
                     kind=kind,
                     body={k: v for k, v in args.items() if k != "recipient"},
                 )
@@ -279,7 +378,9 @@ def map_tool_calls(
         elif name == "accept_proposal":
             recognized += 1
             pid = args.get("proposal_id", "")
-            if pid not in inbox_ids:
+            if current:
+                pid = str(pid)
+            elif pid not in inbox_ids:
                 continue
             responses.append(
                 ProposalResponse(
@@ -292,7 +393,9 @@ def map_tool_calls(
         elif name == "decline_proposal":
             recognized += 1
             pid = args.get("proposal_id", "")
-            if pid not in inbox_ids:
+            if current:
+                pid = str(pid)
+            elif pid not in inbox_ids:
                 continue
             responses.append(
                 ProposalResponse(
@@ -305,6 +408,7 @@ def map_tool_calls(
         elif name == "no_op":
             recognized += 1
         else:
+            _reject(f"{agent_id}-t{tick}-d{i}", "tool_call", f"unknown tool '{name}'")
             continue
 
     if recognized == 0:
@@ -326,7 +430,13 @@ def map_tool_calls(
 # ---------------------------------------------------------------------------
 
 
-def tool_contract(has_proposals: bool) -> str:
+def tool_contract(has_proposals: bool, protocol: str = PROTOCOL_CURRENT) -> str:
+    """Behavioural contract for tool-mode agents; legacy text is the published one.
+
+    Under the current protocol the escalation line names the recipient explicitly
+    and a rule says a missing or unknown recipient is rejected and reported back
+    (the valid ids themselves are the ``enum`` on each tool's recipient parameter).
+    """
     lines = [
         "## How to Act",
         "",
@@ -342,8 +452,25 @@ def tool_contract(has_proposals: bool) -> str:
                 "- Respond to inbox messages via accept_proposal or decline_proposal.",
                 "- Resources come only through propose_resource_request — never dispatch",
                 "  decisions.",
-                "- Answer every proposal in your inbox via accept_proposal or decline_proposal.",
-                "- Escalate critical missions to the commander via propose_escalation.",
             ]
         )
+        if protocol == PROTOCOL_LEGACY:
+            lines.extend(
+                [
+                    "- Answer every proposal in your inbox via accept_proposal or"
+                    " decline_proposal.",
+                    "- Escalate critical missions to the commander via propose_escalation.",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    "- Answer every escalation and task_handoff in your inbox via"
+                    " accept_proposal or decline_proposal; info_share takes no response.",
+                    "- Escalate critical missions via propose_escalation with"
+                    ' recipient="commander".',
+                    "- A proposal with a missing or unknown recipient is rejected and"
+                    " reported back in RULINGS.",
+                ]
+            )
     return "\n".join(lines)

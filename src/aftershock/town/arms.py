@@ -19,6 +19,7 @@ from aftershock.kernel.agents import Agent
 from aftershock.kernel.negotiation import DefaultResolver
 from aftershock.kernel.registry import DecisionRegistry
 from aftershock.kernel.roles import RoleSpec, load_roles
+from aftershock.kernel.versions import PROTOCOL_CURRENT
 from aftershock.llm.agent import LLMAgent
 from aftershock.llm.contract import decision_contract
 from aftershock.town.counterfactual import GatedAgent, Intervention, SwitchingResolver
@@ -76,6 +77,7 @@ def build_arm(
     role_models: dict[str, str] | None = None,
     contract_trim: bool = True,
     intervention: Intervention | None = None,
+    protocol: str = PROTOCOL_CURRENT,
 ) -> ArmSetup:
     """Build all components for one (arm, seed) benchmark cell.
 
@@ -115,6 +117,10 @@ def build_arm(
                   pre-§21 verbose contract (the untrimmed control for the contract
                   on/off ablation, FIELD-NOTES §21). Δ = trimmed − untrimmed. No effect
                   on the scripted arm (it has no prompts).
+        protocol: the society protocol version (``aftershock.kernel.versions``)
+                  the LLM arms' prompts, tool schemas and adapters are built for.
+                  ``PROTOCOL_LEGACY`` reproduces the published prompts byte-for-byte.
+                  No effect on the scripted arm.
 
     Returns:
         ArmSetup with fully wired world, society, agents, registry, roles,
@@ -151,17 +157,17 @@ def build_arm(
         setup = _build_society(
             world, registry, seed, provider, lessons=lessons, use_tools=society_tools,
             engine_seed=engine_seed, doctrine=doctrine, role_models=role_models,
-            contract_trim=contract_trim,
+            contract_trim=contract_trim, protocol=protocol,
         )
     elif arm == "swarm":
         setup = _build_swarm(
             world, registry, seed, provider, engine_seed=engine_seed, doctrine=doctrine,
-            role_models=role_models, contract_trim=contract_trim,
+            role_models=role_models, contract_trim=contract_trim, protocol=protocol,
         )
     elif arm == "solo":
         setup = _build_solo(
             world, registry, seed, provider, engine_seed=engine_seed, doctrine=doctrine,
-            role_models=role_models, contract_trim=contract_trim,
+            role_models=role_models, contract_trim=contract_trim, protocol=protocol,
         )
     else:
         raise ValueError(f"unhandled arm {arm!r}")  # unreachable
@@ -242,6 +248,7 @@ def _build_society(
     doctrine: bool = True,
     role_models: dict[str, str] | None = None,
     contract_trim: bool = True,
+    protocol: str = PROTOCOL_CURRENT,
 ) -> ArmSetup:
     roles = load_roles(_TOWN_DIR / "roles")
     _six = ("commander", "comms", "fire", "infrastructure", "medical", "rescue")
@@ -250,7 +257,7 @@ def _build_society(
     agents = build_llm_agents(
         roles, provider, lessons=lessons, arm="society", force_tools=use_tools,
         engine_seed=engine_seed, doctrine=doctrine, role_models=role_models,
-        contract_trim=contract_trim,
+        contract_trim=contract_trim, protocol=protocol,
     )
     return ArmSetup(
         world=world,
@@ -272,6 +279,7 @@ def _build_swarm(
     doctrine: bool = True,
     role_models: dict[str, str] | None = None,
     contract_trim: bool = True,
+    protocol: str = PROTOCOL_CURRENT,
 ) -> ArmSetup:
     roles = load_roles(_TOWN_DIR / "roles_swarm")
     # Roster: agent_id == role name for the five swarm roles
@@ -295,6 +303,7 @@ def _build_swarm(
             decision_docs=DECISION_DOCS_DIRECT,
             proposal_docs={},  # swarm has no proposals — decisions-only contract
             trim=contract_trim,
+            protocol=protocol,
         )
         agents[agent_id] = LLMAgent(
             agent_id=agent_id,
@@ -302,6 +311,7 @@ def _build_swarm(
             provider=provider,
             contract=contract,
             engine_seed=engine_seed,
+            protocol=protocol,
         )
     return ArmSetup(
         world=world,
@@ -323,6 +333,7 @@ def _build_solo(
     doctrine: bool = True,
     role_models: dict[str, str] | None = None,
     contract_trim: bool = True,
+    protocol: str = PROTOCOL_CURRENT,
 ) -> ArmSetup:
     roles = load_roles(_TOWN_DIR / "roles_solo")
     solo_role = roles["solo"]
@@ -344,6 +355,7 @@ def _build_solo(
         decision_docs=DECISION_DOCS_DIRECT,
         proposal_docs={},  # solo has no proposals — decisions-only contract
         trim=contract_trim,
+        protocol=protocol,
     )
     agents: dict[str, Agent] = {
         "solo": LLMAgent(
@@ -352,6 +364,7 @@ def _build_solo(
             provider=provider,
             contract=contract,
             engine_seed=engine_seed,
+            protocol=protocol,
         )
     }
     return ArmSetup(

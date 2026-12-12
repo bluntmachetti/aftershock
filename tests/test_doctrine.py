@@ -369,15 +369,31 @@ def test_build_llm_agents_contract_trim_false_changes_prompt(roles: dict) -> Non
 
 
 def test_build_llm_agents_contract_trim_false_uses_verbose_proposal_docs(roles: dict) -> None:
-    """contract_trim=False swaps in PROPOSAL_DOCS_VERBOSE (the pre-§21 descriptions)."""
-    from aftershock.town.prompts import PROPOSAL_DOCS, PROPOSAL_DOCS_VERBOSE
+    """contract_trim=False swaps in PROPOSAL_DOCS_VERBOSE (the pre-§21 descriptions)
+    under the legacy protocol, and its current-protocol counterpart otherwise."""
+    from aftershock.kernel.versions import PROTOCOL_CURRENT, PROTOCOL_LEGACY
+    from aftershock.town.prompts import (
+        PROPOSAL_DOCS,
+        PROPOSAL_DOCS_CURRENT,
+        PROPOSAL_DOCS_VERBOSE,
+        PROPOSAL_DOCS_VERBOSE_CURRENT,
+    )
 
     provider = MockProvider(script=["{}"])
-    untrimmed = build_llm_agents(roles, provider, arm="society", contract_trim=False)
+    untrimmed = build_llm_agents(
+        roles, provider, arm="society", contract_trim=False, protocol=PROTOCOL_LEGACY
+    )
     commander = untrimmed["commander"]._system  # type: ignore[attr-defined]
     # The verbose resource_request description appears; the trimmed one does not.
     assert PROPOSAL_DOCS_VERBOSE["resource_request"] in commander
     assert PROPOSAL_DOCS["resource_request"] not in commander
+
+    current = build_llm_agents(
+        roles, provider, arm="society", contract_trim=False, protocol=PROTOCOL_CURRENT
+    )
+    commander = current["commander"]._system  # type: ignore[attr-defined]
+    assert PROPOSAL_DOCS_VERBOSE_CURRENT["resource_request"] in commander
+    assert PROPOSAL_DOCS_CURRENT["resource_request"] not in commander
 
 
 def test_build_llm_agents_contract_trim_only_touches_contract(roles: dict) -> None:
