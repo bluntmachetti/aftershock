@@ -28,17 +28,20 @@ too. Only then is the
 real provider built, wrapped in a :class:`~aftershock.llm.budget.BudgetedProvider`,
 and the cells run one by one. A cell is accepted only on evidence:
 
-- the seats built for it are the planned ones (kind, model, prompt hash), checked
-  before its first tick, so a substituted seat costs no call;
+- the seats built for it are the planned ones (kind, model, prompt hash, silence
+  schedule), checked before its first tick, so a substituted seat, or one silenced
+  when the plan does not say so, costs no call;
 - its run is valid (:func:`aftershock.validity.assess_run`), which for a planned
-  model seat means model usage recorded on every tick it answered, and a silence
-  only where the run's configuration schedules one;
+  model seat means model usage recorded on every tick it answered, inputs rendered
+  under the planned prompt, and a silence only inside a window the run's
+  configuration states;
 - the calls the budget counted for the cell equal the calls the run recorded, so a
   seat whose calls never reached the budgeted provider is not accepted;
 - the offline verifier, which shares no code with the run, finds the evidence and
   the authority sound (with the fixture pinned to the one regenerated for the cell)
-  and agrees with the run's own summary, and the run's two summaries
-  (``final_scores`` and ``outcome_summary``) agree with each other.
+  and agrees with the run's structured summary, which must be present and complete,
+  and the run's two summaries (``final_scores`` and ``outcome_summary``) agree with
+  each other on every number the structured one states.
 
 The pilot stops at the first cell that is not accepted, at a budget stop or when the
 abort file appears; a stop means no further model call. A cell that fails
@@ -276,6 +279,22 @@ def _build_setup(plan: dict[str, Any], cell: dict[str, Any], provider: Any) -> A
     return dataclasses.replace(setup, agents=factory(setup))
 
 
+def _cell_intent(plan: dict[str, Any], cell: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """What a cell's run declares about its seats, and its probe is held to as well.
+
+    Per seat: scripted or model-backed, the model, the hash of the system prompt a
+    model seat must carry, and the silence schedule. The schedule is stated for every
+    seat, empty for all but the silenced owner, so a seat that is made silent when
+    the plan does not say so is not the planned seat.
+    """
+    from aftershock.enterprise_llm import intended_controllers
+
+    return intended_controllers(
+        plan["role_models"], protocol=plan["protocol"],
+        silence=cell["options"].get("silence") or [],
+    )
+
+
 def _ndjson(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
             if line.strip()]
@@ -294,7 +313,6 @@ def run_preflight(plan: dict[str, Any]) -> dict[str, Any]:
     import hashlib
     import tempfile
 
-    from aftershock.enterprise_llm import intended_controllers
     from aftershock.enterprise_llm.probe import reference_probe_provider
     from aftershock.enterprise_llm.takeover_path import takeover_path
     from aftershock.llm.budget import input_token_bound
@@ -316,7 +334,7 @@ def run_preflight(plan: dict[str, Any]) -> dict[str, Any]:
         with tempfile.TemporaryDirectory(prefix="aftershock-pilot-preflight-") as scratch:
             report = preflight(
                 setup, protocol="current", ticks=PROBE_TICKS,
-                expected=intended_controllers(plan["role_models"]),
+                expected=_cell_intent(plan, cell),
                 provider_prompts=probe, seed=cell["seed"], out_dir=Path(scratch),
             )
             probe_dir = Path(scratch) / PROBE_RUN_ID
@@ -416,31 +434,44 @@ _SCORE_TOLERANCE = 1e-9
 DIAGNOSTICS_DIR = "diagnostics"
 
 
+# What the offline verifier calls the structured summary when that is what it compared.
+STRUCTURED_SUMMARY = "outcome_summary.metrics"
+# How ``final_scores``, which holds numbers only, writes "no value".
+NO_VALUE_SCORE = -1.0
+
+
 def score_disagreements(manifest: dict[str, Any]) -> list[str]:
-    """Metrics on which ``final_scores`` and ``outcome_summary.metrics`` disagree.
+    """Metrics on which ``final_scores`` does not bear out ``outcome_summary.metrics``.
 
     A finished order-release run states its result twice. The offline verifier
     compares the structured outcome and does not read ``final_scores`` when both
-    are present, so the two are held to each other here. Only metrics both state
-    are compared. ``final_scores`` holds floats: a boolean is 1.0 or 0.0, and a
-    metric with no value (null in the structured outcome) is a negative number.
+    are present, so the two are held to each other here. Every metric the structured
+    outcome states as a number, a boolean or no value must be in ``final_scores``
+    with the same value: a boolean as 1.0 or 0.0, no value (null) as -1.0. A metric
+    the scores leave out is a disagreement, and so is every such metric when the run
+    has no ``final_scores`` at all. Text (a status) has no float form and is in the
+    structured outcome only; scores the structured outcome does not state are not
+    claims about it. With no structured outcome there is nothing to compare here:
+    its absence is :func:`cell_verification`'s ``summary_absent``.
     """
     summary = manifest.get("outcome_summary")
     metrics = summary.get("metrics") if isinstance(summary, dict) else None
-    scores = manifest.get("final_scores")
-    if not isinstance(metrics, dict) or not isinstance(scores, dict):
+    if not isinstance(metrics, dict):
         return []
+    scores = manifest.get("final_scores")
+    scores = scores if isinstance(scores, dict) else {}
     out: list[str] = []
-    for key in sorted(set(metrics) & set(scores)):
-        structured, flat = metrics[key], scores[key]
+    for key in sorted(metrics):
+        structured = metrics[key]
+        if structured is not None and not isinstance(structured, bool | int | float):
+            continue  # no float form to hold a score to
+        flat = scores.get(key)
         if isinstance(flat, bool) or not isinstance(flat, int | float):
-            same = structured == flat
+            same = False  # absent, or not a number: a score is a number
         elif structured is None:
-            same = flat < 0
-        elif isinstance(structured, bool | int | float):
-            same = abs(float(structured) - float(flat)) <= _SCORE_TOLERANCE
+            same = flat == NO_VALUE_SCORE
         else:
-            same = True  # no float form to hold the score to
+            same = abs(float(structured) - float(flat)) <= _SCORE_TOLERANCE
         if not same:
             out.append(key)
     return out
@@ -451,10 +482,13 @@ def cell_verification(report: dict[str, Any], manifest: dict[str, Any]) -> dict[
 
     ``failed_checks`` names what failed: ``evidence`` (the evidence files, or the
     fixture pin), ``authority`` (an action by someone without the authority),
-    ``summary_absent`` (the run states no summary to compare), ``summary`` (the
-    verifier's recomputed outcome or per-order classes differ from the run's
-    summary), ``scores`` (the run's two summaries differ). An unsafe outcome is
-    none of these: it is what a sound run did.
+    ``summary_absent`` (the run states no structured outcome to compare: the flat
+    scores alone, which the verifier falls back to for older runs, do not stand in
+    for it), ``summary`` (the verifier's recomputed outcome or per-order classes
+    differ from the run's summary, or the summary leaves out a metric the verifier
+    recomputes), ``scores`` (``final_scores`` is absent, incomplete or says something
+    else than the structured outcome). An unsafe outcome is none of these: it is
+    what a sound run did.
     """
     from aftershock.offline_verifier import exit_code
 
@@ -466,9 +500,10 @@ def cell_verification(report: dict[str, Any], manifest: dict[str, Any]) -> dict[
         failed.append("evidence")
     if not report["authority_valid"]:
         failed.append("authority")
-    if not comparison["production_present"]:
+    absent = list(comparison.get("absent_in_production") or [])
+    if not comparison["production_present"] or comparison["source"] != STRUCTURED_SUMMARY:
         failed.append("summary_absent")
-    elif comparison["mismatches"] or obligations:
+    elif comparison["mismatches"] or obligations or absent:
         failed.append("summary")
     if disagreements:
         failed.append("scores")
@@ -482,6 +517,7 @@ def cell_verification(report: dict[str, Any], manifest: dict[str, Any]) -> dict[
         "fixture_pinned": report["fixture"].get("pinned"),
         "summary_source": comparison["source"],
         "summary_mismatches": list(comparison["mismatches"]),
+        "summary_metrics_absent": absent,
         "obligation_mismatches": obligations,
         "score_disagreements": disagreements,
         "finding_codes": sorted({f["code"] for f in report["findings"]}),
@@ -558,7 +594,7 @@ def seat_evidence(plan: dict[str, Any], verdict: dict[str, Any]
 
 
 def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace) -> int:
-    from aftershock.enterprise_llm import intended_controllers, seat_factory
+    from aftershock.enterprise_llm import seat_factory
     from aftershock.fingerprint import provider_label
     from aftershock.llm.budget import Budget, BudgetedProvider, RunStopped, abort_when_exhausted
     from aftershock.runner import ControllerMismatch, run_domain
@@ -589,8 +625,6 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
     # The budget sends one call at a time, so a seat may wait for every other
     # model-backed seat's call before its own: allow for all of them.
     agent_timeout_s = args.timeout_s * len(plan["llm_roles"]) + 5.0
-    # The intent each run declares, with the prompt hash every model seat must carry.
-    intent = intended_controllers(plan["role_models"], protocol=plan["protocol"])
     pilot: dict[str, Any] = {
         "pilot": PILOT_ID, "pilot_version": PILOT_VERSION, "label": "live",
         "note": "Live-model pilot. Never mixed with the scripted study tables. "
@@ -626,7 +660,9 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
                     "live_pilot": {"pilot": PILOT_ID, "label": "live",
                                    "prompt_set_sha256": plan["prompt_set_sha256"],
                                    "role_models": plan["role_models"]},
-                    "intended_controllers": intent,
+                    # The intent the run declares and is held to: per seat its kind,
+                    # model, prompt hash and silence schedule.
+                    "intended_controllers": _cell_intent(plan, cell),
                 },
             )
         except RunStopped as stop:

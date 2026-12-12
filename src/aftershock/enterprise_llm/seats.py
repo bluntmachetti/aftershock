@@ -146,20 +146,41 @@ def recorded_seat_factory(
 def intended_controllers(
     role_models: Mapping[str, str], roles: Iterable[str] = C.ROLES, *,
     protocol: str | None = None,
+    silence: Iterable[Mapping[str, Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Seat -> {"kind", "model"} intent: ``llm`` for chosen roles, ``scripted`` otherwise.
 
     With ``protocol`` a model-backed seat's intent also names the hash of the system
     prompt it must be built with, so a seat on another prompt is not the intended one.
+    With ``silence`` (the run's ``silence`` option: ``{"agent", "from_tick",
+    "until_tick"}`` entries, possibly none) every seat's intent also states its
+    silence schedule as a list of ``{"from_tick", "until_tick"}`` windows, empty for a
+    seat that is never to be silent, so a seat silenced when the plan does not say so
+    is not the intended one either.
     """
+    roles = sorted(roles)
+    windows: dict[str, list[dict[str, Any]]] | None = None
+    if silence is not None:
+        windows = {role: [] for role in roles}
+        for entry in silence:
+            until = entry.get("until_tick")
+            windows.setdefault(str(entry["agent"]), []).append({
+                "from_tick": int(entry["from_tick"]),
+                "until_tick": None if until is None else int(until),
+            })
     out: dict[str, dict[str, Any]] = {}
-    for role in sorted(roles):
+    for role in roles:
         if role not in role_models:
             out[role] = {"kind": "scripted", "model": None}
-            continue
-        out[role] = {"kind": "llm", "model": role_models[role]}
-        if protocol is not None:
-            out[role]["prompt_sha256"] = prompt_sha256(role, protocol)
+        else:
+            out[role] = {"kind": "llm", "model": role_models[role]}
+            if protocol is not None:
+                out[role]["prompt_sha256"] = prompt_sha256(role, protocol)
+        if windows is not None:
+            out[role]["silence"] = sorted(
+                windows[role],
+                key=lambda w: (w["from_tick"], -1 if w["until_tick"] is None else w["until_tick"]),
+            )
     return out
 
 

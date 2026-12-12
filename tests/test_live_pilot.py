@@ -20,6 +20,9 @@ from aftershock.cli import main
 from aftershock.commands import live_pilot
 from aftershock.enterprise_llm import probe as probe_module
 from aftershock.enterprise_llm.probe import reference_probe_provider
+from aftershock.interventions import Silence, SilencedAgent
+from aftershock.kernel.agents import Agent
+from aftershock.kernel.protocol import AgentResponse, Observation
 from aftershock.llm import provider as provider_module
 from aftershock.llm.budget import STOP_UNKNOWN_USAGE
 from aftershock.llm.provider import ChatResult, MockProvider, ProviderError
@@ -689,9 +692,20 @@ def _report(**overrides: object) -> dict:
     (_report(evidence_valid=False), ["evidence"]),
     (_report(authority_valid=False), ["authority"]),
     (_report(evidence_valid=False, authority_valid=False), ["evidence", "authority"]),
-    (_report(summary_comparison={"production_present": True, "source": "final_scores",
+    (_report(summary_comparison={"production_present": True,
+                                 "source": "outcome_summary.metrics",
                                  "mismatches": [], "obligation_mismatches": ["O-7"]}),
      ["summary"]),
+    (_report(summary_comparison={"production_present": True,
+                                 "source": "outcome_summary.metrics", "mismatches": [],
+                                 "obligation_mismatches": [],
+                                 "absent_in_production": ["backlog"]}),
+     ["summary"]),
+    # Only the flat scores were there to compare: the structured outcome is absent, and
+    # the verifier's comparison with the scores alone does not stand in for it.
+    (_report(summary_comparison={"production_present": True, "source": "final_scores",
+                                 "mismatches": [], "obligation_mismatches": []}),
+     ["summary_absent"]),
     (_report(summary_comparison={"production_present": False, "source": None,
                                  "mismatches": [], "obligation_mismatches": []}),
      ["summary_absent"]),
@@ -702,16 +716,145 @@ def test_what_the_verifier_reports_decides_the_cell(report: dict, failed: list[s
     assert check["status"] == ("failed" if failed else "verified")
 
 
-def test_scores_are_compared_with_the_structured_outcome_only_where_both_speak() -> None:
+def test_every_number_in_the_structured_outcome_is_held_to_the_scores() -> None:
     manifest = {
         "outcome_summary": {"metrics": {"a": 1.0, "ok": True, "never": None, "n": 3,
-                                        "only_structured": 5}},
+                                        "status": "established"}},
         "final_scores": {"a": 1.0, "ok": 1.0, "never": -1.0, "n": 3.0, "only_flat": 9.0},
     }
+    # Text has no float form; a score the structured outcome does not state is not a claim.
     assert live_pilot.score_disagreements(manifest) == []
     manifest["final_scores"].update(a=0.46, ok=0.0, never=4.0, n=2.0)
     assert live_pilot.score_disagreements(manifest) == ["a", "n", "never", "ok"]
+    # "No value" is -1.0 in the scores and nothing else.
+    manifest["final_scores"].update(a=1.0, ok=1.0, never=-999.0, n=3.0)
+    assert live_pilot.score_disagreements(manifest) == ["never"]
+    manifest["final_scores"].update(never=-1.0, ok=True)
+    assert live_pilot.score_disagreements(manifest) == ["ok"]  # a score is a number
+    manifest["final_scores"].update(ok=1.0, a=float("nan"))
+    assert live_pilot.score_disagreements(manifest) == ["a"]
+    # A number the structured outcome states and the scores leave out is not agreed on.
+    manifest["final_scores"].update(a=1.0)
+    del manifest["final_scores"]["n"]
+    assert live_pilot.score_disagreements(manifest) == ["n"]
+    del manifest["final_scores"]
+    assert live_pilot.score_disagreements(manifest) == ["a", "n", "never", "ok"]
+    manifest["final_scores"] = "none"
+    assert live_pilot.score_disagreements(manifest) == ["a", "n", "never", "ok"]
+    # With no structured outcome there is nothing to hold the scores to here: that the
+    # outcome is absent is its own failed check.
     assert live_pilot.score_disagreements({"final_scores": {"a": 1.0}}) == []
+
+
+def _drop_final_scores(manifest: dict) -> None:
+    del manifest["final_scores"]
+
+
+def _drop_one_score(manifest: dict) -> None:
+    del manifest["final_scores"]["on_time_verified_fraction"]
+
+
+def _keep_only_one_score(manifest: dict) -> None:
+    del manifest["outcome_summary"]
+    manifest["final_scores"] = {"success": manifest["final_scores"]["success"]}
+
+
+def _drop_one_summary_metric(manifest: dict) -> None:
+    del manifest["outcome_summary"]["metrics"]["backlog"]
+
+
+@pytest.mark.parametrize("change, failed", [
+    (_drop_final_scores, ["scores"]),
+    (_drop_one_score, ["scores"]),
+    (_keep_only_one_score, ["summary_absent"]),
+    (_drop_one_summary_metric, ["summary"]),
+])
+def test_a_cell_whose_summaries_are_incomplete_is_not_accepted(
+    monkeypatch, tmp_path, change, failed,
+):
+    """A cell states its result twice, in full. One statement missing, or thinned out,
+    leaves nothing to hold the other to, so nothing was agreed."""
+    out = tmp_path / "pilot"
+    args, plan, pre = _planned(out, arms="D,B")
+    first, second = (c["run_id"] for c in plan["cells"])
+    fake = PolicyAwareFake(["peer", "timeout"])
+    monkeypatch.setattr(live_pilot, "PROVIDER_FACTORY", lambda _timeout: fake)
+    _tamper_after_the_run(monkeypatch, change, only_run=first)
+    assert live_pilot.run_live(plan, pre, args) == live_pilot.EXIT_STOPPED
+    pilot = _pilot(out)
+    assert [c["run_id"] for c in pilot["cells"]] == [first]
+    cell = pilot["cells"][0]
+    assert cell["accepted"] is False and "VERIFICATION_FAILED" in cell["problems"]
+    assert cell["verification"]["status"] == "failed"
+    assert cell["verification"]["failed_checks"] == failed
+    assert cell["outcome_category"] is None
+    assert pilot["accepted_cells"] == 0
+    assert len(fake.calls) == 80 and not (out / "runs" / second).exists()
+    assert (out / cell["diagnostics"]).is_file()
+
+
+class _ClaimsSilence(Agent):
+    """Wraps a seat, schedules nothing, and answers every tick as if it were silenced."""
+
+    def __init__(self, base: Agent) -> None:
+        super().__init__(base.agent_id, base.role)
+        self._base = base
+
+    async def act(self, observation: Observation) -> AgentResponse:
+        return AgentResponse(agent_id=self.agent_id, error="silenced@0")
+
+
+def _really_silenced(base: Agent) -> Agent:
+    return SilencedAgent(base, Silence(base.agent_id, from_tick=0))
+
+
+@pytest.mark.parametrize("wrap", [_ClaimsSilence, _really_silenced])
+def test_model_seats_silenced_outside_the_plan_are_not_accepted(monkeypatch, tmp_path, wrap):
+    """The planned model seats are built as planned and then made silent for the whole
+    run, which the plan does not schedule: by a wrapper that schedules nothing, or by a
+    real silence from tick 0. No call is made, and the cell must not count."""
+    out = tmp_path / "pilot"
+    args, plan, pre = _planned(out)
+    probe = reference_probe_provider("peer")
+    monkeypatch.setattr(live_pilot, "PROVIDER_FACTORY", lambda _timeout: probe)
+    real = enterprise_llm.seat_factory
+
+    def silenced(roles, models, provider, protocol):
+        build = real(roles, models, provider, protocol)
+
+        def seats(setup):
+            agents = build(setup)
+            return {aid: wrap(agent) if aid in models else agent
+                    for aid, agent in agents.items()}
+
+        return seats
+
+    monkeypatch.setattr(enterprise_llm, "seat_factory", silenced)
+    assert live_pilot.run_live(plan, pre, args) == live_pilot.EXIT_STOPPED
+    pilot = _pilot(out)
+    assert pilot["accepted_cells"] == 0 and _live_labels(pilot) == []
+    cell = pilot["cells"][0]
+    assert cell["accepted"] is False and "CONTROLLER_MISMATCH" in cell["problems"]
+    assert "silence" in pilot["stopped"]
+    assert probe.calls == []
+
+
+def test_the_planned_silence_is_part_of_what_a_cell_declares(monkeypatch, tmp_path):
+    """Positive control: the silenced owner's window is in the intent each run declares,
+    and every other seat is declared to have none."""
+    out = tmp_path / "pilot"
+    args, plan, pre = _planned(out)
+    probe = reference_probe_provider("peer")
+    monkeypatch.setattr(live_pilot, "PROVIDER_FACTORY", lambda _timeout: probe)
+    assert live_pilot.run_live(plan, pre, args) == live_pilot.EXIT_OK
+    cell = _pilot(out)["cells"][0]
+    manifest = json.loads((out / "runs" / cell["run_id"] / "run.json").read_text())
+    intent = manifest["intended_controllers"]
+    owner = plan["silenced_owner"]["agent"]
+    assert intent[owner]["silence"] == [
+        {"from_tick": plan["silenced_owner"]["from_tick"], "until_tick": None}]
+    assert all(seat["silence"] == [] for role, seat in intent.items() if role != owner)
+    assert cell["accepted"] is True
 
 
 # --- the offline preflight goes through the takeover ------------------------------------------

@@ -44,17 +44,26 @@ Codes (problem unless marked warning):
 ``UNPRICED``               (warning) model usage under a model with no known price;
                            usage is kept, cost is incomplete
 ``CONTROLLER_MISMATCH``    ``run.json`` declares intended controllers and a seat's
-                           recorded controller (kind, model, prompt hash) or the
-                           models it was billed or prompted under differ from the
-                           intent — or no controller was recorded for the seat
+                           recorded controller (kind, model, prompt hash, and the
+                           silence schedule when the intent states one), the
+                           models it was billed or prompted under, or the system
+                           prompt its inputs were rendered under differ from the
+                           intent — or no controller was recorded for the seat,
+                           or the record does not state what the intent names
 ``NO_EXECUTION_EVIDENCE``  a seat declared model-backed answered a tick with no
                            model usage recorded for it (it was not scheduled to be
                            silent and did not fail): nothing shows the call was made
 ``UNSCHEDULED_SILENCE``    a seat with a declared intent reported a scheduled
-                           silence on a tick the recorded configuration does not
-                           schedule one for
+                           silence on a tick outside every silence window the
+                           recorded configuration states for it (a wrapper
+                           recorded without a window schedules nothing)
 
-The last three run only when ``run.json`` carries ``intended_controllers``. The
+``SILENCE_NOT_KEPT``       a seat with a declared intent answered (or failed) on a
+                           tick inside a silence window the recorded configuration
+                           states for it: the silence the run was configured with
+                           is not what happened
+
+The last four run only when ``run.json`` carries ``intended_controllers``. The
 verdict then has a ``controllers`` section: per seat the intent, the recorded
 controller, and how many ticks carried a model call, were scheduled silence, or
 had no evidence of a call. Declaring an intent is a claim; the run is valid only
@@ -495,20 +504,32 @@ def _intent(entry: Any) -> dict[str, Any]:
     return entry if isinstance(entry, dict) else {}
 
 
+SOURCE_EFFECTIVE_CONFIG = "effective_config.controllers"
+SOURCE_PROBE = "actual_controllers"
+
+
+def _is_tick(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def recorded_controllers(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Seat -> the controller the run recorded for it when it was built.
 
     ``effective_config.controllers`` (written by the runner from the seats that
     actually ran, after any replacement) is used when present; otherwise a probe's
-    ``actual_controllers``. Each entry: ``kind`` (a wrapped seat reports the kind of
-    the controller inside the wrapper), ``model``, ``prompt_sha256``, the silence
-    ``windows`` its wrappers schedule as ``(from_tick, until_tick or None)``, and
-    ``open_schedule`` when a wrapper is recorded without its window.
+    ``actual_controllers``. Each entry: ``source`` (which of the two), ``kind`` (a
+    wrapped seat reports the kind of the controller inside the wrapper), ``model``,
+    ``prompt_sha256``, the silence ``windows`` its wrappers schedule as
+    ``(from_tick, until_tick or None)``, and ``unwindowed_wrappers``: how many
+    wrappers are recorded around the seat with no readable window. Such a wrapper
+    schedules nothing: only a window makes a silence a scheduled one.
     """
     config = manifest.get("effective_config")
     source = config.get("controllers") if isinstance(config, dict) else None
+    label = SOURCE_EFFECTIVE_CONFIG
     if not isinstance(source, dict) or not source:
         source = manifest.get("actual_controllers")
+        label = SOURCE_PROBE
     if not isinstance(source, dict):
         return {}
     out: dict[str, dict[str, Any]] = {}
@@ -520,23 +541,89 @@ def recorded_controllers(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
         if kind == "gated":
             kind = entry.get("controller_kind")
         windows: list[tuple[int, int | None]] = []
-        open_schedule = False
-        for wrapper in entry.get("wrappers") or []:
+        unwindowed = 0
+        wrappers = entry.get("wrappers")
+        for wrapper in wrappers if isinstance(wrappers, list) else []:
             silence = wrapper.get("silence") if isinstance(wrapper, dict) else None
             at_tick = wrapper.get("at_tick") if isinstance(wrapper, dict) else None
-            if isinstance(silence, dict) and isinstance(silence.get("from_tick"), int):
+            window: tuple[int, int | None] | None = None
+            if isinstance(silence, dict) and _is_tick(silence.get("from_tick")):
                 until = silence.get("until_tick")
-                windows.append((silence["from_tick"], until if isinstance(until, int) else None))
-            elif isinstance(at_tick, int) and not isinstance(at_tick, bool):
-                windows.append((at_tick, None))
+                if until is None or _is_tick(until):
+                    window = (silence["from_tick"], until)
+            elif _is_tick(at_tick):
+                window = (at_tick, None)
+            if window is None:
+                unwindowed += 1  # a wrapper is recorded, its window is not
             else:
-                open_schedule = True  # a wrapper is recorded, its window is not
+                windows.append(window)
         out[str(seat)] = {
-            "kind": kind, "model": entry.get("model"),
+            "source": label, "kind": kind, "model": entry.get("model"),
             "prompt_sha256": entry.get("prompt_sha256"),
-            "windows": windows, "open_schedule": open_schedule,
+            "windows": windows, "unwindowed_wrappers": unwindowed,
         }
     return out
+
+
+def _window_key(window: tuple[int, int | None]) -> tuple[int, int]:
+    return window[0], -1 if window[1] is None else window[1]
+
+
+def _intended_windows(value: Any) -> list[tuple[int, int | None]] | None:
+    """The silence windows an intent states, sorted; None when it is not a list of
+    ``{"from_tick": int, "until_tick": int or null}``."""
+    if not isinstance(value, list):
+        return None
+    out: list[tuple[int, int | None]] = []
+    for entry in value:
+        if not isinstance(entry, dict) or not _is_tick(entry.get("from_tick")):
+            return None
+        until = entry.get("until_tick")
+        if until is not None and not _is_tick(until):
+            return None
+        out.append((entry["from_tick"], until))
+    return sorted(out, key=_window_key)
+
+
+def _windows_text(windows: list[tuple[int, int | None]]) -> str:
+    if not windows:
+        return "none"
+    return ", ".join(
+        f"from tick {start}" + ("" if until is None else f" until tick {until}")
+        for start, until in windows
+    )
+
+
+def _config_difference(want: dict[str, Any], have: dict[str, Any]) -> str | None:
+    """What in a seat's recorded controller is not what its intent names, or None."""
+    want_kind, want_model = want.get("kind"), want.get("model")
+    want_prompt = want.get("prompt_sha256")
+    if want_kind and have["kind"] != want_kind:
+        return f"intended kind {want_kind}, recorded {have['kind']}"
+    if want_model and have["model"] != want_model:
+        if have["model"]:
+            return f"intended model {want_model}, recorded {have['model']}"
+        if have["source"] == SOURCE_EFFECTIVE_CONFIG:
+            # The runner writes the model of every model-backed seat it builds.
+            return f"intended model {want_model}, and the recorded controller names none"
+        # A probe's record may name no model; that is settled by the models the seat
+        # was billed and prompted under, checked with the run's evidence.
+    if want_prompt and have["prompt_sha256"] != want_prompt:
+        if have["prompt_sha256"]:
+            return "the recorded prompt hash is not the intended one"
+        return "the intent names a prompt hash and the recorded controller states none"
+    if "silence" in want:
+        planned = _intended_windows(want["silence"])
+        if planned is None:
+            return "the intended silence is not a list of windows"
+        if have["unwindowed_wrappers"]:
+            return ("a wrapper is recorded around the seat with no window; the intended "
+                    f"silence is {_windows_text(planned)}")
+        recorded = sorted(have["windows"], key=_window_key)
+        if recorded != planned:
+            return (f"intended silence {_windows_text(planned)}, "
+                    f"recorded silence {_windows_text(recorded)}")
+    return None
 
 
 def controller_config_problems(
@@ -545,34 +632,38 @@ def controller_config_problems(
     """(seat, what differs) for every intended seat whose recorded controller is not it.
 
     Compares what was built, not what it did: a seat with no recorded controller,
-    another kind, another model, or (when the intent names one) another prompt hash.
+    another kind, another model, another prompt hash (when the intent names one) or
+    another silence schedule (when the intent states one, as a list of
+    ``{"from_tick", "until_tick"}`` windows, empty for a seat that is never to be
+    silent). What the intent names, the record must state: a record that leaves out
+    the model or the prompt hash is not the intended controller.
     """
     out: list[tuple[str, str]] = []
     for seat in sorted(intended):
-        want = _intent(intended[seat])
         have = recorded.get(seat)
         if have is None:
             out.append((seat, "no controller recorded for this seat"))
             continue
-        want_kind, want_model = want.get("kind"), want.get("model")
-        want_prompt = want.get("prompt_sha256")
-        if want_kind and have["kind"] != want_kind:
-            out.append((seat, f"intended kind {want_kind}, recorded {have['kind']}"))
-        elif want_model and have["model"] and have["model"] != want_model:
-            # A record that names no model (a probe's) is settled by the models the
-            # seat was billed and prompted under, checked with the run's evidence.
-            out.append((seat, f"intended model {want_model}, recorded {have['model']}"))
-        elif want_prompt and have["prompt_sha256"] and have["prompt_sha256"] != want_prompt:
-            out.append((seat, "the recorded prompt hash is not the intended one"))
+        detail = _config_difference(_intent(intended[seat]), have)
+        if detail is not None:
+            out.append((seat, detail))
     return out
 
 
 def _silence_is_scheduled(have: dict[str, Any], tick: int) -> bool:
-    if have["open_schedule"]:
-        return True
     return any(
         start <= tick and (until is None or tick < until) for start, until in have["windows"]
     )
+
+
+def _rendered_prompts(observations: Iterable[dict[str, Any]] | None) -> dict[str, set[str]]:
+    """Per seat, the hash of every system prompt its recorded inputs were rendered under."""
+    out: dict[str, set[str]] = {}
+    for row in observations or ():
+        rendered = row.get("rendered")
+        if isinstance(rendered, dict) and rendered.get("system_sha256"):
+            out.setdefault(str(row.get("agent_id")), set()).add(str(rendered["system_sha256"]))
+    return out
 
 
 def _tick_models(
@@ -606,10 +697,12 @@ def _check_controllers(
 
     Three things per intended seat: the controller recorded when the run was built
     is the intended one; every model the seat was billed or prompted under is the
-    intended one (none at all for a scripted seat); and a seat declared
-    model-backed has model usage recorded on every tick it answered. A tick the
-    seat was scheduled to be silent owes no call, provided the recorded
-    configuration schedules that silence; a failed tick is already a failure.
+    intended one (none at all for a scripted seat), and so is the system prompt
+    its recorded inputs were rendered under when the intent names one; and a seat
+    declared model-backed has model usage recorded on every tick it answered. A
+    tick the seat was scheduled to be silent owes no call, provided the tick is
+    inside a silence window the recorded configuration states; a failed tick is
+    already a failure.
     """
     intended = manifest.get("intended_controllers")
     if not isinstance(intended, dict):
@@ -625,6 +718,7 @@ def _check_controllers(
     for seat, detail in controller_config_problems(intended, recorded):
         problem("CONTROLLER_MISMATCH", mismatch, seat, detail=detail)
     billed, seen = _tick_models(ticks, observations)
+    prompted = _rendered_prompts(observations)
     by_seat: dict[str, list[tuple[int, str, str | None]]] = {}
     for tick, agent, status, _error, eid in statuses:
         by_seat.setdefault(agent, []).append((tick, status, eid))
@@ -641,6 +735,13 @@ def _check_controllers(
         elif want_model and models and models != {want_model}:
             problem("CONTROLLER_MISMATCH", mismatch, seat,
                     detail=f"intended model {want_model}, recorded {sorted(models)}")
+        want_prompt = want.get("prompt_sha256")
+        prompts = prompted.get(seat, set())
+        if want_prompt and prompts and prompts != {want_prompt}:
+            # What the seat was actually sent, whatever its recorded controller states.
+            problem("CONTROLLER_MISMATCH", mismatch, seat,
+                    detail="its recorded inputs were rendered under a system prompt "
+                           "other than the intended one")
         row = {
             "intended": {"kind": want_kind, "model": want_model},
             "recorded": None if have is None else {"kind": have["kind"], "model": have["model"]},
@@ -659,6 +760,13 @@ def _check_controllers(
                         seat, tick=tick, event=eid,
                     )
                 continue
+            if have is not None and _silence_is_scheduled(have, tick):
+                problem(
+                    "SILENCE_NOT_KEPT",
+                    "a seat answered on a tick its recorded configuration schedules it "
+                    "to be silent",
+                    seat, tick=tick, event=eid,
+                )
             if want_kind != "llm":
                 continue
             if (tick, seat) in billed:

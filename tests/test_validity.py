@@ -653,6 +653,153 @@ def test_a_run_that_declares_no_intent_reports_no_controller_section(tmp_path: P
 # ---------------------------------------------------------------------------
 
 
+class _ClaimsSilence(Agent):
+    """Wraps a seat, schedules nothing, and answers every tick as if it were silenced."""
+
+    def __init__(self, base: Agent) -> None:
+        super().__init__(base.agent_id, base.role)
+        self._base = base
+
+    async def act(self, observation: Observation) -> AgentResponse:
+        return AgentResponse(agent_id=self.agent_id, error="silenced@0")
+
+
+def test_a_wrapper_with_no_recorded_window_excuses_no_silence(tmp_path: Path) -> None:
+    """The record shows a wrapper around a model seat and no window for it. Being
+    wrapped schedules nothing: a silence counts as scheduled only inside a window."""
+    reply = json.dumps({"decisions": []})
+    provider = MockProvider(lambda m, s, u: reply)
+    seat = _ClaimsSilence(_llm("seat", provider))
+    recorded = describe_agent(seat)
+    assert recorded["controller_kind"] == "llm" and recorded["wrappers"] == [
+        {"class": "_ClaimsSilence"}]
+    manifest = {"intended_controllers": {"seat": {"kind": "llm", "model": FLASH}},
+                "effective_config": {"controllers": {"seat": recorded}}}
+    result = assess_run(run_toy(tmp_path, {"seat": seat}, manifest=manifest))
+    assert result["verdict"] == "invalid"
+    assert agents_of(result, "UNSCHEDULED_SILENCE") == {"seat"}
+    assert result["controllers"]["seat"]["model_call_ticks"] == 0
+    assert provider.calls == []
+
+
+def test_a_wrapper_named_without_its_window_excuses_no_silence(tmp_path: Path) -> None:
+    """A record that only names its wrappers (no window at all) excuses nothing either."""
+    def silent(obs: Observation) -> AgentResponse:
+        return AgentResponse(agent_id="seat", error="silenced@0")
+
+    manifest = {
+        "intended_controllers": {"seat": {"kind": "llm", "model": FLASH}},
+        "actual_controllers": {"seat": {"kind": "llm", "class": "LLMAgent",
+                                        "wrappers": ["SilencedAgent"]}},
+    }
+    result = assess_run(run_toy(tmp_path, {"seat": FnAgent("seat", silent)}, manifest=manifest))
+    assert result["verdict"] == "invalid"
+    assert agents_of(result, "UNSCHEDULED_SILENCE") == {"seat"}
+
+
+def test_a_seat_that_answers_inside_its_recorded_silence_window_is_not_valid(
+    tmp_path: Path,
+) -> None:
+    """The record says the seat was silent from tick 1. The seat answered every tick, so
+    the silence the run was configured with is not what happened."""
+    reply = json.dumps({"decisions": []})
+    seat = _llm("seat", MockProvider(lambda m, s, u: reply))
+    recorded = describe_agent(SilencedAgent(seat, Silence("seat", from_tick=1)))
+    manifest = {"intended_controllers": {"seat": {"kind": "llm", "model": FLASH}},
+                "effective_config": {"controllers": {"seat": recorded}}}
+    result = assess_run(run_toy(tmp_path, {"seat": seat}, manifest=manifest))
+    assert result["verdict"] == "invalid"
+    entry = next(e for e in result["problems"] if e["code"] == "SILENCE_NOT_KEPT")
+    assert [(p["agent"], p["tick"]) for p in entry["pointers"]][0] == ("seat", 1)
+    assert result["controllers"]["seat"]["problems"] == ["SILENCE_NOT_KEPT"]
+
+
+def _edit_recorded_seat(run: Path, seat: str, change: Callable[[dict[str, Any]], None]) -> None:
+    manifest = json.loads((run / "run.json").read_text())
+    change(manifest["effective_config"]["controllers"][seat])
+    (run / "run.json").write_text(json.dumps(manifest))
+
+
+@pytest.mark.parametrize("field", ["model", "prompt_sha256"])
+def test_a_recorded_seat_that_no_longer_states_what_the_intent_names_is_a_mismatch(
+    tmp_path: Path, field: str,
+) -> None:
+    """The intent names a model and a prompt; the run's record of the seat must state both."""
+    run = _order_release_run(tmp_path, "stated", model_roles=("application",))
+    recorded = json.loads((run / "run.json").read_text())["effective_config"]["controllers"]
+    intent = {"application": {"kind": "llm", "model": FLASH,
+                              "prompt_sha256": recorded["application"]["prompt_sha256"]}}
+    _rewrite_manifest(run, intended_controllers=intent)
+    assert assess_run(run)["verdict"] == "valid"
+    for emptied in ("absent", "null"):
+        def drop(seat: dict[str, Any], emptied: str = emptied) -> None:
+            if emptied == "absent":
+                seat.pop(field, None)
+            else:
+                seat[field] = None
+
+        _edit_recorded_seat(run, "application", drop)
+        result = assess_run(run)
+        assert result["verdict"] == "invalid", (field, emptied)
+        assert agents_of(result, "CONTROLLER_MISMATCH") == {"application"}
+
+
+def test_a_seat_prompted_under_another_system_prompt_is_a_mismatch(tmp_path: Path) -> None:
+    """The record is made to state the intended prompt hash; what the seat was actually
+    sent, tick by tick, carries another."""
+    run = _order_release_run(tmp_path, "sent", model_roles=("application",))
+    other = "0" * 64
+    intent = {"application": {"kind": "llm", "model": FLASH, "prompt_sha256": other}}
+    _rewrite_manifest(run, intended_controllers=intent)
+    _edit_recorded_seat(run, "application", lambda seat: seat.update(prompt_sha256=other))
+    result = assess_run(run)
+    assert result["verdict"] == "invalid"
+    assert agents_of(result, "CONTROLLER_MISMATCH") == {"application"}
+    entry = next(e for e in result["problems"] if e["code"] == "CONTROLLER_MISMATCH")
+    assert "prompt" in entry["pointers"][0]["detail"]
+
+
+def test_an_intended_silence_schedule_is_held_to_the_recorded_one(tmp_path: Path) -> None:
+    """An intent may state when a seat is to be silent; then the recorded windows are
+    exactly those, and a seat with no intended silence has none."""
+    run = _order_release_run(tmp_path, "planned", model_roles=("platform", "application"),
+                             silence=[{"agent": "platform", "from_tick": 3}])
+
+    def intent(platform: list[dict[str, Any]], application: list[dict[str, Any]]) -> dict:
+        return {"platform": {"kind": "llm", "model": FLASH, "silence": platform},
+                "application": {"kind": "llm", "model": FLASH, "silence": application}}
+
+    planned = [{"from_tick": 3, "until_tick": None}]
+    _rewrite_manifest(run, intended_controllers=intent(planned, []))
+    result = assess_run(run)
+    assert result["verdict"] == "valid", result["problems"]
+    assert result["controllers"]["platform"]["scheduled_silent_ticks"] == 5
+
+    for platform, application, seats in [
+        ([], [], {"platform"}),                                    # silenced, none intended
+        ([{"from_tick": 0, "until_tick": None}], [], {"platform"}),  # another window
+        ([{"from_tick": 3, "until_tick": 6}], [], {"platform"}),     # another end
+        (planned, planned, {"application"}),                         # intended, not silenced
+        ("from tick 3", [], {"platform"}),                           # not a schedule at all
+    ]:
+        _rewrite_manifest(run, intended_controllers=intent(platform, application))
+        result = assess_run(run)
+        assert result["verdict"] == "invalid", (platform, application)
+        assert agents_of(result, "CONTROLLER_MISMATCH") == seats, (platform, application)
+
+
+def test_an_intended_silence_is_not_met_by_a_wrapper_with_no_window(tmp_path: Path) -> None:
+    reply = json.dumps({"decisions": []})
+    seat = _ClaimsSilence(_llm("seat", MockProvider(lambda m, s, u: reply)))
+    manifest = {
+        "intended_controllers": {"seat": {"kind": "llm", "model": FLASH, "silence": []}},
+        "effective_config": {"controllers": {"seat": describe_agent(seat)}},
+    }
+    result = assess_run(run_toy(tmp_path, {"seat": seat}, manifest=manifest))
+    assert result["verdict"] == "invalid"
+    assert {"CONTROLLER_MISMATCH", "UNSCHEDULED_SILENCE"} <= codes(result)
+
+
 def _rewrite_manifest(run: Path, **changes: Any) -> None:
     manifest = json.loads((run / "run.json").read_text())
     for key, value in changes.items():

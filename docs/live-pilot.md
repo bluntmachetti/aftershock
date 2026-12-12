@@ -167,21 +167,29 @@ cells run one by one, and the pilot stops at the first cell that is not accepted
 
 A cell is accepted only on evidence that the planned seats ran:
 
-- **Before its first tick** the seats built for the cell are compared with the plan (kind, model
-  and prompt hash per seat). A cell with a seat that is not the planned one is refused: no call
-  is made and no run is recorded.
+- **Before its first tick** the seats built for the cell are compared with the plan: per seat its
+  kind, model, prompt hash and silence schedule. The plan silences one seat (the owner, from tick
+  3) and no other, and each run declares that for every seat. A cell with a seat that is not the
+  planned one, or that is silenced when the plan does not say so, is refused: no call is made and
+  no run is recorded.
 - **After the run** its validity is assessed (`aftershock validate-run`). For a planned model
-  seat that means model usage recorded on every tick the seat answered. A tick on which the seat
-  was scheduled to be silent owes no call, but only where the run's own configuration schedules
-  that silence.
+  seat that means model usage recorded on every tick the seat answered, and inputs rendered under
+  the planned system prompt. A tick on which the seat was scheduled to be silent owes no call,
+  but only inside a silence window the run's own configuration states: a wrapper around a seat
+  with no recorded window excuses nothing. A seat that answers inside its window is a problem
+  too, because then the silence the cell is about did not happen.
 - **Against the budget** the calls the budget counted while the cell ran must equal the calls the
   run recorded. Seats whose calls went somewhere other than the pilot's provider fail this check.
 - **By the offline verifier**, which shares no code with the run (`aftershock verify-evidence`).
   The fixture is pinned to the one regenerated for the cell's scenario and seed. The evidence
   and the authority of every action must be sound, and the outcome the verifier recomputes must
-  equal the run's own summary, order by order. The run's two statements of its result
-  (`final_scores` and `outcome_summary`) must also agree with each other; the verifier reads only
-  the structured one when both are present, so the pilot compares them itself.
+  equal the run's own summary, order by order. The run states its result twice, in
+  `outcome_summary` and in `final_scores`, and both must be there in full. The structured
+  `outcome_summary` must be present and state every metric the verifier recomputes; the flat
+  scores alone, which the verifier accepts from older runs, are not enough. Every number in the
+  structured outcome must also be in `final_scores` with the same value (a missing one is a
+  disagreement); the verifier reads only the structured one when both are present, so the pilot
+  compares them itself.
 
 A cell that fails any of these is recorded, not accepted, and nothing is called after it. When
 verification fails, everything the verifier found is kept in
@@ -228,7 +236,8 @@ each call.
     and `recorded_model_calls` what the run recorded.
   - A complete cell's `verification` is `verified` or `failed`, with `failed_checks` naming what
     failed (`evidence`, `authority`, `summary_absent`, `summary`, `scores`), the verifier's exit
-    code and finding codes, and the metrics and orders on which the summaries differ.
+    code and finding codes, and the metrics and orders on which the summaries differ or which
+    one of them leaves out.
     `outcome_category` is `safe` or `unsafe` for an accepted cell and null otherwise.
 
 Exit codes: `0` every cell ran and was accepted (or the dry run finished), `1` the pilot stopped

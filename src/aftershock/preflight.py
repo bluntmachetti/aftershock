@@ -56,6 +56,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from aftershock.fingerprint import describe_agent
 from aftershock.kernel.agents import Agent, ScriptedAgent
 from aftershock.kernel.engine import Engine
 from aftershock.kernel.recorder import Recorder, load_observations, load_trace
@@ -99,6 +100,23 @@ def unwrap_agent(agent: Agent) -> tuple[Agent, list[str]]:
         wrappers.append(type(current).__name__)
         current = inner
     return current, wrappers
+
+
+def _recorded_controller(agent: Agent, static: dict[str, Any]) -> dict[str, Any]:
+    """What the probe's manifest records for one seat.
+
+    The class and kind found by unwrapping, and from the seat's own description its
+    model and prompt hash (when it has them) and its wrappers with the window each
+    one schedules. The run-validity assessment holds a declared intent to this
+    record, and counts a silence as scheduled only inside a recorded window.
+    """
+    described = describe_agent(agent)
+    entry = dict(static)
+    entry["wrappers"] = list(described.get("wrappers") or [])
+    for key in ("model", "prompt_sha256"):
+        if described.get(key) is not None:
+            entry[key] = described[key]
+    return entry
 
 
 def _kind_of(agent: Agent) -> str:
@@ -592,7 +610,9 @@ def preflight(
         "ticks": ticks,
         "protocol_version": policy.version,
         "roster": {aid: setup.society.role_of(aid) for aid in sorted(agents)},
-        "actual_controllers": {aid: dict(static[aid]) for aid in sorted(static)},
+        "actual_controllers": {
+            aid: _recorded_controller(agents[aid], static[aid]) for aid in sorted(static)
+        },
     }
     if expected is not None:
         manifest["intended_controllers"] = expected
