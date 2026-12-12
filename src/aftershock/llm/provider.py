@@ -216,6 +216,7 @@ class Provider(Protocol):
         tools: list[dict] | None = None,
         tool_choice: str | None = None,
         seed: int | None = None,
+        max_output_tokens: int | None = None,
     ) -> ChatResult: ...
 
 
@@ -284,6 +285,7 @@ class QwenProvider:
         tools: list[dict] | None = None,
         tool_choice: str | None = None,
         seed: int | None = None,
+        max_output_tokens: int | None = None,
     ) -> ChatResult:
         body: dict[str, Any] = {
             "model": model,
@@ -300,6 +302,10 @@ class QwenProvider:
         # ignored, so it is sent in both JSON and tool modes.
         if seed is not None:
             body["seed"] = seed
+        # An explicit output-token cap (the budgeted live path passes one on every call).
+        # Omitted when not given, so every request body without a cap is unchanged.
+        if max_output_tokens is not None:
+            body["max_tokens"] = max_output_tokens
         # enable_thinking is a Qwen/DashScope param (self-hosted Ollama ignores it,
         # OpenRouter/Featherless may reject an unknown field) → Qwen endpoints only.
         # This keeps the DashScope cloud AND self-hosted Ollama bodies byte-identical.
@@ -390,6 +396,7 @@ class MockProvider:
         tools: list[dict] | None = None,  # noqa: ARG002
         tool_choice: str | None = None,  # noqa: ARG002
         seed: int | None = None,
+        max_output_tokens: int | None = None,  # noqa: ARG002
     ) -> ChatResult:
         self.calls.append((model, system, user))
         self.seed_calls.append(seed)
