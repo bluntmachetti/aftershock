@@ -49,8 +49,15 @@ class Recorder:
         *,
         trace: bool = True,
         record_observations: bool = False,
+        exist_ok: bool = True,
     ) -> None:
+        """``exist_ok=False`` refuses (FileExistsError) a run directory that already
+        holds a ``run.json`` instead of truncating that run's files."""
         self._run_dir = out_dir / run_id
+        if not exist_ok and (self._run_dir / "run.json").exists():
+            raise FileExistsError(
+                f"{self._run_dir} already holds a run; refusing to overwrite it"
+            )
         self._run_dir.mkdir(parents=True, exist_ok=True)
         (self._run_dir / "run.json").write_text(
             canonical_json(manifest), encoding="utf-8"

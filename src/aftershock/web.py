@@ -863,9 +863,14 @@ def _cf_run_id(live_id: str, req: CounterfactualRequest) -> str:
     and the background runner so Compare can select the branch once it appears.
 
     Must match _RUN_ID_RE (^[A-Za-z0-9._-]+$) so the run is loadable via
-    /api/runs/{id} — hence "-at{N}" rather than "@{N}"."""
-    tag = req.kind if req.kind == "none" else f"{req.kind}-at{req.at_tick}"
-    return f"cf-{live_id[:8]}-{tag}"
+    /api/runs/{id} — hence "-at{N}" rather than "@{N}". The tag carries the target
+    and a hash of the full intervention spec, so two branches never share a dir."""
+    from aftershock.town.counterfactual import Intervention, counterfactual_tag
+
+    intervention = Intervention(
+        at_tick=req.at_tick, kind=req.kind, target=req.target, params=dict(req.params)
+    )
+    return f"cf-{live_id[:8]}-{counterfactual_tag(intervention)}"
 
 
 async def _run_counterfactual_live(

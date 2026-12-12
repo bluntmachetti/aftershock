@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from aftershock.domains import DEFAULT_DOMAIN, get_domain
+from aftershock.fingerprint import effective_config, fingerprint
 from aftershock.kernel.engine import Engine, RunSummary
 from aftershock.kernel.protocol import TickRecord
 from aftershock.kernel.recorder import Recorder, canonical_json, verify_run_files
@@ -32,7 +33,7 @@ RESERVED_MANIFEST_KEYS = frozenset({
     "manifest_version", "run_id", "seed", "ticks", "domain", "scenario_id", "controller",
     "options", "protocol_version", "run_format_version", "metrics", "presentation",
     "roster", "final_scores", "cost", "ticks_completed", "end_reason",
-    "tick_accounting_version", "files",
+    "tick_accounting_version", "files", "replicate", "config_fingerprint", "effective_config",
 })
 
 
@@ -83,6 +84,7 @@ def run_domain(
     record_observations: bool = False,
     agent_timeout_s: float | None = None,
     overwrite: bool = False,
+    replicate: int = 0,
     tick_listener: Callable[[TickRecord, dict[str, Any]], None] | None = None,
 ) -> DomainRun:
     """Build and run one (domain, scenario, controller, seed) cell.
@@ -90,7 +92,9 @@ def run_domain(
     Refuses to write into a directory that already holds a run unless
     ``overwrite`` is set, so recorded evidence is never replaced by accident.
     ``options`` must be JSON-serialisable; it is recorded verbatim in the manifest,
-    so it must never carry a secret.
+    so it must never carry a secret. The resolved configuration (code hash, domain,
+    scenario, controllers with model and prompt hashes, options, protocol, budget,
+    seed, ``replicate``) and its fingerprint are written into run.json at creation.
     """
     dom = get_domain(domain)
     scenario = scenario if scenario is not None else dom.scenarios()[0]
@@ -114,6 +118,21 @@ def run_domain(
         scenario=scenario, controller=controller, seed=seed, provider=provider,
         options=options,
     )
+    timeout_s = agent_timeout_s if agent_timeout_s is not None else setup.default_timeout_s
+    config = effective_config(
+        domain=dom.id,
+        domain_version=dom.version,
+        scenario={"id": scenario},
+        arm=controller,
+        agents=setup.agents,
+        protocol=policy.version,
+        ticks=ticks,
+        seed=seed,
+        replicate=replicate,
+        agent_timeout_s=timeout_s,
+        provider=provider,
+        options=options,
+    )
     manifest: dict[str, Any] = {
         "manifest_version": MANIFEST_VERSION,
         "run_id": run_id,
@@ -128,6 +147,9 @@ def run_domain(
         "metrics": [m.to_dict() for m in dom.metrics()],
         "presentation": dom.presentation(),
         "roster": {aid: setup.society.role_of(aid) for aid in sorted(setup.agents)},
+        "replicate": replicate,
+        "config_fingerprint": fingerprint(config),
+        "effective_config": config,
     }
     _merge(manifest, setup.manifest, "the domain manifest")
 
@@ -148,9 +170,7 @@ def run_domain(
         recorder=recorder,
         seed=seed,
         max_ticks=ticks,
-        agent_timeout_s=(
-            agent_timeout_s if agent_timeout_s is not None else setup.default_timeout_s
-        ),
+        agent_timeout_s=timeout_s,
         tick_listener=tick_listener,
         protocol=policy,
     )

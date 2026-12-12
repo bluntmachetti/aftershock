@@ -71,6 +71,19 @@ def _endpoint_label_for_provider(provider: Any | None) -> str:
     return endpoint_label(base_url)
 
 
+_PROTOCOL_BENCH_HELP = (
+    "Society protocol for every cell: 'current' (default; typed addressing, bound "
+    "replies, sender feedback, validate-at-apply) or 'legacy'. Reproducing a published "
+    "2026 result requires --protocol legacy. Recorded in each cell's manifest and "
+    "configuration fingerprint."
+)
+_OVERWRITE_MISMATCHED_HELP = (
+    "Replace an existing cell that was produced by a different configuration, or "
+    "recorded before configuration fingerprints. Default: refuse and exit, so archived "
+    "evidence is never overwritten implicitly."
+)
+
+
 def _run_id(seed: int, arm: str) -> str:
     return f"seed{seed}-{arm}"
 
@@ -384,7 +397,11 @@ def cmd_counterfactual(args: argparse.Namespace) -> int:
     written to a distinct run_id (so it never overwrites a baseline run) and is
     replayable by every observatory surface.
     """
-    from aftershock.town.counterfactual import Intervention, run_counterfactual
+    from aftershock.town.counterfactual import (
+        Intervention,
+        counterfactual_tag,
+        run_counterfactual,
+    )
 
     arm: str = args.arm
     out_dir = Path(args.out)
@@ -423,10 +440,10 @@ def cmd_counterfactual(args: argparse.Namespace) -> int:
     provider = _provider_for_arm(arm, timeout_s)
 
     baseline_run_id = _run_id(seed, arm)
-    # "-at{N}" (not "@{N}") so the run id stays loadable via /api/runs/{id}
-    # (web's _RUN_ID_RE forbids "@").
-    tag = kind if kind == "none" else f"{kind}-at{at_tick}"
-    run_id = f"{baseline_run_id}-cf-{tag}"
+    # The tag carries the target and a hash of the intervention spec, so two branches
+    # of one baseline never share a directory; "-at{N}" (not "@{N}") keeps the id
+    # loadable via /api/runs/{id} (web's _RUN_ID_RE forbids "@").
+    run_id = f"{baseline_run_id}-cf-{counterfactual_tag(intervention)}"
 
     try:
         summary = asyncio.run(
@@ -442,6 +459,9 @@ def cmd_counterfactual(args: argparse.Namespace) -> int:
                 protocol=policy_for(getattr(args, "protocol", "current")),
             )
         )
+    except FileExistsError as exc:
+        print(f"error: {exc}; delete it to re-run this branch", file=sys.stderr)
+        return 1
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -475,6 +495,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
     import yaml  # type: ignore[import-untyped]
 
     from aftershock.bench import aggregate, render_markdown, run_bench
+    from aftershock.fingerprint import CellConflictError
 
     # Load manifest
     manifest_path = Path(args.manifest) if args.manifest else _BENCH_DEFAULT_MANIFEST
@@ -531,6 +552,8 @@ def cmd_bench(args: argparse.Namespace) -> int:
     pool_sizes = _parse_pools(getattr(args, "pools", None))
     role_models = _resolve_role_models(args)
     repeat = getattr(args, "repeat_seeds", 1) or 1
+    protocol = getattr(args, "protocol", "current")
+    on_conflict = "rerun" if getattr(args, "overwrite_mismatched", False) else "error"
 
     # M2: --repeat-seeds N runs each (arm, seed) N times into ...-r{k} cells and
     # reports a within-seed (LLM) vs between-seed (world) variance decomposition.
@@ -561,11 +584,16 @@ def cmd_bench(args: argparse.Namespace) -> int:
                         cell_dir = out_dir / f"{arm}-seed{seed}-r{k}"
                         if cell_dir.exists():
                             shutil.rmtree(cell_dir)
-        cells = run_repeat_seeds(
-            requested_arms, seeds_list, repeat, manifest["ticks"],
-            provider, out_dir, society_tools=society_tools, seed_sampler=seed_sampler,
-            pool_sizes=pool_sizes, role_models=role_models,
-        )
+        try:
+            cells = run_repeat_seeds(
+                requested_arms, seeds_list, repeat, manifest["ticks"],
+                provider, out_dir, society_tools=society_tools, seed_sampler=seed_sampler,
+                pool_sizes=pool_sizes, role_models=role_models,
+                protocol=protocol, on_conflict=on_conflict,
+            )
+        except CellConflictError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         rep = analyze_repeats(cells, model_endpoint=_endpoint_label_for_provider(provider))
         md = render_repeats_markdown(rep)
         print(md)
@@ -584,11 +612,15 @@ def cmd_bench(args: argparse.Namespace) -> int:
                 if cell_dir.exists():
                     shutil.rmtree(cell_dir)
 
-    cells = run_bench(
-        manifest, provider=provider, out_dir=out_dir,
-        society_tools=society_tools, seed_sampler=seed_sampler, pool_sizes=pool_sizes,
-        role_models=role_models,
-    )
+    try:
+        cells = run_bench(
+            manifest, provider=provider, out_dir=out_dir,
+            society_tools=society_tools, seed_sampler=seed_sampler, pool_sizes=pool_sizes,
+            role_models=role_models, protocol=protocol, on_conflict=on_conflict,
+        )
+    except CellConflictError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     agg = aggregate(cells, model_endpoint=_endpoint_label_for_provider(provider))
     md = render_markdown(agg)
 
@@ -864,6 +896,7 @@ def cmd_conformance(args: argparse.Namespace) -> int:
 def cmd_ablation(args: argparse.Namespace) -> int:
     """Paired control-vs-treatment ablation with sign test, CI, and power curve (M3)."""
     from aftershock.bench import render_ablation_markdown, run_ablation
+    from aftershock.fingerprint import CellConflictError
 
     control: str = args.control
     treatment: str = args.treatment
@@ -917,14 +950,20 @@ def cmd_ablation(args: argparse.Namespace) -> int:
             print(f"{exc}\n{_KEY_HINT}", file=sys.stderr)
             return 2
 
-    result = run_ablation(
-        control, treatment, seeds, args.ticks, provider, out_dir,
-        ablate=ablate,
-        society_tools=getattr(args, "society_tools", False),
-        seed_sampler=getattr(args, "seed_sampler", False),
-        pool_sizes=_parse_pools(getattr(args, "pools", None)),
-        power_target=args.power, alpha=args.alpha,
-    )
+    try:
+        result = run_ablation(
+            control, treatment, seeds, args.ticks, provider, out_dir,
+            ablate=ablate,
+            society_tools=getattr(args, "society_tools", False),
+            seed_sampler=getattr(args, "seed_sampler", False),
+            pool_sizes=_parse_pools(getattr(args, "pools", None)),
+            power_target=args.power, alpha=args.alpha,
+            protocol=getattr(args, "protocol", "current"),
+            on_conflict="rerun" if getattr(args, "overwrite_mismatched", False) else "error",
+        )
+    except CellConflictError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     md = render_ablation_markdown(result)
     print(md)
 
@@ -1328,6 +1367,13 @@ def main() -> None:
             "reasoning models served via a DASHSCOPE_BASE_URL aggregator (OpenRouter)."
         ),
     )
+    p_bench.add_argument(
+        "--protocol", default="current", choices=["current", "legacy"],
+        help=_PROTOCOL_BENCH_HELP,
+    )
+    p_bench.add_argument(
+        "--overwrite-mismatched", action="store_true", help=_OVERWRITE_MISMATCHED_HELP,
+    )
 
     # ablation
     p_ablation = sub.add_parser(
@@ -1360,6 +1406,10 @@ def main() -> None:
     p_ablation.add_argument("--timeout", type=float, default=None,
                             help="Per-call LLM timeout in seconds (default 45); raise for "
                                  "slow frontier/reasoning models via an OpenRouter base URL")
+    p_ablation.add_argument("--protocol", default="current", choices=["current", "legacy"],
+                            help=_PROTOCOL_BENCH_HELP)
+    p_ablation.add_argument("--overwrite-mismatched", action="store_true",
+                            help=_OVERWRITE_MISMATCHED_HELP)
 
     # diagnose
     p_diagnose = sub.add_parser(

@@ -429,3 +429,92 @@ async def test_run_counterfactual_closes_recorder_on_error(
             run_id="cf-boom",
         )
     assert closed["v"], "recorder must be closed even when the engine errors mid-run"
+
+
+# ---------------------------------------------------------------------------
+# Run-id collision guards
+# ---------------------------------------------------------------------------
+
+
+def test_counterfactual_tag_distinguishes_target_params_tick_and_replicate() -> None:
+    from aftershock.town.counterfactual import counterfactual_tag
+
+    kill_med = Intervention(at_tick=5, kind="kill_agent", target="medical")
+    kill_fire = Intervention(at_tick=5, kind="kill_agent", target="fire")
+    tags = {
+        counterfactual_tag(kill_med),
+        counterfactual_tag(kill_fire),
+        counterfactual_tag(Intervention(at_tick=6, kind="kill_agent", target="medical")),
+        counterfactual_tag(kill_med, replicate=1),
+        counterfactual_tag(Intervention(at_tick=5, kind="inject_event", target="market",
+                                        params={"event": "fire"})),
+        counterfactual_tag(Intervention(at_tick=5, kind="inject_event", target="market",
+                                        params={"event": "aftershock"})),
+    }
+    assert len(tags) == 6
+    assert counterfactual_tag(kill_med) == counterfactual_tag(
+        Intervention(at_tick=5, kind="kill_agent", target="medical")
+    )
+    assert "medical" in counterfactual_tag(kill_med)
+    import re
+
+    assert all(re.fullmatch(r"[A-Za-z0-9._-]+", t) for t in tags)
+    weird = counterfactual_tag(Intervention(at_tick=1, kind="kill_agent", target="a b/@c"))
+    assert re.fullmatch(r"[A-Za-z0-9._-]+", weird)
+
+
+async def test_two_kill_targets_from_one_baseline_land_in_distinct_dirs() -> None:
+    from aftershock.town.counterfactual import counterfactual_tag
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        dirs = set()
+        for target in ("medical", "fire"):
+            iv = Intervention(at_tick=3, kind="kill_agent", target=target)
+            summary = await run_counterfactual(
+                arm="scripted", seed=_SEED, ticks=6, intervention=iv, runs_root=tmp,
+                run_id=f"seed{_SEED}-scripted-cf-{counterfactual_tag(iv)}",
+            )
+            dirs.add(summary.run_dir)
+        assert len(dirs) == 2
+
+
+async def test_colliding_counterfactual_run_id_is_refused_not_overwritten() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        iv = Intervention(at_tick=3, kind="drop_protocol")
+        await run_counterfactual(
+            arm="scripted", seed=_SEED, ticks=6, intervention=iv, runs_root=tmp,
+            run_id="cf-same",
+        )
+        before = (tmp / "cf-same" / "ticks.ndjson").read_bytes()
+        with pytest.raises(FileExistsError):
+            await run_counterfactual(
+                arm="scripted", seed=_SEED, ticks=4,
+                intervention=Intervention(at_tick=1, kind="none"),
+                runs_root=tmp, run_id="cf-same",
+            )
+        assert (tmp / "cf-same" / "ticks.ndjson").read_bytes() == before
+
+
+def test_cli_counterfactual_run_ids_include_target_and_refuse_collisions(
+    tmp_path: Path, capsys: Any
+) -> None:
+    import argparse
+
+    from aftershock.cli import cmd_counterfactual
+
+    def _args(target: str) -> argparse.Namespace:
+        return argparse.Namespace(
+            arm="scripted", out=str(tmp_path), quiet=True, seed=_SEED, ticks=6, at=3,
+            kind="kill_agent", target=target, event="fire", protocol="current",
+        )
+
+    assert cmd_counterfactual(_args("medical")) == 0
+    assert cmd_counterfactual(_args("fire")) == 0
+    run_dirs = sorted(p.name for p in tmp_path.iterdir() if p.is_dir())
+    assert len(run_dirs) == 2
+    assert any("medical" in d for d in run_dirs) and any("fire" in d for d in run_dirs)
+    # Re-running the identical branch is refused rather than silently overwritten.
+    assert cmd_counterfactual(_args("medical")) == 1
+    assert "already holds a run" in capsys.readouterr().err

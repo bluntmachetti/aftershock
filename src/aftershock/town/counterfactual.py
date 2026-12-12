@@ -21,7 +21,9 @@ out of scope for v1; see docs/plans/counterfactual-replay.md.
 
 from __future__ import annotations
 
+import hashlib
 import random
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,7 +41,7 @@ from aftershock.kernel.protocol import (
     ProposalRuling,
     TickRecord,
 )
-from aftershock.kernel.recorder import Recorder
+from aftershock.kernel.recorder import Recorder, canonical_json
 from aftershock.kernel.routing import CURRENT, ProtocolPolicy
 
 if TYPE_CHECKING:
@@ -73,6 +75,35 @@ class Intervention:
             )
         if self.at_tick < 0:
             raise ValueError(f"at_tick must be >= 0, got {self.at_tick}")
+
+
+_UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def counterfactual_tag(intervention: Intervention, *, replicate: int = 0) -> str:
+    """Run-id fragment unique per (kind, target, at_tick, params, replicate).
+
+    ``{kind}[-{target}]-at{N}[-r{k}]-{hash}`` where the hash is the first 10 hex
+    chars of the SHA-256 of the canonical intervention spec (params included), so
+    two branches from one baseline never share a directory. Only characters the
+    observatory's run-id grammar accepts (``[A-Za-z0-9._-]``) are emitted.
+    """
+    spec = {
+        "kind": intervention.kind,
+        "target": intervention.target,
+        "at_tick": intervention.at_tick,
+        "params": dict(intervention.params),
+        "replicate": replicate,
+    }
+    digest = hashlib.sha256(canonical_json(spec).encode("utf-8")).hexdigest()[:10]
+    parts = [intervention.kind]
+    if intervention.target:
+        parts.append(_UNSAFE_ID_CHARS.sub("_", intervention.target))
+    parts.append(f"at{intervention.at_tick}")
+    if replicate:
+        parts.append(f"r{replicate}")
+    parts.append(digest)
+    return "-".join(parts)
 
 
 class SwitchingResolver:
@@ -140,6 +171,7 @@ async def run_counterfactual(
     inter_tick_delay_s: float = 0.0,
     extra_manifest: dict[str, Any] | None = None,
     protocol: ProtocolPolicy = CURRENT,
+    overwrite: bool = False,
 ) -> RunSummary:
     """Run one counterfactual: re-run from tick 0 with the intervention scheduled at N.
 
@@ -147,6 +179,9 @@ async def run_counterfactual(
     spec and (optionally) the baseline run id it branches from, so the observatory can
     label the branch and pin it against its baseline in Compare. Returns a normal
     RunSummary; the run lands in ``runs/<run_id>/`` and is replayable by every surface.
+
+    A ``run_id`` that already holds a run raises FileExistsError (nothing is
+    truncated) unless ``overwrite`` is set; build ids with :func:`counterfactual_tag`.
     """
     # Import here to avoid a circular import (arms imports this module).
     from aftershock.town.arms import build_arm
@@ -198,7 +233,7 @@ async def run_counterfactual(
             manifest.setdefault(key, value)
 
     runs_root.mkdir(parents=True, exist_ok=True)
-    recorder = Recorder(runs_root, run_id, manifest)
+    recorder = Recorder(runs_root, run_id, manifest, exist_ok=overwrite)
     try:
         # inject_event: queue the injection so it drains in at_tick's scheduled_events.
         # The society drains its queue on the NEXT scheduled_events call, so queue it at

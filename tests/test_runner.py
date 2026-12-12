@@ -275,3 +275,22 @@ def test_runner_and_domain_boundary_do_not_import_town() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
     assert out.stdout.strip() == ""
+
+
+def test_run_domain_writes_fingerprint_and_effective_config(tmp_path: Path) -> None:
+    from aftershock.fingerprint import fingerprint
+
+    run = run_domain(seed=3, ticks=4, out_dir=tmp_path, domain="counter-test")
+    manifest = json.loads((run.run_dir / "run.json").read_text(encoding="utf-8"))
+    config = manifest["effective_config"]
+    assert manifest["config_fingerprint"] == fingerprint(config)
+    assert config["domain"]["id"] == "counter-test"
+    assert config["seed"] == 3 and config["budget"]["ticks"] == 4
+    assert config["replicate"] == 0
+    assert config["protocol"] == manifest["protocol_version"]
+    assert set(config["controllers"]) == set(manifest["roster"])
+    assert len(config["code"]["sha256"]) == 64
+
+    other = run_domain(seed=3, ticks=4, out_dir=tmp_path, domain="counter-test",
+                       run_id="rep1", replicate=1)
+    assert other.manifest["config_fingerprint"] != manifest["config_fingerprint"]

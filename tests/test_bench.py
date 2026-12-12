@@ -4,7 +4,8 @@ Coverage:
 - aggregate: hand-computed mean/sd on a small fixture, including a zero-cost arm
   that omits lives_per_dollar.
 - render_markdown: expected rows and columns present.
-- resume: pre-write a summary.json; assert that cell is skipped (build_arm not called).
+- resume: a cell is reused only when complete and fingerprint-matched; an unfingerprinted
+  (legacy) cell is refused (full coverage in test_bench_resume.py).
 - manifest load + flag-style overrides.
 - end-to-end: one real cell with arm=scripted, seed=42, ticks=8 producing
   summary.json with correct keys and scores.
@@ -217,54 +218,44 @@ def test_render_markdown_zero_cost_dash() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_resume_skips_existing_cell(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A cell whose summary.json exists is skipped; build_arm is not called."""
-    import aftershock.bench as bench_mod
+def _legacy_summary(ticks: int) -> dict[str, Any]:
+    """A summary.json with no configuration fingerprint (a pre-fingerprint cell)."""
+    return {
+        "arm": "scripted",
+        "seed": 42,
+        "ticks_requested": ticks,
+        "ticks_run": ticks,
+        "scores": {"lives_saved": 5.0, "lives_lost": 1.0,
+                   "missions_resolved": 2.0, "missions_failed": 0.0,
+                   "panic": 0.0, "resource_utilization": 0.0,
+                   "avg_response_ticks": 0.0},
+        "cost": {"cost_usd": 0.0, "prompt_tokens": 0, "completion_tokens": 0,
+                 "by_agent": {}, "by_model": {}},
+        "wall_s": 0.5,
+        "models": [],
+    }
 
-    call_count = {"n": 0}
 
-    def _fake_build_arm(
-        arm: str, seed: int, provider: Any,
-        society_tools: bool = False, seed_sampler: bool = False,
-        pool_sizes: dict | None = None, doctrine: bool = True,
-        **_kwargs: object,  # absorb future build_arm kwargs (e.g. role_models)
-    ) -> Any:
-        call_count["n"] += 1
-        raise AssertionError("build_arm should not be called for a resumed cell")
+def test_resume_refuses_unfingerprinted_cell() -> None:
+    """A cell whose summary.json carries no configuration fingerprint is a legacy
+    cell: it is neither reused (its configuration is unknown) nor overwritten.
 
-    monkeypatch.setattr(bench_mod, "build_arm", _fake_build_arm)
+    Previously such a cell was reused whenever its tick budget matched."""
+    from aftershock.fingerprint import CellConflictError, CellState
 
     with tempfile.TemporaryDirectory() as td:
         out_dir = Path(td)
-
-        # Pre-write the summary.json for the only cell in the manifest
         cell_dir = out_dir / "scripted-seed42"
         cell_dir.mkdir(parents=True)
-        pre_summary: dict[str, Any] = {
-            "arm": "scripted",
-            "seed": 42,
-            "ticks_requested": 8,
-            "ticks_run": 8,
-            "scores": {"lives_saved": 5.0, "lives_lost": 1.0,
-                       "missions_resolved": 2.0, "missions_failed": 0.0,
-                       "panic": 0.0, "resource_utilization": 0.0,
-                       "avg_response_ticks": 0.0},
-            "cost": {"cost_usd": 0.0, "prompt_tokens": 0, "completion_tokens": 0,
-                     "by_agent": {}, "by_model": {}},
-            "wall_s": 0.5,
-            "models": [],
-        }
-        (cell_dir / "summary.json").write_text(
-            json.dumps(pre_summary), encoding="utf-8"
-        )
+        text = json.dumps(_legacy_summary(8))
+        (cell_dir / "summary.json").write_text(text, encoding="utf-8")
 
         manifest = {"ticks": 8, "seeds": [42], "arms": ["scripted"]}
-        cells = run_bench(manifest, provider=None, out_dir=out_dir)
-
-    assert call_count["n"] == 0, "build_arm was called despite summary.json existing"
-    assert len(cells) == 1
-    assert cells[0]["arm"] == "scripted"
-    assert cells[0]["seed"] == 42
+        with pytest.raises(CellConflictError) as exc:
+            run_bench(manifest, provider=None, out_dir=out_dir)
+        assert exc.value.state is CellState.LEGACY
+        assert (cell_dir / "summary.json").read_text(encoding="utf-8") == text
+        assert sorted(p.name for p in cell_dir.iterdir()) == ["summary.json"]
 
 
 # ---------------------------------------------------------------------------
@@ -368,127 +359,66 @@ def test_end_to_end_scripted_cell_produces_summary() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Resume config-mismatch tests (ticks_requested guard)
+# Resume config-mismatch tests (the tick budget is one fingerprinted field)
 # ---------------------------------------------------------------------------
 
 
-def test_resume_reruns_on_tick_budget_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A cached cell with a different ticks_requested is re-run, not reused."""
+def test_resume_refuses_tick_budget_mismatch() -> None:
+    """A cached cell from a different tick budget is a configuration mismatch: it is
+    refused by default and re-run only with on_conflict="rerun".
+
+    Previously a tick-mismatched cell was silently re-run over the old one."""
     import aftershock.bench as bench_mod
-
-    call_count = {"n": 0}
-
-    def _fake_build_arm(
-        arm: str, seed: int, provider: Any,
-        society_tools: bool = False, seed_sampler: bool = False,
-        pool_sizes: dict | None = None, doctrine: bool = True,
-        **_kwargs: object,  # absorb future build_arm kwargs (e.g. role_models)
-    ) -> Any:
-        call_count["n"] += 1
-        # Return a minimal fake setup that never actually runs
-        raise RuntimeError("build_arm called (expected in re-run path)")
-
-    monkeypatch.setattr(bench_mod, "build_arm", _fake_build_arm)
+    from aftershock.fingerprint import CellConflictError
 
     with tempfile.TemporaryDirectory() as td:
         out_dir = Path(td)
-        cell_dir = out_dir / "scripted-seed42"
-        cell_dir.mkdir(parents=True)
-        # Write a summary that was for ticks=8, but we will request ticks=60
-        stale_summary: dict[str, Any] = {
-            "arm": "scripted",
-            "seed": 42,
-            "ticks_requested": 8,   # different from manifest ticks below
-            "ticks_run": 8,
-            "scores": {"lives_saved": 5.0, "lives_lost": 0.0,
-                       "missions_resolved": 1.0, "missions_failed": 0.0,
-                       "panic": 0.0, "resource_utilization": 0.0,
-                       "avg_response_ticks": 0.0},
-            "cost": {"cost_usd": 0.0, "prompt_tokens": 0, "completion_tokens": 0,
-                     "by_agent": {}, "by_model": {}},
-            "wall_s": 0.1,
-            "models": [],
-        }
-        (cell_dir / "summary.json").write_text(json.dumps(stale_summary), encoding="utf-8")
-
-        # Request ticks=60 — mismatch should force re-run (which hits our fake)
-        manifest = {"ticks": 60, "seeds": [42], "arms": ["scripted"]}
-        with pytest.raises(RuntimeError, match="build_arm called"):
+        bench_mod.run_bench({"ticks": 8, "seeds": [42], "arms": ["scripted"]}, None, out_dir)
+        manifest = {"ticks": 12, "seeds": [42], "arms": ["scripted"]}
+        with pytest.raises(CellConflictError) as exc:
             bench_mod.run_bench(manifest, provider=None, out_dir=out_dir)
+        assert exc.value.differing_keys == ["budget"]
+        cells = bench_mod.run_bench(manifest, None, out_dir, on_conflict="rerun")
+    assert cells[0]["ticks_requested"] == 12
 
-    assert call_count["n"] == 1, "build_arm should have been called once for the re-run"
 
-
-def test_resume_skips_when_ticks_match(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A cached cell with matching ticks_requested is skipped."""
+def test_resume_skips_when_config_matches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A complete cell with the same configuration is reused; the engine never runs."""
     import aftershock.bench as bench_mod
-
-    def _fake_build_arm(
-        arm: str, seed: int, provider: Any,
-        society_tools: bool = False, seed_sampler: bool = False,
-        pool_sizes: dict | None = None, doctrine: bool = True,
-        **_kwargs: object,  # absorb future build_arm kwargs (e.g. role_models)
-    ) -> Any:
-        raise AssertionError("build_arm must not be called when ticks match")
-
-    monkeypatch.setattr(bench_mod, "build_arm", _fake_build_arm)
 
     with tempfile.TemporaryDirectory() as td:
         out_dir = Path(td)
-        cell_dir = out_dir / "scripted-seed42"
-        cell_dir.mkdir(parents=True)
-        summary: dict[str, Any] = {
-            "arm": "scripted",
-            "seed": 42,
-            "ticks_requested": 8,
-            "ticks_run": 8,
-            "scores": {"lives_saved": 5.0, "lives_lost": 0.0,
-                       "missions_resolved": 1.0, "missions_failed": 0.0,
-                       "panic": 0.0, "resource_utilization": 0.0,
-                       "avg_response_ticks": 0.0},
-            "cost": {"cost_usd": 0.0, "prompt_tokens": 0, "completion_tokens": 0,
-                     "by_agent": {}, "by_model": {}},
-            "wall_s": 0.1,
-            "models": [],
-        }
-        (cell_dir / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
-
         manifest = {"ticks": 8, "seeds": [42], "arms": ["scripted"]}
+        first = bench_mod.run_bench(manifest, provider=None, out_dir=out_dir)
+
+        class _NoEngine:
+            def __init__(self, *a: object, **k: object) -> None:
+                raise AssertionError("the engine must not run for a reused cell")
+
+        monkeypatch.setattr(bench_mod, "Engine", _NoEngine)
         cells = bench_mod.run_bench(manifest, provider=None, out_dir=out_dir)
 
-    assert len(cells) == 1
+    assert cells == first
     assert cells[0]["ticks_requested"] == 8
 
 
-def test_resume_reruns_on_corrupt_summary(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A corrupt summary.json triggers a re-run instead of crashing."""
+def test_resume_reruns_on_corrupt_summary() -> None:
+    """A corrupt summary.json in our own cell (fingerprint recoverable from run.json)
+    triggers a re-run instead of crashing."""
     import aftershock.bench as bench_mod
-
-    call_count = {"n": 0}
-
-    def _fake_build_arm(
-        arm: str, seed: int, provider: Any,
-        society_tools: bool = False, seed_sampler: bool = False,
-        pool_sizes: dict | None = None, doctrine: bool = True,
-        **_kwargs: object,  # absorb future build_arm kwargs (e.g. role_models)
-    ) -> Any:
-        call_count["n"] += 1
-        raise RuntimeError("re-run triggered")
-
-    monkeypatch.setattr(bench_mod, "build_arm", _fake_build_arm)
 
     with tempfile.TemporaryDirectory() as td:
         out_dir = Path(td)
+        manifest = {"ticks": 8, "seeds": [42], "arms": ["scripted"]}
+        first = bench_mod.run_bench(manifest, provider=None, out_dir=out_dir)
         cell_dir = out_dir / "scripted-seed42"
-        cell_dir.mkdir(parents=True)
         # Truncated JSON
         (cell_dir / "summary.json").write_text('{ "arm": "scripted", TRUNC', encoding="utf-8")
+        cells = bench_mod.run_bench(manifest, provider=None, out_dir=out_dir)
+        on_disk = json.loads((cell_dir / "summary.json").read_text(encoding="utf-8"))
 
-        manifest = {"ticks": 8, "seeds": [42], "arms": ["scripted"]}
-        with pytest.raises(RuntimeError, match="re-run triggered"):
-            bench_mod.run_bench(manifest, provider=None, out_dir=out_dir)
-
-    assert call_count["n"] == 1
+    assert cells[0]["scores"] == first[0]["scores"]
+    assert on_disk["config_fingerprint"] == first[0]["config_fingerprint"]
 
 
 # ---------------------------------------------------------------------------

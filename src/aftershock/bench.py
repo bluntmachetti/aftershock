@@ -1,7 +1,10 @@
 """Benchmark harness: run_bench / aggregate / render_markdown.
 
 Runs each (arm, seed) cell sequentially via town.arms.build_arm + kernel Engine.
-Resume: a cell whose <out>/<arm>-seed<seed>/summary.json exists is skipped.
+Resume: a cell is reused only when it is complete, its files verify, and its
+recorded configuration fingerprint equals the requested one (aftershock.fingerprint);
+a cell from another configuration or from before fingerprints is never overwritten
+unless the caller passes on_conflict="rerun".
 Per-cell run dir holds ticks.ndjson + run.json (via Recorder) + summary.json.
 
 Wall-clock timing uses time.monotonic() ONLY for the wall_s measurement field.
@@ -11,6 +14,7 @@ It never feeds simulation state, preserving Invariant 1 (determinism).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import math
 import subprocess
@@ -19,8 +23,10 @@ from pathlib import Path
 from typing import Any
 
 from aftershock import stats
+from aftershock.fingerprint import CellState, effective_config, fingerprint, prepare_cell
 from aftershock.kernel.engine import Engine
 from aftershock.kernel.recorder import Recorder
+from aftershock.kernel.routing import ProtocolPolicy, policy_for
 from aftershock.kernel.versions import TICK_ACCOUNTING_VERSION
 from aftershock.llm.provider import cost_report
 from aftershock.town.arms import build_arm
@@ -135,16 +141,34 @@ def _endpoint_from_provider(provider: Any | None) -> str:
 def _infer_endpoint_from_cells(cells: list[dict[str, Any]]) -> str:
     """Best-effort endpoint when the caller did not pass one (no provider in scope).
 
-    If any cell logged a positive LLM cost there was a live provider; default to the
-    cloud label "dashscope-intl" (the published path). With no LLM cost anywhere the
-    run was LLM-free -> "scripted". The CLI always passes an explicit endpoint, so
-    this only matters for pure-function/test call paths.
+    Inferred from recorded usage (calls / tokens), never from cost: a model with no
+    known price books $0, so cost cannot tell an LLM run from a scripted one. With no
+    usage anywhere the run was LLM-free -> "scripted". With usage of priced models
+    only, default to the cloud label "dashscope-intl" (the published path); usage of
+    any unpriced model means the endpoint cannot be guessed -> "unknown". The CLI
+    always passes an explicit endpoint, so this only matters for pure-function/test
+    call paths.
     """
+    used_llm = False
+    any_unpriced = False
     for c in cells:
         cost = c.get("cost") or {}
-        if float(cost.get("cost_usd", 0.0) or 0.0) > 0.0:
-            return "dashscope-intl"
-    return "scripted"
+        by_model = cost.get("by_model") or {}
+        usage = any(
+            int(m.get("calls", 0) or 0) > 0
+            or int(m.get("prompt_tokens", 0) or 0) > 0
+            or int(m.get("completion_tokens", 0) or 0) > 0
+            for m in by_model.values()
+        ) or int(cost.get("prompt_tokens", 0) or 0) > 0 or int(
+            cost.get("completion_tokens", 0) or 0
+        ) > 0 or float(cost.get("cost_usd", 0.0) or 0.0) > 0.0  # a cost implies usage
+        if usage:
+            used_llm = True
+            if cost_report(cost)["unpriced"]:
+                any_unpriced = True
+    if not used_llm:
+        return "scripted"
+    return "unknown" if any_unpriced else "dashscope-intl"
 
 
 def _cell_dir(out_dir: Path, arm: str, seed: int) -> Path:
@@ -152,46 +176,90 @@ def _cell_dir(out_dir: Path, arm: str, seed: int) -> Path:
     return out_dir / f"{arm}-seed{seed}"
 
 
+_SYNTHETIC_SCENARIO = {"kind": "synthetic", "generator": "town.new_town"}
+
+
+def _cell_config(
+    setup: Any,
+    *,
+    arm: str,
+    seed: int,
+    ticks: int,
+    provider: Any | None,
+    policy: ProtocolPolicy,
+    replicate: int,
+    society_tools: bool,
+    seed_sampler: bool,
+    doctrine: bool,
+    role_models: dict[str, str] | None,
+    contract_trim: bool,
+) -> dict[str, Any]:
+    """The effective configuration of one Town bench cell (see aftershock.fingerprint)."""
+    from aftershock.town.conformance_v2 import SCORER_V1
+    from aftershock.town.doctrine import _DEFAULT_YAML as _DOCTRINE_YAML
+
+    return effective_config(
+        domain="town",
+        domain_version=None,
+        scenario=_SYNTHETIC_SCENARIO,
+        arm=arm,
+        agents=setup.agents,
+        protocol=policy.version,
+        ticks=ticks,
+        seed=seed,
+        replicate=replicate,
+        agent_timeout_s=setup.default_timeout_s,
+        provider=provider,
+        resources={k: p.total for k, p in sorted(setup.world.pools.items())},
+        playbook={
+            "doctrine_sha256": hashlib.sha256(_DOCTRINE_YAML.read_bytes()).hexdigest(),
+            "enabled": doctrine,
+        },
+        flags={
+            "society_tools": society_tools,
+            "seed_sampler": seed_sampler,
+            "contract_trim": contract_trim,
+            "doctrine": doctrine,
+            "role_models": dict(sorted(role_models.items())) if role_models else None,
+            "intervention": None,
+        },
+        scoring={"conformance": SCORER_V1, "tick_accounting": TICK_ACCOUNTING_VERSION},
+    )
+
+
 def _execute_cell(
     out_dir: Path,
     arm: str,
     seed: int,
     ticks: int,
-    provider: Any | None,
     run_id: str,
+    setup: Any,
+    config: dict[str, Any],
+    policy: ProtocolPolicy,
     *,
-    society_tools: bool = False,
-    seed_sampler: bool = False,
-    pool_sizes: dict[str, int] | None = None,
-    doctrine: bool = True,
-    role_models: dict[str, str] | None = None,
-    contract_trim: bool = True,
+    replicate: int = 0,
     extra_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build + run one (arm, seed) cell and write its summary.json.
+    """Run one already-built (arm, seed) cell and write its summary.json.
 
-    Shared by run_bench and run_repeat_seeds. ``run_id`` is the cell directory
-    name (``{arm}-seed{seed}`` for bench, ``...-r{k}`` for repeats). Conformance
-    failure is logged but never blocks summary.json from being written.
-
-    ``doctrine`` (default True) is forwarded to build_arm; the doctrine on/off
-    ablation passes False to build the doctrine-naive control (FIELD-NOTES §11).
-    ``role_models`` (default None) forwards the --role-model operating-mode override.
-    ``contract_trim`` (default True) is forwarded to build_arm; the contract on/off
-    ablation passes False to build the untrimmed (pre-§21) control (FIELD-NOTES §21).
+    ``run_id`` is the cell directory name (``{arm}-seed{seed}`` for bench,
+    ``...-r{k}`` for repeats). The directory must be clear (prepare_cell does that):
+    the recorder refuses to truncate an existing run. The effective configuration
+    and its fingerprint go into run.json at creation and the fingerprint into
+    summary.json. Conformance failure is logged but never blocks summary.json.
     """
-    setup = build_arm(
-        arm, seed, provider, society_tools=society_tools, seed_sampler=seed_sampler,
-        pool_sizes=pool_sizes, doctrine=doctrine, role_models=role_models,
-        contract_trim=contract_trim,
-    )
+    config_fp = fingerprint(config)
     manifest_rec: dict[str, Any] = {
         "arm": arm,
         "seed": seed,
         "ticks": ticks,
         "run_id": run_id,
+        "replicate": replicate,
+        "protocol_version": policy.version,
+        "config_fingerprint": config_fp,
+        "effective_config": config,
     }
-    recorder = Recorder(out_dir, run_id, manifest_rec)
+    recorder = Recorder(out_dir, run_id, manifest_rec, exist_ok=False)
 
     # Capture the final-tick world_digest as it is recorded, so the provenance stamp
     # can reuse the scripted cell's digest WITHOUT a second `verify` run. The listener
@@ -213,12 +281,16 @@ def _execute_cell(
         max_ticks=ticks,
         agent_timeout_s=setup.default_timeout_s,
         tick_listener=_capture_digest,
+        protocol=policy,
     )
 
     # time.monotonic() is used ONLY for wall_s — it never feeds simulation state,
     # so Invariant 1 (determinism) is preserved.
     t0 = time.monotonic()
-    summary_run = asyncio.run(engine.run())
+    try:
+        summary_run = asyncio.run(engine.run())
+    finally:
+        recorder.close()  # idempotent; guards the error path
     wall_s = time.monotonic() - t0
 
     models: list[str] = sorted(summary_run.cost.get("by_model", {}).keys())
@@ -229,6 +301,8 @@ def _execute_cell(
         "ticks_requested": ticks,
         "ticks_run": summary_run.ticks_run,
         "tick_accounting_version": TICK_ACCOUNTING_VERSION,
+        "protocol_version": policy.version,
+        "config_fingerprint": config_fp,
         "scores": summary_run.final_scores,
         "cost": summary_run.cost,
         "wall_s": wall_s,
@@ -278,39 +352,44 @@ def _run_or_resume_cell(
     doctrine: bool = True,
     role_models: dict[str, str] | None = None,
     contract_trim: bool = True,
+    protocol: str = "current",
+    replicate: int = 0,
+    on_conflict: str = "error",
+    extra_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Resume a completed cell from disk, or execute it. ``run_id`` is the cell dir.
+    """Reuse a verified cell from disk, or execute it. ``run_id`` is the cell dir.
 
-    Resume reuses <out_dir>/<run_id>/summary.json only when present AND its
-    ticks_requested matches ``ticks``; a missing, corrupt, or tick-mismatched
-    summary forces a re-run (so cells from different tick budgets never mix). This
-    is the shared resume kernel for run_bench and the doctrine on/off ablation.
+    The shared resume kernel for run_bench, the ablations and run_repeat_seeds. The
+    arm is built first (cheap: no engine run, no provider call) so the cell's
+    effective configuration — resources, controllers, prompts, flags, protocol,
+    code, budget, seed, replicate — can be fingerprinted. Only a ``complete`` cell
+    with the same fingerprint is reused; our own partial/corrupt cell is re-run; a
+    cell from another configuration or from before fingerprints raises
+    CellConflictError unless ``on_conflict="rerun"`` (fingerprint.prepare_cell).
     """
-    summary_path = out_dir / run_id / "summary.json"
-    if summary_path.exists():
-        try:
-            with summary_path.open(encoding="utf-8") as fh:
-                cached = json.load(fh)
-        except (json.JSONDecodeError, OSError):
-            print(
-                f"warning: corrupt summary at {summary_path}; re-running cell",
-                flush=True,
-            )
-            cached = None
-        if cached is not None:
-            if cached.get("ticks_requested") == ticks:
-                return cached
-            print(
-                f"warning: ticks mismatch for {run_id} "
-                f"(cached={cached.get('ticks_requested')}, requested={ticks}); "
-                "re-running cell",
-                flush=True,
-            )
-    return _execute_cell(
-        out_dir, arm, seed, ticks, provider, run_id=run_id,
-        society_tools=society_tools, seed_sampler=seed_sampler,
+    policy = policy_for(protocol)
+    setup = build_arm(
+        arm, seed, provider, society_tools=society_tools, seed_sampler=seed_sampler,
         pool_sizes=pool_sizes, doctrine=doctrine, role_models=role_models,
-        contract_trim=contract_trim,
+        contract_trim=contract_trim, protocol=policy.version,
+    )
+    config = _cell_config(
+        setup, arm=arm, seed=seed, ticks=ticks, provider=provider, policy=policy,
+        replicate=replicate, society_tools=society_tools, seed_sampler=seed_sampler,
+        doctrine=doctrine, role_models=role_models, contract_trim=contract_trim,
+    )
+    cell_dir = out_dir / run_id
+    state = prepare_cell(cell_dir, config, on_conflict=on_conflict)
+    if state is CellState.COMPLETE:
+        cached: dict[str, Any] = json.loads(
+            (cell_dir / "summary.json").read_text(encoding="utf-8")
+        )
+        return cached
+    if state is not CellState.ABSENT:
+        print(f"warning: {state.value} cell at {cell_dir}; re-running", flush=True)
+    return _execute_cell(
+        out_dir, arm, seed, ticks, run_id, setup, config, policy,
+        replicate=replicate, extra_fields=extra_fields,
     )
 
 
@@ -322,14 +401,20 @@ def run_bench(
     seed_sampler: bool = False,
     pool_sizes: dict[str, int] | None = None,
     role_models: dict[str, str] | None = None,
+    *,
+    protocol: str = "current",
+    on_conflict: str = "error",
 ) -> list[dict[str, Any]]:
     """Run all (arm, seed) cells from *manifest*, writing results under *out_dir*.
 
-    Returns a list of per-cell summary dicts (including skipped cells loaded
+    Returns a list of per-cell summary dicts (including reused cells loaded
     from existing summary.json files).
 
-    Resume: if <out_dir>/<arm>-seed<seed>/summary.json already exists the cell
-    is skipped (delete the directory to force a re-run).
+    Resume: a cell is reused only when complete, verified and produced by the same
+    effective configuration (fingerprint). A cell from a different configuration or
+    from before fingerprints raises CellConflictError unless ``on_conflict="rerun"``.
+    ``protocol`` ("current"/"legacy") selects the society protocol for the arms and
+    the engine; reproducing a published 2026 result requires "legacy".
     """
     ticks: int = manifest["ticks"]
     seeds: list[int] = manifest["seeds"]
@@ -340,8 +425,7 @@ def run_bench(
 
     for arm in arms:
         for seed in seeds:
-            # Resume-or-run via the shared kernel (skips completed, tick-matched
-            # cells; re-runs missing/corrupt/tick-mismatched ones).
+            # Resume-or-run via the shared verified-resume kernel.
             cell_summary = _run_or_resume_cell(
                 out_dir,
                 arm,
@@ -353,6 +437,8 @@ def run_bench(
                 seed_sampler=seed_sampler,
                 pool_sizes=pool_sizes,
                 role_models=role_models,
+                protocol=protocol,
+                on_conflict=on_conflict,
             )
             cells.append(cell_summary)
 
@@ -981,6 +1067,8 @@ def run_ablation(
     effect_grid: tuple[float, ...] = DEFAULT_EFFECT_GRID,
     power_target: float = 0.8,
     alpha: float = 0.05,
+    protocol: str = "current",
+    on_conflict: str = "error",
 ) -> dict[str, Any]:
     """Run (or resume) control + treatment over ``seeds`` and analyze the pair.
 
@@ -999,6 +1087,7 @@ def run_ablation(
             ablate, control, treatment, seeds, ticks, provider, out_dir,
             society_tools=society_tools, seed_sampler=seed_sampler, pool_sizes=pool_sizes,
             effect_grid=effect_grid, power_target=power_target, alpha=alpha,
+            protocol=protocol, on_conflict=on_conflict,
         )
 
     arms = [control] if control == treatment else [control, treatment]
@@ -1006,6 +1095,7 @@ def run_ablation(
     cells = run_bench(
         manifest, provider=provider, out_dir=out_dir,
         society_tools=society_tools, seed_sampler=seed_sampler, pool_sizes=pool_sizes,
+        protocol=protocol, on_conflict=on_conflict,
     )
     return analyze_ablation(
         cells, control, treatment,
@@ -1029,6 +1119,8 @@ def _run_knob_ablation(
     effect_grid: tuple[float, ...] = DEFAULT_EFFECT_GRID,
     power_target: float = 0.8,
     alpha: float = 0.05,
+    protocol: str = "current",
+    on_conflict: str = "error",
 ) -> dict[str, Any]:
     """Same-arm ON/OFF paired ablation for a single LLM arm.
 
@@ -1086,13 +1178,15 @@ def _run_knob_ablation(
         on = _run_or_resume_cell(
             out_dir, arm, seed, ticks, provider, run_id=f"{arm}-seed{seed}",
             society_tools=society_tools, seed_sampler=seed_sampler,
-            pool_sizes=pool_sizes, **_flags(on=True),
+            pool_sizes=pool_sizes, protocol=protocol, on_conflict=on_conflict,
+            **_flags(on=True),
         )
         cells.append({**on, "label": treatment_label})
         off = _run_or_resume_cell(
             out_dir, arm, seed, ticks, provider, run_id=f"{control_label}-seed{seed}",
             society_tools=society_tools, seed_sampler=seed_sampler,
-            pool_sizes=pool_sizes, **_flags(on=False),
+            pool_sizes=pool_sizes, protocol=protocol, on_conflict=on_conflict,
+            **_flags(on=False),
         )
         cells.append({**off, "label": control_label})
 
@@ -1340,12 +1434,15 @@ def run_repeat_seeds(
     seed_sampler: bool = False,
     pool_sizes: dict[str, int] | None = None,
     role_models: dict[str, str] | None = None,
+    protocol: str = "current",
+    on_conflict: str = "error",
 ) -> list[dict[str, Any]]:
     """Run each (arm, seed) ``repeats`` times into ``{arm}-seed{seed}-r{k}`` cells.
 
     The engine seed is identical across repeats, so the *world* is byte-identical
     and the only variation is LLM sampling — exactly the within-seed component M2
-    isolates. Resume-aware (skips cells whose ticks match). For scripted, every
+    isolates. Resume goes through the shared verified-resume kernel; the replicate
+    index is part of each cell's id and fingerprint. For scripted, every
     repeat is identical (within-variance = 0) — a free correctness check.
 
     ``seed_sampler`` (M1) is rejected: it sends an identical per-tick provider seed
@@ -1361,21 +1458,12 @@ def run_repeat_seeds(
     for arm in arms:
         for seed in seeds:
             for k in range(repeats):
-                run_id = f"{arm}-seed{seed}-r{k}"
-                summary_path = out_dir / run_id / "summary.json"
-                if summary_path.exists():
-                    try:
-                        cached = json.loads(summary_path.read_text(encoding="utf-8"))
-                    except (json.JSONDecodeError, OSError):
-                        cached = None
-                    if cached is not None and cached.get("ticks_requested") == ticks:
-                        cells.append(cached)
-                        continue
                 cells.append(
-                    _execute_cell(
-                        out_dir, arm, seed, ticks, provider, run_id=run_id,
+                    _run_or_resume_cell(
+                        out_dir, arm, seed, ticks, provider, run_id=f"{arm}-seed{seed}-r{k}",
                         society_tools=society_tools, seed_sampler=seed_sampler,
                         pool_sizes=pool_sizes, role_models=role_models,
+                        protocol=protocol, replicate=k, on_conflict=on_conflict,
                         extra_fields={"repeat": k},
                     )
                 )
