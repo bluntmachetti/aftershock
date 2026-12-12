@@ -71,7 +71,7 @@ export function RecoveryScrubber({
             value={tick}
             onChange={(e) => onTick(parseInt(e.target.value, 10))}
             className="w-full h-1 accent-signal-amber cursor-pointer"
-            aria-label="Recovery tick"
+            aria-label="Replay tick"
             aria-valuetext={`tick ${tick} of ${maxTick}`}
           />
           <div className="pointer-events-none absolute inset-x-0 top-0 bottom-0">

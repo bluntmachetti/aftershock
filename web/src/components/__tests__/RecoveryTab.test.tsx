@@ -201,7 +201,7 @@ describe('RecoveryTab', () => {
     const onStateChange = vi.fn()
     render(<RecoveryTab runs={runs} initialRunId="fx-peer-silent" onStateChange={onStateChange} />)
     await screen.findByTestId('owner-history')
-    fireEvent.change(screen.getByLabelText('Recovery tick'), { target: { value: '4' } })
+    fireEvent.change(screen.getByLabelText('Replay tick'), { target: { value: '4' } })
     expect(onStateChange).toHaveBeenLastCalledWith({
       kind: 'recovery', runId: 'fx-peer-silent', compareRunId: null, tick: 4,
     })
