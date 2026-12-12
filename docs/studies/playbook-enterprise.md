@@ -220,3 +220,26 @@ observation sample); no outcome of that subset was read. Nothing above changed.
   against the parent. The wrong candidate is version 3, a child of the promoted
   version, and its gate compares it with that version; rollback monitoring runs
   it under `check`. The force-promotion is a recorded `force_promote` action.
+
+**2. Verification tightened and aggregation made version-independent — 2026-12-12,
+after the results were first recorded.** What was known: every result of this
+study as first recorded. Nothing in the design, the playbooks, the seeds, the
+predictions or their checks changed, and no recorded value of any run changed.
+
+- G4 now uses the same check as the owner-loss study after its external review:
+  the structured production summary must state all 17 values the verifier
+  recomputes, the verifier (which now enforces that a new owner's authority
+  starts the tick after a takeover) must report no finding, and every run's
+  `fixture.json` must equal the fixture regenerated from its scenario and seed.
+  G1 already required one fixture per scenario and seed across cells; this ties
+  that fixture to the scenario definition as well.
+- Means are computed with a correctly rounded sum. The first recording was made
+  on Python 3.14; on Python 3.11 one paired mean (`long owner-silent changed`,
+  obsolete − absent under `trust`: −0.4918755 before rounding) printed
+  −0.491876 instead of −0.491875, because the built-in float summation differs
+  between those versions. The per-seed values were identical. The result file now
+  reproduces byte for byte on both.
+
+All 393 runs were re-run: every gate passes, every prediction holds, and the
+only change to the result file is two added verification fields per run and the
+study version (2).

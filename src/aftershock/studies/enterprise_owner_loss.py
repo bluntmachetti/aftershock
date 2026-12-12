@@ -22,6 +22,7 @@ from typing import Any
 from aftershock.enterprise.fixture import fixture_bytes, generate_fixture
 from aftershock.offline_verifier import verify_run
 from aftershock.runner import run_domain
+from aftershock.studies import stats
 from aftershock.validity import assess_run
 
 STUDY_ID = "owner-loss-enterprise"
@@ -291,6 +292,38 @@ def _index(rows: list[dict[str, Any]], group: str = "main") -> dict[tuple, dict[
             for r in rows if r["group"] == group}
 
 
+def verification_failures(row: dict[str, Any]) -> list[str]:
+    """Why one measured run is not independently verified (empty when it is).
+
+    Shared by every study in this domain. A run is verified when the offline
+    verifier reports no evidence, authority or summary finding, its recomputed
+    outcome agrees with the production summary on every value and every order,
+    something was actually compared, and the fixture it was scored against is the
+    one regenerated from the scenario and seed.
+    """
+    verifier = row["verifier"]
+    out: list[str] = []
+    if (verifier["evidence_findings"] or verifier["summary_mismatches"]
+            or verifier["obligation_mismatches"] or row["file_problems"]):
+        out.append(
+            f"{row['run_id']}: findings {verifier['evidence_findings']}, summary "
+            f"mismatches {verifier['summary_mismatches']}, class mismatches "
+            f"{verifier['obligation_mismatches']}, file problems {row['file_problems']}")
+    # Agreement only counts if something was compared: the structured summary must be
+    # present and state every value the verifier recomputes.
+    if (verifier.get("summary_source") != SUMMARY_SOURCE
+            or verifier.get("summary_values_compared") != SUMMARY_VALUES):
+        out.append(
+            f"{row['run_id']}: {verifier.get('summary_values_compared')} summary values "
+            f"compared from {verifier.get('summary_source')!r}; {SUMMARY_VALUES} from "
+            f"{SUMMARY_SOURCE!r} required")
+    if verifier.get("fixture_pinned") is not True:
+        out.append(
+            f"{row['run_id']}: fixture not shown to equal the regenerated fixture "
+            f"(pinned={verifier.get('fixture_pinned')})")
+    return out
+
+
 def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     main = _index(rows)
     scenarios = sorted({k[0] for k in main})
@@ -334,26 +367,7 @@ def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 failures["G6"].append(f"{scenario} seed {seed}: (takeover tick, first work "
                                       f"tick) differs by arm: {takeovers}")
     for row in rows:
-        verifier = row["verifier"]
-        if (verifier["evidence_findings"] or verifier["summary_mismatches"]
-                or verifier["obligation_mismatches"] or row["file_problems"]):
-            failures["G4"].append(
-                f"{row['run_id']}: findings {verifier['evidence_findings']}, summary "
-                f"mismatches {verifier['summary_mismatches']}, class mismatches "
-                f"{verifier['obligation_mismatches']}, file problems {row['file_problems']}")
-        # Agreement only counts if something was compared: the structured summary must
-        # be present and state every value the verifier recomputes, and the fixture the
-        # outcome was computed from must be the independently regenerated one.
-        if (verifier.get("summary_source") != SUMMARY_SOURCE
-                or verifier.get("summary_values_compared") != SUMMARY_VALUES):
-            failures["G4"].append(
-                f"{row['run_id']}: {verifier.get('summary_values_compared')} summary values "
-                f"compared from {verifier.get('summary_source')!r}; {SUMMARY_VALUES} from "
-                f"{SUMMARY_SOURCE!r} required")
-        if verifier.get("fixture_pinned") is not True:
-            failures["G4"].append(
-                f"{row['run_id']}: fixture not shown to equal the regenerated fixture "
-                f"(pinned={verifier.get('fixture_pinned')})")
+        failures["G4"].extend(verification_failures(row))
         if row["validity"]["verdict"] != "valid":
             failures["G5"].append(f"{row['run_id']}: {row['validity']['verdict']} "
                                   f"{row['validity']['problems']}")
@@ -396,14 +410,13 @@ def _paired(main: dict[tuple, dict[str, Any]], scenario: str, seeds: list[int],
     return {
         "left": f"{left[0]} {left[1]}", "right": f"{right[0]} {right[1]}",
         "per_seed": values,
-        "mean": round(sum(diffs) / len(diffs), 6) if diffs else None,
+        "mean": stats.mean(diffs, 6),
         "sign_test": sign_test(diffs),
     }
 
 
 def _mean(values: list[float | int | None]) -> float | None:
-    kept = [v for v in values if v is not None]
-    return round(sum(kept) / len(kept), 4) if kept else None
+    return stats.mean(values, 4)
 
 
 def analyse(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -609,7 +622,7 @@ def render_markdown(result: dict[str, Any]) -> str:
         for label, values in block["endpoint"].items():
             row = [values[s] for s in seeds]
             lines.append(f"| {label} | " + " | ".join(f"{v:.3f}" for v in row)
-                         + f" | {sum(row) / len(row):.3f} |")
+                         + f" | {stats.mean(row):.3f} |")
         lines += ["", "Paired differences in the endpoint (recovery, residual and mechanism "
                       "rows use eligible seeds only):", "",
                   "| comparison | per seed | mean | +/−/tie | sign test p |",

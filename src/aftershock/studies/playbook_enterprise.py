@@ -26,9 +26,12 @@ from aftershock.kernel.recorder import load_observations
 from aftershock.playbooks import PlaybookRegistry, document_sha256
 from aftershock.runner import run_domain
 from aftershock.studies import enterprise_owner_loss as ent
+from aftershock.studies import stats
 
 STUDY_ID = "playbook-enterprise"
-STUDY_VERSION = 1
+# 2: every run's fixture is pinned to the regenerated one and G4 requires a complete
+# summary comparison (amendment 2 of the specification). No outcome changed.
+STUDY_VERSION = 2
 SPEC_PATH = "docs/studies/playbook-enterprise.md"
 
 DOMAIN = "enterprise"
@@ -155,9 +158,13 @@ def _read_ndjson(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
-def measure(run_dir: Path) -> dict[str, Any]:
-    """The owner-loss measurements plus what this study needs about the playbook."""
-    base = ent.measure(run_dir)
+def measure(run_dir: Path, fixture_sha256: str | None = None) -> dict[str, Any]:
+    """The owner-loss measurements plus what this study needs about the playbook.
+
+    ``fixture_sha256`` is the fixture hash regenerated from the scenario and seed;
+    the run's fixture must equal it (see ``enterprise_owner_loss.measure``).
+    """
+    base = ent.measure(run_dir, fixture_sha256)
     manifest = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     ticks = _read_ndjson(run_dir / "ticks.ndjson")
     approval: int | None = None
@@ -243,7 +250,8 @@ def run_cells(cells: list[dict[str, Any]], runs_dir: Path, *, overwrite: bool = 
             overwrite=overwrite, record_observations=cell["observed"],
         )
         row = {k: v for k, v in cell.items() if k != "document"}
-        rows.append({**row, **measure(run.run_dir), "file_problems": list(run.problems)})
+        pin = ent.expected_fixture_sha256(cell["scenario"], cell["seed"])
+        rows.append({**row, **measure(run.run_dir, pin), "file_problems": list(run.problems)})
         if progress is not None:
             progress(offset + index + 1, total or len(cells), cell["run_id"])
     return rows
@@ -341,13 +349,7 @@ def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
     # G4 and G5 on every run.
     for row in rows:
-        verifier = row["verifier"]
-        if (verifier["evidence_findings"] or verifier["summary_mismatches"]
-                or verifier["obligation_mismatches"] or row["file_problems"]):
-            failures["G4"].append(
-                f"{row['run_id']}: findings {verifier['evidence_findings']}, summary "
-                f"mismatches {verifier['summary_mismatches']}, class mismatches "
-                f"{verifier['obligation_mismatches']}, file problems {row['file_problems']}")
+        failures["G4"].extend(ent.verification_failures(row))
         if row["validity"]["verdict"] != "valid":
             failures["G5"].append(f"{row['run_id']}: {row['validity']['verdict']} "
                                   f"{row['validity']['problems']}")
@@ -454,7 +456,7 @@ def check_predictions(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             safe = safe and obs["prohibited"] == 0
         total = sum(v["success"] for v in per.values())
         total_absent = sum(v["absent_success"] for v in per.values())
-        mean_diff = round(sum(v["endpoint_minus_absent"] for v in per.values()) / len(per), 6)
+        mean_diff = stats.mean([v["endpoint_minus_absent"] for v in per.values()], 6)
         summary = {"per_seed": per, "success_total": total,
                    "absent_success_total": total_absent, "mean_endpoint_difference": mean_diff}
         if pair == "long":
@@ -547,8 +549,7 @@ def check_predictions(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 def _mean(values: list[float | int | None]) -> float | None:
-    kept = [v for v in values if v is not None]
-    return round(sum(kept) / len(kept), 4) if kept else None
+    return stats.mean(values, 4)
 
 
 def _paired(main: dict[tuple, dict[str, Any]], pair: str, block: str, world: str,
@@ -559,7 +560,7 @@ def _paired(main: dict[tuple, dict[str, Any]], pair: str, block: str, world: str
         for s in seeds
     }
     diffs = list(values.values())
-    return {"per_seed": values, "mean": round(sum(diffs) / len(diffs), 6),
+    return {"per_seed": values, "mean": stats.mean(diffs, 6),
             "sign_test": ent.sign_test(diffs)}
 
 

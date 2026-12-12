@@ -50,6 +50,7 @@ from aftershock.ownership import (
     MECHANISM_TIMEOUT,
 )
 from aftershock.studies import owner_loss_metrics as m
+from aftershock.studies import stats
 from aftershock.town.arms import ArmSetup, build_arm
 from aftershock.town.counterfactual import Intervention
 from aftershock.town.owned_work import owned_infra_actions
@@ -836,8 +837,7 @@ def analyse(runs: list[dict[str, Any]], seeds: tuple[int, ...],
         per_seed.append(row)
 
     def mean(values: list[int | float | None]) -> float | None:
-        vals = [v for v in values if v is not None]
-        return round(sum(vals) / len(vals), 3) if vals else None
+        return stats.mean(values, 3)
 
     def summary(subset: list[int]) -> dict[str, Any]:
         rows = [r for r in per_seed if r["seed"] in subset]

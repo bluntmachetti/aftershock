@@ -32,7 +32,10 @@ defines and not one rewritten afterwards
 an external review (study version 2; amendment 1 in its specification). The
 verification gates were tightened and 18 diagnostic runs were added. All 252
 original runs were re-run under the stricter checks and every one of their
-recorded values is unchanged.
+recorded values is unchanged. `playbook-enterprise/` was regenerated the same day
+(study version 2; amendment 2 in its specification) with the same verification
+checks and with means computed by a correctly rounded sum, so that the file is
+identical on Python 3.11 and 3.13; no recorded value of any run changed.
 
 To look inside a single regenerated run:
 
