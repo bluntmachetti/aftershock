@@ -29,6 +29,9 @@ export interface OwnerSegment {
   change: EvidenceOwnershipChange
   /** The tick the new owner's authority starts: the change tick + 1. */
   authorityTick: number
+  /** True for the stretch before the first recorded change, whose owner is known
+   *  only from that change's `previous_owner` (no assignment event was recorded). */
+  beforeFirstChange?: boolean
 }
 
 export interface OwnerLane {
@@ -72,6 +75,23 @@ export function ownerLanes(evidence: EvidenceExport): OwnerLane[] {
       }
     })
     const events = [...(work.get(itemId) ?? [])].sort((a, b) => a.tick - b.tick)
+    // Some domains record only changes, not the initial assignment. The first
+    // change still names who held the item before it; show that stretch, from the
+    // item's first work event (or tick 0), marked as known only from that record.
+    const first = ordered[0]
+    if (first && first.previous_owner && first.mechanism !== 'default') {
+      const start = Math.min(first.tick, events[0]?.tick ?? 0)
+      if (start < first.tick) {
+        segments.unshift({
+          owner: first.previous_owner,
+          fromTick: start,
+          toTick: first.tick - 1,
+          change: first,
+          authorityTick: start,
+          beforeFirstChange: true,
+        })
+      }
+    }
     return { itemId, segments, work: events }
   })
 }
@@ -87,7 +107,7 @@ export function ownerAt(lane: OwnerLane, tick: number): string | null {
 
 /** Lanes that show a recovery story: any change other than the initial default. */
 export function hasTakeover(lane: OwnerLane): boolean {
-  return lane.segments.some((s) => s.change.mechanism !== 'default')
+  return lane.segments.some((s) => !s.beforeFirstChange && s.change.mechanism !== 'default')
 }
 
 // ---- Scrubber markers --------------------------------------------------------

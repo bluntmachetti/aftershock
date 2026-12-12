@@ -139,9 +139,13 @@ export function OwnerHistory({ evidence, tick, compact = false }: {
                   left: `${(seg.fromTick / n) * 100}%`,
                   width: `${((seg.toTick - seg.fromTick + 1) / n) * 100}%`,
                   backgroundColor: `${OWNER_LANE_COLOR}66`,
-                  borderColor: MECHANISM_COLORS[seg.change.mechanism ?? ''] ?? FALLBACK_COLOR,
+                  borderColor: seg.beforeFirstChange
+                    ? FALLBACK_COLOR
+                    : MECHANISM_COLORS[seg.change.mechanism ?? ''] ?? FALLBACK_COLOR,
                 }}
-                title={`${seg.owner ?? '—'} from T${seg.fromTick} (${mechanismLabel(seg.change.mechanism)}, authority from T${seg.authorityTick})`}
+                title={seg.beforeFirstChange
+                  ? `${seg.owner ?? '—'} until T${seg.toTick} (from the T${seg.change.tick} change record)`
+                  : `${seg.owner ?? '—'} from T${seg.fromTick} (${mechanismLabel(seg.change.mechanism)}, authority from T${seg.authorityTick})`}
               >
                 {seg.owner ?? '—'}
               </div>
@@ -153,7 +157,11 @@ export function OwnerHistory({ evidence, tick, compact = false }: {
             />
           </div>
           <ul className="mt-0.5 text-[10px] text-eoc-secondary">
-            {lane.segments.map((seg, i) => (
+            {lane.segments.map((seg, i) => seg.beforeFirstChange ? (
+              <li key={i}>
+                T{seg.fromTick}–T{seg.toTick} held by {seg.owner} (known from the T{seg.change.tick} change record; no assignment event recorded)
+              </li>
+            ) : (
               <li key={i} className={seg.fromTick > tick ? 'opacity-50' : ''}>
                 T{seg.fromTick} {seg.change.previous_owner ?? '—'} → {seg.owner ?? '—'} ·{' '}
                 <span style={{ color: MECHANISM_COLORS[seg.change.mechanism ?? ''] ?? FALLBACK_COLOR }}>

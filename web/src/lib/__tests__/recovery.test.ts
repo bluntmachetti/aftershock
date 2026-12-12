@@ -58,6 +58,21 @@ describe('ownerLanes', () => {
   })
 })
 
+describe('ownerLanes without a recorded initial assignment', () => {
+  it('shows the stretch before the first change from its previous_owner, marked as such', () => {
+    const changesOnly: EvidenceExport = {
+      ...evidence,
+      ownership: evidence.ownership.filter((c) => c.mechanism !== 'default'),
+    }
+    const alpha = ownerLanes(changesOnly).find((l) => l.itemId === 'W-alpha')!
+    expect(alpha.segments.map((s) => [s.owner, s.fromTick, s.toTick, !!s.beforeFirstChange])).toEqual([
+      ['seat-a', 0, 2, true],
+      ['seat-b', 3, 5, false],
+    ])
+    expect(ownerAt(alpha, 1)).toBe('seat-a')
+  })
+})
+
 describe('recoveryMarkers', () => {
   it('marks takeovers, silence onsets, rejections and safety findings — not default assignments', () => {
     const markers = recoveryMarkers(evidence)
