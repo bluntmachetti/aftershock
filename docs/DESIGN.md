@@ -587,6 +587,30 @@ answer every proposal in YOUR INBOX via "responses"; resources are granted only 
 resource_request proposals, not dispatch decisions; keep each rationale under 25 words.
 Must contain the word "JSON" (DashScope json_mode requirement) — pinned by a test.
 
+**Protocol-versioned addressing.** `decision_contract`, `build_role_tools`, `tool_contract`
+and `build_llm_agents` take `protocol` (from `kernel/versions.py`, default
+`PROTOCOL_CURRENT`; threaded from `build_arm(protocol=...)`). Under `PROTOCOL_LEGACY` every
+prompt, contract and tool schema is the published one, byte-for-byte
+(`tests/test_prompts_legacy_pin.py` pins SHA-256 digests captured before versioning).
+Under the current protocol each proposal kind states its addressing rule, matching the
+kernel's routing table:
+
+| kind | `recipient` | tool schema |
+|---|---|---|
+| `resource_request` | null (arbitrated) | no `recipient` parameter |
+| `info_share` | null = everyone, or one agent id (direct note) | optional, `enum` of ids |
+| `escalation` | REQUIRED: who should act (the commander for command attention) | required, `enum` of ids |
+| `task_handoff` | REQUIRED: the agent taking the task | required, `enum` of ids |
+
+The JSON contract lists `Valid recipients:` (the roster minus the agent itself) and adds
+the hard rule that a missing or unknown recipient is rejected and reported back in
+RULINGS. The answer rule names the kinds that take a reply (escalation, task_handoff),
+because the kernel rejects a reply to an info_share. The addition costs about 270–300
+characters per role in JSON mode; in tool mode it is about 100 characters of contract
+plus about 200 characters of tool schema. `tests/test_addressing_contract.py` checks
+contract text, tool schema and adapter output against the routing table for each kind
+and for each of {recipient omitted, valid id, unknown id}.
+
 ### agent.py
 
 ```python
@@ -599,10 +623,32 @@ class LLMAgent(Agent):
   `model = role.model`, `temperature = role.temperature`, json_mode on.
 - Maps `LLMOutput` into protocol types, assigning ids `f"{agent_id}-t{tick}-{i}"`
   (decisions) / `f"{agent_id}-t{tick}-p{i}"` (proposals) and forcing
-  `agent_id`/`sender`/`responder` to itself. Response entries whose `proposal_id` is not
-  in the observation inbox are dropped.
+  `agent_id`/`sender`/`responder` to itself. Under `PROTOCOL_LEGACY`, response entries
+  whose `proposal_id` is not in the observation inbox are dropped and unknown proposal
+  kinds are skipped silently (the published behaviour).
+- Under the current protocol nothing is dropped silently. Recipient strings `"null"`,
+  `"none"` and `""` (any case, whitespace-trimmed) become `None` and anything else
+  passes through for the kernel to judge. A proposal with an unknown `kind`, or a tool
+  call that names an unknown tool or whose arguments do not parse to an object, becomes
+  an adapter `Rejection`; `pop_adapter_rejections()` returns it once (the list is reset
+  at each `act`). The id is the one the entry would have had, the type is
+  `proposal`/`tool_call`, and the reason names the valid kinds. Replies to proposals
+  that are not in the inbox are passed to the kernel, which rejects them with a reason
+  the model sees in RECENTLY REJECTED.
+- `input_record()` returns what the model was sent on the most recent call, as hashes
+  only: `model`, `system_sha256`, `user_sha256`, `system_chars`, `user_chars`,
+  `tools_sha256` (canonical JSON of the tool definitions, or null), `mode`
+  (`json`|`tools`) and `seed`. It never includes prompt text, the endpoint or the key,
+  and it is `None` before the first call.
 - Provider or parse failure ⇒ `AgentResponse(error=<short reason>)`, with usage attached
   when the call succeeded but parsing failed. Never raises.
+- **Unpriced models.** A model missing from the price table books `cost_usd = 0.0` in
+  `TokenUsage` (frozen), but the ledger still records its tokens and `calls` per agent
+  and per model. `provider.cost_report(totals)` adds `unpriced`, `cost_complete` and
+  `priced_cost_usd`; an explicit price of 0 counts as priced. `bench.aggregate` sets
+  `lives_per_dollar = None` (rendered `unpriced`, with a note naming the models) for any
+  arm whose cost is incomplete. It never divides by a cost that leaves out unpriced
+  usage.
 
 ### Town wiring
 
