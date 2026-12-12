@@ -244,6 +244,82 @@ def test_existing_run_is_not_overwritten_unless_asked(tmp_path: Path) -> None:
     assert again.summary.ticks_run == 2 and again.manifest["end_reason"] == "cap"
 
 
+def _files(run_dir: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in sorted(run_dir.iterdir()) if p.is_file()}
+
+
+def test_an_overwritten_run_keeps_no_file_of_the_run_it_replaced(tmp_path: Path) -> None:
+    """Observations of the replaced run must not be hashed into, or served for, the new one."""
+    from aftershock.kernel.recorder import load_observations
+    from aftershock.web import _read_views
+
+    first = run_domain(domain="counter-test", seed=5, ticks=6, out_dir=tmp_path / "a",
+                       run_id="cell", record_observations=True)
+    run_dir = first.run_dir
+    assert "observations.ndjson" in first.manifest["files"]
+    assert _read_views(run_dir, None)["available"] is True
+    # What a stopped run, or an analysis of the earlier run, leaves beside it.
+    (run_dir / "aborted.json").write_text('{"reason": "stopped"}', encoding="utf-8")
+    (run_dir / "summary.json").write_text('{"of": "the earlier run"}', encoding="utf-8")
+
+    again = run_domain(domain="counter-test", seed=5, ticks=6, out_dir=tmp_path / "a",
+                       run_id="cell", overwrite=True)
+    assert not (run_dir / "observations.ndjson").exists()
+    assert set(again.manifest["files"]) == {
+        "fixture.json", "receipts.ndjson", "ticks.ndjson", "trace.ndjson", "world.ndjson",
+    }
+    assert load_observations(run_dir) is None
+    assert _read_views(run_dir, None)["available"] is False
+    assert again.problems == []
+    # The directory is, byte for byte, what the same run leaves in an empty one.
+    fresh = run_domain(domain="counter-test", seed=5, ticks=6, out_dir=tmp_path / "b",
+                       run_id="cell")
+    assert _files(run_dir) == _files(fresh.run_dir)
+
+
+def test_an_overwrite_that_is_refused_leaves_the_earlier_run_alone(tmp_path: Path) -> None:
+    first = run_domain(domain="counter-test", seed=5, ticks=6, out_dir=tmp_path,
+                       run_id="cell", record_observations=True)
+    before = _files(first.run_dir)
+    with pytest.raises(ValueError, match="unknown options"):
+        run_domain(domain="counter-test", seed=5, ticks=6, out_dir=tmp_path, run_id="cell",
+                   overwrite=True, options={"x": 1})
+    with pytest.raises(ControllerMismatch):
+        run_domain(domain="counter-test", seed=5, ticks=6, out_dir=tmp_path, run_id="cell",
+                   overwrite=True, manifest_extra={
+                       "intended_controllers": {"counter": {"kind": "llm", "model": "m"}}})
+    assert _files(first.run_dir) == before
+
+
+def test_leftover_files_without_a_manifest_are_not_adopted_by_a_new_run(tmp_path: Path) -> None:
+    """A directory holding files but no run.json: not a run, and not an empty place either."""
+    run_dir = tmp_path / "cell"
+    run_dir.mkdir()
+    (run_dir / "observations.ndjson").write_text('{"tick": 0, "agent_id": "x"}\n',
+                                                 encoding="utf-8")
+    with pytest.raises(FileExistsError, match="observations.ndjson"):
+        run_domain(domain="counter-test", seed=5, ticks=3, out_dir=tmp_path, run_id="cell")
+    assert [p.name for p in run_dir.iterdir()] == ["observations.ndjson"]
+    result = run_domain(domain="counter-test", seed=5, ticks=3, out_dir=tmp_path,
+                        run_id="cell", overwrite=True)
+    assert "observations.ndjson" not in result.manifest["files"]
+    assert not (run_dir / "observations.ndjson").exists()
+
+
+def test_an_overwrite_removes_only_the_files_of_the_run_directory(tmp_path: Path) -> None:
+    """Sibling runs and anything kept in a subdirectory are not the replaced run's files."""
+    run_domain(domain="counter-test", seed=5, ticks=3, out_dir=tmp_path, run_id="cell")
+    other = run_domain(domain="counter-test", seed=6, ticks=3, out_dir=tmp_path, run_id="other")
+    kept = tmp_path / "cell" / "notes"
+    kept.mkdir()
+    (kept / "note.txt").write_text("kept", encoding="utf-8")
+    before = _files(other.run_dir)
+    run_domain(domain="counter-test", seed=5, ticks=3, out_dir=tmp_path, run_id="cell",
+               overwrite=True)
+    assert _files(other.run_dir) == before
+    assert (kept / "note.txt").read_text(encoding="utf-8") == "kept"
+
+
 def test_invalid_requests_fail_before_anything_is_written(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unknown scenario"):
         run_domain(domain="counter-test", scenario="nope", seed=1, ticks=3, out_dir=tmp_path)

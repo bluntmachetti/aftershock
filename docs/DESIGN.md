@@ -105,6 +105,16 @@ Run directory files: `run.json` (manifest; finalized with `final_scores`, `cost`
 `run.json` has `ticks_completed`; runs recorded before these markers lack it and still
 load (`load_trace` / `load_observations` return `None`).
 
+**A run directory holds only its own run's files.** The recorder truncates the files it
+writes and leaves every other file where it is, so `runner.run_domain` — whose finalized
+manifest hashes every file in the directory into `run.json["files"]` — clears the
+directory itself. Without `overwrite` it refuses (`FileExistsError`) a directory that
+holds a `run.json` *or any other file*. With `overwrite`, once the request has passed
+every check that can refuse it, it removes each file in the directory before the domain's
+prepare hook and the recorder run. A run recorded without observations therefore never
+carries, hashes or serves the `observations.ndjson` of a run it replaced, nor that run's
+`aborted.json` or analysis files. Subdirectories are not touched.
+
 ### ledger.py
 
 ```python

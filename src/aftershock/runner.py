@@ -40,6 +40,14 @@ RESERVED_MANIFEST_KEYS = frozenset({
 })
 
 
+def _run_files(run_dir: Path) -> list[Path]:
+    """The files directly in a run directory: what a run's manifest hashes."""
+    if not run_dir.is_dir():
+        return []
+    return [path for path in sorted(run_dir.iterdir())
+            if path.is_file() or path.is_symlink()]
+
+
 class ControllerMismatch(ValueError):
     """The seats a run was built with are not the controllers its manifest declares."""
 
@@ -98,8 +106,14 @@ def run_domain(
 ) -> DomainRun:
     """Build and run one (domain, scenario, controller, seed) cell.
 
-    Refuses to write into a directory that already holds a run unless
-    ``overwrite`` is set, so recorded evidence is never replaced by accident.
+    Refuses to write into a directory that already holds a run, or any other file,
+    unless ``overwrite`` is set, so recorded evidence is never replaced by accident
+    and a file this run did not write is never taken for its own. With ``overwrite``
+    the run replaces what is there: once the request has passed every check, each
+    file in the run directory is removed before anything is prepared or recorded,
+    so no file of the replaced run (its observations, an ``aborted.json``, an
+    analysis written beside it) is hashed into the new manifest or read as the new
+    run's. Subdirectories are left alone.
     ``options`` must be JSON-serialisable; it is recorded verbatim in the manifest,
     so it must never carry a secret. The resolved configuration (code hash, domain,
     scenario, controllers with model and prompt hashes, options, protocol, budget,
@@ -131,10 +145,20 @@ def run_domain(
 
     run_id = run_id or default_run_id(dom.id, scenario, controller, seed)
     run_dir = out_dir / run_id
-    if (run_dir / "run.json").exists() and not overwrite:
-        raise FileExistsError(
-            f"{run_dir} already holds a run; choose another run id or pass overwrite"
-        )
+    if not overwrite:
+        if (run_dir / "run.json").exists():
+            raise FileExistsError(
+                f"{run_dir} already holds a run; choose another run id or pass overwrite"
+            )
+        leftover = _run_files(run_dir)
+        if leftover:
+            # No manifest, so not a run; but whatever is there would be hashed into
+            # this run's manifest as if this run had written it.
+            raise FileExistsError(
+                f"{run_dir} already holds files that are not this run's "
+                f"({', '.join(path.name for path in leftover)}); "
+                "choose another run id or pass overwrite"
+            )
 
     setup = dom.build(
         scenario=scenario, controller=controller, seed=seed, provider=provider,
@@ -190,6 +214,11 @@ def run_domain(
                 "the seats built for this run are not the declared controllers: "
                 + "; ".join(f"{seat}: {detail}" for seat, detail in differing)
             )
+
+    # Reached only with ``overwrite`` when the directory holds files, and only after
+    # every check above: a refused request has removed nothing.
+    for path in _run_files(run_dir):
+        path.unlink()
 
     # Evidence that must predate every action is frozen before tick 0 and its
     # digest goes into the manifest the recorder writes first.
