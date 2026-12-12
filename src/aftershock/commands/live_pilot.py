@@ -9,6 +9,13 @@ models, prompt hashes, the worst-case number of model calls and their worst-case
 cost — runs the offline preflight with a scripted stand-in for every model, and
 calls no model. It writes nothing.
 
+The worst case uses the budget's own pre-dispatch bound: every call is sent with an
+output cap of ``--max-output-tokens``, and a prompt whose token bound (UTF-8 bytes
+plus a per-message allowance, see :func:`aftershock.llm.budget.input_token_bound`)
+does not fit in the rest of ``--max-tokens-per-call`` is refused unsent. So one call
+is charged at most that many prompt tokens at the input price plus the output cap at
+the output price, which is also what a call with unknown usage is charged.
+
 With ``--live`` it refuses (exit 2) unless ``--max-usd`` and ``--max-calls`` are
 given, every chosen model has a known price, the worst-case cost fits ``--max-usd``
 (a lower ``--max-calls`` may bound it), and the preflight passes. Only then is the
@@ -27,7 +34,6 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
-import math
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -44,13 +50,12 @@ DEFAULT_ARMS = ("B", "C", "D")
 DEFAULT_SEEDS = (11,)
 DEFAULT_LLM_ROLES = ("application", "incident_command")
 DEFAULT_MODEL = "qwen3.5-flash"
-DEFAULT_MAX_TOKENS_PER_CALL = 4000
+# The largest prompt in offline runs of the pilot arms is about 6400 UTF-8 bytes, so
+# 9000 tokens of prompt room plus a 1000-token reply cap leaves headroom.
+DEFAULT_MAX_TOKENS_PER_CALL = 10_000
+DEFAULT_MAX_OUTPUT_TOKENS = 1000
 DEFAULT_TIMEOUT_S = 45.0
 PROBE_TICKS = 4
-# Prompt-size estimate from the offline probe: characters / 3 (pessimistic for
-# English and JSON) plus room for the reply.
-CHARS_PER_TOKEN_ESTIMATE = 3
-REPLY_TOKENS_ALLOWANCE = 600
 
 EXIT_OK = 0
 EXIT_STOPPED = 1
@@ -97,8 +102,12 @@ def register(sub: Any) -> dict[str, Handler]:
     p.add_argument("--max-calls", type=int, default=None,
                    help="Limit on model calls (required with --live)")
     p.add_argument("--max-tokens-per-call", type=int, default=DEFAULT_MAX_TOKENS_PER_CALL,
-                   help="Assumed upper bound on prompt+reply tokens of one call, used for "
-                        f"worst-case cost (default {DEFAULT_MAX_TOKENS_PER_CALL})")
+                   help="Bound on prompt+reply tokens of one call: a prompt whose token "
+                        "bound does not fit beside the output cap is refused unsent "
+                        f"(default {DEFAULT_MAX_TOKENS_PER_CALL})")
+    p.add_argument("--max-output-tokens", type=int, default=DEFAULT_MAX_OUTPUT_TOKENS,
+                   help="Output-token cap sent with every call; part of --max-tokens-per-call "
+                        f"(default {DEFAULT_MAX_OUTPUT_TOKENS})")
     p.add_argument("--abort-file", default=None,
                    help="If this file exists, no further call is made and the run stops "
                         "after the current tick (default <out>/ABORT)")
@@ -150,6 +159,8 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("--llm-roles names no seat; the pilot needs at least one")
     if args.max_tokens_per_call is None or args.max_tokens_per_call <= 0:
         raise ValueError("--max-tokens-per-call must be positive")
+    if not 0 < args.max_output_tokens < args.max_tokens_per_call:
+        raise ValueError("--max-output-tokens must be positive and below --max-tokens-per-call")
     models = resolve_role_models(roles, parse_role_models(args.role_model), args.model)
     dom = get_domain(DOMAIN)
     protocol = policy_for("current").version
@@ -164,7 +175,11 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
                 "scenario": args.scenario, "arm": arm, "seed": seed, "options": options,
             })
     ticks = study.HORIZON
-    per_call = {m: worst_case_call_usd(m, args.max_tokens_per_call) for m in set(models.values())}
+    per_call = {
+        m: worst_case_call_usd(m, args.max_tokens_per_call,
+                               max_output_tokens=args.max_output_tokens)
+        for m in set(models.values())
+    }
     unpriced = sorted(m for m, usd in per_call.items() if usd is None)
     calls_by_role = {role: len(cells) * ticks for role in models}
     worst_calls = sum(calls_by_role.values())
@@ -194,6 +209,8 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         "seats": controller_plan(models, protocol),
         "prompt_set_sha256": prompt_set_sha256(protocol),
         "max_tokens_per_call": args.max_tokens_per_call,
+        "max_output_tokens": args.max_output_tokens,
+        "max_input_bound_tokens": args.max_tokens_per_call - args.max_output_tokens,
         "worst_case_usd_per_call": {m: per_call[m] for m in sorted(per_call)},
         "all_models_priced": not unpriced,
         "unpriced_models": unpriced,
@@ -224,10 +241,12 @@ def run_preflight(plan: dict[str, Any]) -> dict[str, Any]:
     """Offline preflight of one cell per arm, every model replaced by the reference probe."""
     from aftershock.enterprise_llm import intended_controllers
     from aftershock.enterprise_llm.probe import reference_probe_provider
+    from aftershock.llm.budget import input_token_bound
     from aftershock.preflight import preflight
 
     by_arm: dict[str, Any] = {}
     max_chars = 0
+    max_bound = 0
     seen: set[str] = set()
     for cell in plan["cells"]:
         if cell["arm"] in seen:
@@ -241,19 +260,20 @@ def run_preflight(plan: dict[str, Any]) -> dict[str, Any]:
             provider_prompts=probe, seed=cell["seed"],
         )
         max_chars = max([max_chars] + [len(s) + len(u) for _m, s, u in probe.calls])
+        max_bound = max([max_bound] + [input_token_bound(s, u) for _m, s, u in probe.calls])
         by_arm[cell["arm"]] = {
             "ok": report.ok,
             "problems": [f"{p['code']}: {p['message']}" for p in report.problems],
             "warnings": sorted({w["code"] for w in report.warnings}),
             "probe_model_calls": len(probe.calls),
         }
-    estimate = math.ceil(max_chars / CHARS_PER_TOKEN_ESTIMATE) + REPLY_TOKENS_ALLOWANCE
     return {
         "ok": all(v["ok"] for v in by_arm.values()),
         "ticks": PROBE_TICKS,
         "by_arm": by_arm,
         "probe_max_prompt_chars": max_chars,
-        "estimated_tokens_per_call": estimate,
+        "probe_max_input_bound_tokens": max_bound,
+        "probe_tokens_per_call_bound": max_bound + plan["max_output_tokens"],
     }
 
 
@@ -275,10 +295,12 @@ def live_refusals(plan: dict[str, Any], pre: dict[str, Any]) -> list[str]:
             "the budget or pass a lower --max-calls")
     if not pre["ok"]:
         reasons.append("the offline preflight failed")
-    if pre["estimated_tokens_per_call"] > plan["max_tokens_per_call"]:
+    if pre["probe_tokens_per_call_bound"] > plan["max_tokens_per_call"]:
         reasons.append(
             f"--max-tokens-per-call {plan['max_tokens_per_call']} is below the probe's "
-            f"estimated {pre['estimated_tokens_per_call']} tokens per call")
+            f"bound of {pre['probe_tokens_per_call_bound']} tokens per call (largest prompt "
+            f"bound {pre['probe_max_input_bound_tokens']} + output cap "
+            f"{plan['max_output_tokens']}); those calls would be refused unsent")
     return reasons
 
 
@@ -321,8 +343,12 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
         PROVIDER_FACTORY(args.timeout_s),
         Budget(max_calls=args.max_calls, max_usd=args.max_usd, max_total_tokens=None),
         max_tokens_per_call=args.max_tokens_per_call,
+        max_output_tokens=args.max_output_tokens,
         abort_file=abort_file,
     )
+    # The budget sends one call at a time, so a seat may wait for every other
+    # model-backed seat's call before its own: allow for all of them.
+    agent_timeout_s = args.timeout_s * len(plan["llm_roles"]) + 5.0
     controllers = {
         role: ({**seat, "kind": "live"} if seat["kind"] == "llm" else seat)
         for role, seat in plan["seats"].items()
@@ -352,7 +378,7 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
                 domain=DOMAIN, scenario=cell["scenario"], controller=CONTROLLER,
                 seed=cell["seed"], ticks=plan["ticks"], out_dir=runs_dir,
                 run_id=cell["run_id"], options=cell["options"], provider=budgeted,
-                record_observations=True, agent_timeout_s=args.timeout_s + 5.0,
+                record_observations=True, agent_timeout_s=agent_timeout_s,
                 tick_listener=abort_when_exhausted(budgeted, final_tick=plan["ticks"] - 1),
                 agent_factory=seat_factory(plan["llm_roles"], plan["role_models"], budgeted,
                                            plan["protocol"]),
@@ -429,8 +455,9 @@ def print_plan(plan: dict[str, Any], pre: dict[str, Any], abort_file: Path) -> N
              if plan["unpriced_models"] else ""))
     print(f"  worst case: {plan['worst_case_calls']} model calls "
           f"(cells x ticks x model-backed seats = {len(plan['cells'])} x {plan['ticks']} x "
-          f"{len(plan['llm_roles'])}), at most {plan['max_tokens_per_call']} tokens each, "
-          f"cost at most {_money(plan['worst_case_usd'])}")
+          f"{len(plan['llm_roles'])}), prompt bound at most {plan['max_input_bound_tokens']} "
+          f"+ output cap {plan['max_output_tokens']} = {plan['max_tokens_per_call']} tokens "
+          f"each, cost at most {_money(plan['worst_case_usd'])}")
     if plan["max_calls"] is not None and plan["max_calls"] < plan["worst_case_calls"]:
         print(f"  under --max-calls {plan['max_calls']}: cost at most "
               f"{_money(plan['worst_case_usd_under_call_cap'])}")
@@ -441,8 +468,9 @@ def print_plan(plan: dict[str, Any], pre: dict[str, Any], abort_file: Path) -> N
               + (f"  warnings: {', '.join(info['warnings'])}" if info["warnings"] else ""))
         for problem in info["problems"]:
             print(f"      PROBLEM {problem}")
-    print(f"  largest probe prompt: {pre['probe_max_prompt_chars']} chars, estimated "
-          f"{pre['estimated_tokens_per_call']} tokens per call")
+    print(f"  largest probe prompt: {pre['probe_max_prompt_chars']} chars, token bound "
+          f"{pre['probe_max_input_bound_tokens']} (UTF-8 bytes + per-message allowance); with "
+          f"the output cap {pre['probe_tokens_per_call_bound']} tokens per call")
     print(f"  to abort a live pilot: create {abort_file} (no further call is made and the "
           "run stops after the current tick)")
 
