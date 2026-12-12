@@ -43,20 +43,48 @@ would be accepted with the limits given.
 
 ## What it costs at most
 
-The worst case assumes every model-backed seat is called on every tick of every cell, and every
-call uses `--max-tokens-per-call` tokens (default 4000, prompt plus reply), all billed at the
-model's higher per-token price from the price table in `src/aftershock/llm/provider.py`:
+Every call is bounded before it is sent. It carries an output cap, `--max-output-tokens`
+(default 1000), and its prompt is bounded by the UTF-8 byte length of the system prompt, the
+user prompt and any tool definitions, plus a fixed allowance of 16 tokens for each of three
+chat-template messages. A call whose prompt bound plus output cap exceeds
+`--max-tokens-per-call` (default 10000) is refused without being sent. The worst case assumes
+every model-backed seat is called on every tick of every cell, and every call has the largest
+prompt that fits, priced from the table in `src/aftershock/llm/provider.py`:
 
 ```
-worst-case calls = cells x ticks x model-backed seats = 3 x 40 x 2 = 240
-worst-case cost  = 240 x 4000 tokens x $0.40 per million tokens = $0.384
+worst-case calls    = cells x ticks x model-backed seats = 3 x 40 x 2 = 240
+worst case per call = 9000 prompt tokens x $0.10/M + 1000 reply tokens x $0.40/M = $0.0013
+worst-case cost     = 240 x $0.0013 = $0.312
 ```
 
-(For the defaults; the dry run prints the figures for any other choice.) The largest prompt seen
-in offline runs is about 6000 to 6500 characters including the system prompt, roughly 2000
-tokens, so the bound leaves room.
-The bound is an assumption, not something the endpoint enforces: if a real call ever reports more
-tokens than the bound, spending stops immediately.
+(For the defaults; the dry run prints the figures for any other choice.) The largest prompt in
+offline runs of the pilot arms is about 6400 UTF-8 bytes including the system prompt, so the
+prompt bound leaves room; a longer prompt is refused, not sent.
+
+The prompt bound rests on one assumption: the endpoint's tokenizer is a byte-level BPE (as Qwen's
+is), in which every token covers at least one byte of text, so a text of `n` bytes is at most `n`
+tokens. The template allowance assumes the chat template adds no more than 16 tokens per
+message.
+
+### What the budget guarantees
+
+- **One call in flight.** The budget check, the call and the booking of its usage happen under
+  one lock. Seats that ask at the same time wait their turn, in the order they asked, and every
+  check sees what every earlier call cost. (Because seats wait for each other, each seat's
+  timeout is `--timeout-s` times the number of model-backed seats, plus five seconds.)
+- **Each call reserves its bound.** A call is refused when the spend so far plus its reservation
+  (its prompt bound at the input price plus the output cap at the output price) would exceed
+  `--max-usd`.
+- **Unknown usage is charged in full.** A call that fails, times out or is cancelled, or that
+  comes back without usage (or with zero prompt and zero reply tokens), is charged its full
+  reservation. The report counts such calls and the dollars assumed for them separately
+  (`calls_without_usage`, `usd_assumed_for_unknown_usage`), and spending stops.
+- **Residual.** If an endpoint ignores the output cap, or the byte rule does not hold, a call can
+  still report more tokens than its bound. It is booked at what it reported and spending stops;
+  with one call in flight, the spend can exceed `--max-usd` by at most that one call's excess
+  over its reservation.
+- **Already-started work finishes.** Stopping refuses every later call; it does not interrupt
+  the call in flight. The run then stops at the end of the current tick.
 
 ## Running it live
 
@@ -70,12 +98,13 @@ uv run aftershock live-pilot --out runs/live-pilot --live --max-usd 0.50 --max-c
 - every chosen model has a known price; an unpriced model is never called;
 - the worst-case cost is at most `--max-usd` (a `--max-calls` below the worst-case call count
   bounds the cost too: at most that many calls at the most expensive chosen model's worst case);
-- the offline preflight passes, and the largest probe prompt fits `--max-tokens-per-call`.
+- the offline preflight passes, and the largest probe prompt's bound plus the output cap fits
+  `--max-tokens-per-call`.
 
 Only then is the real provider built, with the API key read from the environment by the provider
-itself and one request per call (no retries). Every call goes through a budget that counts a call
-when it starts, refuses a call whose worst case would take the spend past `--max-usd`, and stops at
-`--max-calls`. The cells run one by one. After each cell the run's validity is assessed and the
+itself and one request per call (no retries). Every call goes through a budget that sends one
+call at a time, counts a call when it is sent, refuses a call whose reservation would take the
+spend past `--max-usd`, and stops at `--max-calls` (see "What the budget guarantees" above). The cells run one by one. After each cell the run's validity is assessed and the
 offline verifier recomputes its outcome; the pilot stops at the first run that is not valid.
 
 ## How to abort
@@ -113,3 +142,9 @@ into the scripted study tables (`bench/studies/`), which come from deterministic
 can be regenerated byte for byte. A live run is not reproducible by re-sampling the model, but it
 can be re-simulated from its recorded decisions with no model calls
 (`aftershock resimulate <run dir> --out <dir>`), which reproduces its world exactly.
+
+A live result must not be compared with the scripted study as if only the controller had
+changed. The scripted seats are given the takeover rule in their configuration (the ownership
+policy of the arm); a model-backed seat is not, and has to learn which takeover actions exist
+from its role text and from the refusals it receives. A difference between a live cell and the
+matching scripted cell therefore mixes the model's judgement with what the seat was told.
