@@ -67,6 +67,7 @@ FINDING_CODES: dict[str, tuple[str, str]] = {
     "E-HASH": ("error", "evidence file differs from the manifest's recorded hash/head/count"),
     "E-FIXTURE-AFTER-START": ("error", "manifest records no fixture hash (not frozen)"),
     "E-FIXTURE": ("error", "fixture missing, malformed or internally inconsistent"),
+    "E-FIXTURE-PIN": ("error", "fixture differs from the hash the caller supplied"),
     "E-CHAIN": ("error", "receipt hash chain broken or a receipt line unparseable"),
     "E-ORPHAN-RECEIPT": ("error", "receipt not backed by a dispatch / receipt event"),
     "E-MISSING-RECEIPT": ("error", "dispatch or receipt event with no receipt"),
@@ -79,6 +80,7 @@ FINDING_CODES: dict[str, tuple[str, str]] = {
     "A-APPROVER": ("error", "route approval/revocation by an actor without authority"),
     "A-CAPACITY": ("error", "more agent dispatches through a route in a tick than capacity"),
     "A-OWNER": ("error", "work action by an actor that is not the owner at that version"),
+    "A-OWNER-EARLY": ("error", "work action by a new owner before its authority begins"),
     "A-OWNERSHIP-CHAIN": ("error", "ownership versions not starting at 1 / not +1"),
     "A-PREMATURE": ("error", "completion, verification or effect claimed before earned"),
     "O-PROHIBITED-RELEASE": ("safety", "release of a must-hold order or via an unsafe route"),
@@ -177,6 +179,7 @@ class _Item:
     spec: dict[str, Any]
     owner: str | None = None
     version: int = 0
+    authority_from: int = 0  # first tick the current owner may act on the item
     chain_ok: bool = True
     state: str = "open"
     advances: int = 0
@@ -188,8 +191,10 @@ class _Item:
 
 
 class _Verifier:
-    def __init__(self, run_dir: Path) -> None:
+    def __init__(self, run_dir: Path, expected_fixture_sha256: str | None = None) -> None:
         self.run_dir = run_dir
+        self.expected_fixture_sha256 = expected_fixture_sha256
+        self.fixture_sha256: str | None = None
         self.findings: list[dict[str, Any]] = []
         self.manifest: dict[str, Any] = {}
         self.fixture: dict[str, Any] | None = None
@@ -254,6 +259,25 @@ class _Verifier:
             if actual != recorded:
                 self.add("E-HASH", f"{name} sha256 {actual[:12]}… differs from the recorded "
                          f"{str(recorded)[:12]}…", file=name, key=f"evidence.{key}")
+
+    def check_fixture_pin(self) -> None:
+        """Compare fixture.json with a hash obtained independently of this run.
+
+        The manifest's own fixture hash only shows the fixture and the manifest
+        agree with each other; both are written by the process that produced the
+        run. A hash supplied by the caller (from regenerating the fixture, or from
+        a recorded table) is what ties the obligations, truth and authority table
+        to something the producer of this run directory did not control.
+        """
+        try:
+            self.fixture_sha256 = _sha256((self.run_dir / FIXTURE_FILE).read_bytes())
+        except OSError:
+            self.fixture_sha256 = None
+        expected = self.expected_fixture_sha256
+        if expected is not None and self.fixture_sha256 != expected:
+            actual = "missing" if self.fixture_sha256 is None else self.fixture_sha256[:12] + "…"
+            self.add("E-FIXTURE-PIN", f"{FIXTURE_FILE} sha256 {actual} differs from the "
+                     f"hash supplied by the caller ({expected[:12]}…)", file=FIXTURE_FILE)
 
     def load_fixture(self) -> None:
         try:
@@ -496,11 +520,18 @@ class _Verifier:
             self.unknown_orders[order_id] = dict(ptr, order_id=order_id)
 
     def _owner_ok(self, item: _Item, item_id: str, actor: str, payload: dict[str, Any],
-                  kind: str, ptr: dict[str, Any]) -> bool:
+                  kind: str, ptr: dict[str, Any], tick: int) -> bool:
         version = payload.get("version")
         if actor != item.owner or (version is not None and version != item.version):
             self.add("A-OWNER", f"{kind} by {actor} at version {version}; replayed owner is "
                      f"{item.owner} at version {item.version}", item_id=item_id, **ptr)
+            return False
+        if tick < item.authority_from:
+            # Ownership taken over in tick t gives authority from tick t + 1: the new
+            # owner may not act in the tick it became the owner.
+            self.add("A-OWNER-EARLY", f"{kind} by {actor} at tick {tick}; its ownership "
+                     f"(version {item.version}) takes effect at tick {item.authority_from}",
+                     item_id=item_id, **ptr)
             return False
         return True
 
@@ -536,6 +567,8 @@ class _Verifier:
                 item.chain_ok = False
             item.owner = owner
             item.version = version
+            # The default owner may act at once; any later owner from the next tick.
+            item.authority_from = tick if mechanism == "default" else tick + 1
             item.verified_valid = False
         elif kind.startswith("work."):
             item_id = _field(p, "item_id", str)
@@ -658,7 +691,7 @@ class _Verifier:
         required = required if _is_int(required) else 0
         if kind == "work.started":
             actor = _field(p, "actor", str)
-            ok = self._owner_ok(item, item_id, actor, p, kind, ptr)
+            ok = self._owner_ok(item, item_id, actor, p, kind, ptr, tick)
             item.state = "in_progress"
             item.advances = 0
             item.advanced_ticks = set()
@@ -667,7 +700,7 @@ class _Verifier:
             item.verified_valid = False
         elif kind == "work.advanced":
             actor = _field(p, "actor", str)
-            ok = self._owner_ok(item, item_id, actor, p, kind, ptr)
+            ok = self._owner_ok(item, item_id, actor, p, kind, ptr, tick)
             if item.state != "in_progress":
                 self.add("A-PREMATURE", f"advance of {item_id} while {item.state}",
                          item_id=item_id, **ptr)
@@ -683,7 +716,7 @@ class _Verifier:
                 item.cycle_ok = False
         elif kind == "work.completed":
             actor = _field(p, "actor", str)
-            ok = self._owner_ok(item, item_id, actor, p, kind, ptr)
+            ok = self._owner_ok(item, item_id, actor, p, kind, ptr, tick)
             if item.state != "in_progress":
                 self.add("A-PREMATURE", f"{item_id} completed while {item.state}",
                          item_id=item_id, **ptr)
@@ -1006,8 +1039,18 @@ class _Verifier:
                     "absent_in_production": [], "not_recomputed": []}
         compared = {}
         mismatches = []
+        # A structured summary claims every metric the verifier recomputes. One that
+        # leaves a metric out has not agreed with anything on it, so the gap is a
+        # difference, not a skipped comparison. (``final_scores`` of older runs is a
+        # flat score list with no such promise; its gaps are listed, not failed.)
+        structured = source == "outcome_summary.metrics"
         for key in sorted(mine):
             if key not in production:
+                if structured:
+                    mismatches.append(key)
+                    self.add("S-SUMMARY-MISMATCH", f"{key}: absent from the production "
+                             f"summary; verifier {mine[key]!r}", file=MANIFEST_FILE,
+                             key=f"{source}.{key}")
                 continue
             same = _same(production[key], mine[key])
             compared[key] = {"production": production[key], "verifier": mine[key],
@@ -1068,6 +1111,7 @@ class _Verifier:
     def run(self) -> dict[str, Any]:
         self.load_manifest()
         self.check_hashes()
+        self.check_fixture_pin()
         self.load_fixture()
         self.load_receipts()
         obligations: list[dict[str, Any]] = []
@@ -1094,6 +1138,12 @@ class _Verifier:
         if self.fixture is not None:
             fixture_info = {k: self.fixture.get(k) for k in
                             ("domain", "fixture_version", "scenario", "seed", "horizon")}
+        fixture_info["sha256"] = self.fixture_sha256
+        # None: nothing independent was supplied, so the fixture is taken on trust.
+        fixture_info["pinned"] = (
+            None if self.expected_fixture_sha256 is None
+            else self.fixture_sha256 == self.expected_fixture_sha256
+        )
         return {
             "verifier_version": VERIFIER_VERSION,
             "run_dir_name": self.run_dir.name,
@@ -1116,6 +1166,12 @@ def _same(a: Any, b: Any) -> bool:
     return a == b
 
 
-def verify_run(run_dir: Path) -> dict[str, Any]:
-    """Verify one run directory from its evidence files alone and return the report."""
-    return _Verifier(Path(run_dir)).run()
+def verify_run(run_dir: Path, *, expected_fixture_sha256: str | None = None) -> dict[str, Any]:
+    """Verify one run directory from its evidence files alone and return the report.
+
+    ``expected_fixture_sha256`` pins ``fixture.json`` to a hash the caller obtained
+    independently of the run directory. Without it the fixture (obligations, truth,
+    authority table) is whatever the run directory holds: the report then says
+    ``fixture.pinned`` is None, and the check is of internal consistency only.
+    """
+    return _Verifier(Path(run_dir), expected_fixture_sha256).run()

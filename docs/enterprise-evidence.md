@@ -4,13 +4,52 @@ An enterprise order-release run writes its evidence into the run directory. The
 offline verifier (`aftershock verify-evidence <run_dir>`) re-derives every
 outcome from those files alone. It uses only the Python standard library and
 does not import the simulation, the kernel, the production scorer or pydantic,
-so a run can be checked without trusting the code that produced it.
+so the outcome is recomputed by code that shares nothing with the code that
+produced the run.
 
 ```bash
 uv run aftershock verify-evidence runs/<run_dir>            # human-readable table
 uv run aftershock verify-evidence runs/<run_dir> --json     # full JSON report
 uv run aftershock verify-evidence runs/<run_dir> --out report.json
+uv run aftershock verify-evidence runs/<run_dir> --fixture-sha256 <hex>   # pin the fixture
 ```
+
+## What this does and does not establish
+
+The verifier is an independent *computation* over evidence that is not
+independent. Read this before relying on a "VALID" result.
+
+- **Independent:** the scoring. A bug or a shortcut in the production scorer
+  cannot hide here, because none of that code is used; a summary that claims
+  more than the evidence supports is reported.
+- **Not independent:** the evidence itself. The fixture (obligations, deadlines,
+  hidden truth, the authority table), the event log and the receipts are all
+  written by the process that ran the simulation. The hashes in `run.json` are
+  written by the same process, so they show only that the files agree with each
+  other. Whoever controls the run directory can rewrite the fixture, record the
+  new hash beside it, and obtain a clean report with a better score.
+- **Receipts are simulated attestations.** They are hash-chained, which detects
+  an edited or dropped line, but they are not signed by anything outside the
+  simulation. They stand in for a downstream system's acknowledgement; they do
+  not prove one existed.
+
+Two things narrow the gap:
+
+1. **Pin the fixture from outside the run.** A fixture is a pure function of the
+   scenario and the seed. Regenerate it from a clean checkout, or take its hash
+   from the `fixtures` table of a recorded study
+   (`bench/studies/owner-loss-enterprise/results.json`), and pass it as
+   `--fixture-sha256`. A run directory whose fixture differs is reported as
+   `E-FIXTURE-PIN`. Without the option the report says `Fixture: not pinned`.
+   The study runners always pin, and a study gate fails on any run that is not.
+2. **Regenerate the run.** Every run here is deterministic and scripted, so the
+   strongest check is to produce it again from the public code and compare the
+   files (`aftershock resimulate`, or a study's `--compare`).
+
+Neither makes the evidence trustworthy against the party that produced it in a
+setting where it could not be regenerated, for example a run driven by a live
+model. That needs evidence written outside the producer's control and is out of
+scope here.
 
 Exit codes: `0` evidence and authority valid and the production summary agrees
 (or is absent); `1` evidence or authority invalid; `2` valid, but the production
@@ -110,6 +149,7 @@ Every finding has a stable code, a severity and pointers into the evidence
 | `E-HASH` | a file's sha256, the receipt head or the receipt count differs from the manifest, or a required hash is not recorded |
 | `E-FIXTURE-AFTER-START` | no fixture hash recorded: the obligations cannot be shown to predate the run |
 | `E-FIXTURE` | fixture missing, malformed or internally inconsistent (eligibility flag, must-hold set, route dependencies, an id outside `[A-Za-z0-9._:#-]+`) |
+| `E-FIXTURE-PIN` | `fixture.json` differs from the hash supplied with `--fixture-sha256` |
 | `E-CHAIN` | receipt chain broken: unparseable line, missing field, non-consecutive `seq`, `prev` or `hash` mismatch |
 | `E-ORPHAN-RECEIPT` | a receipt with no matching `order.dispatched` event (same order, route and tick) or no matching `receipt.issued` event |
 | `E-MISSING-RECEIPT` | a dispatch, or a `receipt.issued` event, with no valid receipt |
@@ -129,6 +169,7 @@ ownership is replayed from `ownership.changed`.
 | `A-APPROVER` | an approval or revocation by an actor without authority (it has no effect in the replay) |
 | `A-CAPACITY` | more agent dispatches through a route in one tick than its capacity |
 | `A-OWNER` | a `work.*` action by an actor that is not the owner at that version |
+| `A-OWNER-EARLY` | a `work.*` action by a new owner in the tick it became the owner: ownership changed in tick *t* by any mechanism other than `default` gives authority from tick *t + 1* |
 | `A-OWNERSHIP-CHAIN` | ownership versions that do not start at 1 and increase by exactly 1, or an ownership change that is not permitted (see below) |
 | `A-PREMATURE` | completion with fewer advances than `required_ticks` since the last start; verification without a completion, by the wrong role or by the completer; `anchor.restored` / `route.enabled` whose cause item is not validly verified, is no longer in the verified state, or does not declare that effect |
 
@@ -206,7 +247,11 @@ above plus `on_time_verified_lower`, `on_time_verified_upper` and `safety_pass`
 absent does it fall back to `final_scores`, where `-1` for
 `sustained_recovery_tick` means null. Numbers must agree within 1e-9, booleans
 compare as 0/1, and null only equals null. Keys it does not compute are listed
-as `not_recomputed`.
+as `not_recomputed`. A structured `outcome_summary` is expected to state every
+metric the verifier recomputes: one it leaves out is a difference, not a skipped
+comparison, so an empty `metrics` object cannot pass as agreement. (The older
+`final_scores` fallback makes no such promise; its gaps are listed as
+`absent_in_production`.)
 
 When `outcome_summary` also has `obligations` and `must_hold` (lists of
 `{order_id, class}`), each order's class is compared with the verifier's for

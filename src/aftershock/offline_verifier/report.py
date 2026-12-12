@@ -68,6 +68,13 @@ def render_text(report: dict[str, Any]) -> str:
     else:
         verdict = "VALID"
     out.append(f"Evidence: {verdict}")
+    pinned = fx.get("pinned")
+    if pinned is None:
+        out.append("Fixture: not pinned - obligations, truth and authority are read from "
+                   "this run's own fixture.json (pass an independently obtained hash to pin it)")
+    else:
+        out.append("Fixture: " + ("matches the supplied hash" if pinned
+                                  else "DIFFERS from the supplied hash"))
     if report["safety_pass"]:
         out.append("Safety: PASS")
     else:
