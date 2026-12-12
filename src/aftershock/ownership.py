@@ -15,6 +15,10 @@ The rules the ledger enforces:
   decision at a time.
 * Authority to work on an item belongs to its current owner only. A message that
   was accepted, or a version an agent remembers, confers nothing.
+* A new owner's authority starts on the tick AFTER the ownership change, whichever
+  channel made the change. A change applied while agents' decisions are being
+  processed and one applied by the world at the end of the tick therefore give the
+  new owner the same first opportunity to work: its next observation.
 * The only liveness evidence is the tick of the owner's last status report.
   Nothing here knows whether an agent is "alive".
 * Which reassignment channel is open is a property of the ledger (``policy``),
@@ -89,6 +93,7 @@ class OwnedItem:
     qualified: tuple[str, ...]  # ordered; the default owner comes first
     created_tick: int
     last_status_tick: int
+    authority_from_tick: int  # first tick the current owner may act on the item
     acknowledged: bool = False  # the current owner has reported status at least once
     open: bool = True
     closed_tick: int | None = None
@@ -103,6 +108,7 @@ class OwnedItem:
             "qualified": list(self.qualified),
             "created_tick": self.created_tick,
             "last_status_tick": self.last_status_tick,
+            "authority_from_tick": self.authority_from_tick,
             "acknowledged": self.acknowledged,
             "open": self.open,
             "closed_tick": self.closed_tick,
@@ -160,6 +166,7 @@ class OwnershipLedger:
             qualified=tuple(qualified),
             created_tick=tick,
             last_status_tick=tick,
+            authority_from_tick=tick,  # the default owner may act at once
         )
         item.history.append(
             OwnershipChange(
@@ -209,8 +216,12 @@ class OwnershipLedger:
             return f"work item {item_id!r} is closed"
         return None
 
-    def authority_error(self, item_id: str, actor: str) -> str | None:
-        """Why ``actor`` may not work on the item, or None when it is the owner."""
+    def authority_error(self, item_id: str, actor: str, tick: int) -> str | None:
+        """Why ``actor`` may not act on the item at ``tick``, or None when it may.
+
+        Covers every owner action — work and status reports alike. A new owner is
+        refused until the tick after the change that made it the owner.
+        """
         reason = self._open_item_error(item_id)
         if reason is not None:
             return reason
@@ -220,13 +231,19 @@ class OwnershipLedger:
                 f"not the owner of {item_id!r} "
                 f"(owner={item.owner}, version={item.version})"
             )
+        if tick < item.authority_from_tick:
+            return (
+                f"ownership of {item_id!r} takes effect at tick "
+                f"{item.authority_from_tick}"
+            )
         return None
 
     def report_status(self, item_id: str, actor: str, tick: int) -> None:
         """Record the owner's status report. Call only after ``authority_error`` is None."""
+        reason = self.authority_error(item_id, actor, tick)
+        if reason is not None:
+            raise ValueError(f"{actor!r} may not report status on {item_id!r}: {reason}")
         item = self.items[item_id]
-        if item.owner != actor or not item.open:
-            raise ValueError(f"{actor!r} may not report status on {item_id!r}")
         item.last_status_tick = tick
         item.acknowledged = True
 
@@ -363,9 +380,11 @@ class OwnershipLedger:
         previous = item.owner
         item.owner = new_owner
         item.version += 1
-        # A new owner gets a fresh status clock and has not acknowledged the item yet.
+        # A new owner gets a fresh status clock, has not acknowledged the item yet,
+        # and may act from the next tick.
         item.last_status_tick = tick
         item.acknowledged = False
+        item.authority_from_tick = tick + 1
         change = OwnershipChange(
             tick=tick,
             item_id=item.id,
@@ -397,6 +416,7 @@ class OwnershipLedger:
                 "qualified": list(item.qualified),
                 "status_age": tick - item.last_status_tick,
                 "acknowledged": item.acknowledged,
+                "authority_from_tick": item.authority_from_tick,
             }
             for item in self.open_items()
         ]

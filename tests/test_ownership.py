@@ -75,26 +75,65 @@ def test_register_rejects_duplicates_and_unqualified_default_owner() -> None:
 
 def test_only_the_owner_has_authority() -> None:
     ledger = _ledger(POLICY_PEER)
-    assert ledger.authority_error("m1", "infrastructure") is None
-    reason = ledger.authority_error("m1", "rescue")
+    assert ledger.authority_error("m1", "infrastructure", tick=0) is None
+    reason = ledger.authority_error("m1", "rescue", tick=0)
     assert reason == "not the owner of 'm1' (owner=infrastructure, version=1)"
 
 
 def test_authority_errors_for_missing_and_closed_items() -> None:
     ledger = _ledger(POLICY_PEER)
-    assert ledger.authority_error("nope", "rescue") == "work item 'nope' not found"
+    assert ledger.authority_error("nope", "rescue", tick=1) == "work item 'nope' not found"
     ledger.close("m1", tick=4)
-    assert ledger.authority_error("m1", "infrastructure") == "work item 'm1' is closed"
+    assert ledger.authority_error("m1", "infrastructure", tick=5) == "work item 'm1' is closed"
     assert ledger.get("m1").closed_tick == 4
 
 
 def test_previous_owner_loses_authority_after_reassignment() -> None:
     ledger = _ledger(POLICY_PEER)
     ledger.claim("m1", "rescue", expected_version=1, tick=7)
-    assert ledger.authority_error("m1", "rescue") is None
-    assert ledger.authority_error("m1", "infrastructure") == (
-        "not the owner of 'm1' (owner=rescue, version=2)"
+    assert ledger.authority_error("m1", "rescue", tick=8) is None
+    for tick in (7, 8, 20):
+        assert ledger.authority_error("m1", "infrastructure", tick=tick) == (
+            "not the owner of 'm1' (owner=rescue, version=2)"
+        )
+
+
+@pytest.mark.parametrize("policy", [POLICY_AUTO_TIMEOUT, POLICY_COMMANDER, POLICY_PEER])
+def test_new_owner_may_act_from_the_tick_after_the_change_on_every_channel(policy: str) -> None:
+    """A timer firing at the end of tick 7 and an agent action applied during tick 7
+    must give the replacement the same first opportunity: tick 8."""
+    ledger = _ledger(policy, timeout_ticks=3)
+    ledger.report_status("m1", "infrastructure", tick=4)
+    if policy == POLICY_AUTO_TIMEOUT:
+        (change,) = ledger.sweep_timeouts(tick=7)
+    elif policy == POLICY_COMMANDER:
+        change = ledger.assign("m1", "commander", "rescue", expected_version=1, tick=7)
+    else:
+        change = ledger.claim("m1", "rescue", expected_version=1, tick=7)
+    assert (change.tick, change.owner) == (7, "rescue")
+    assert ledger.get("m1").authority_from_tick == 8
+    assert ledger.authority_error("m1", "rescue", tick=7) == (
+        "ownership of 'm1' takes effect at tick 8"
     )
+    with pytest.raises(ValueError, match="takes effect at tick 8"):
+        ledger.report_status("m1", "rescue", tick=7)
+    assert ledger.authority_error("m1", "rescue", tick=8) is None
+    ledger.report_status("m1", "rescue", tick=8)
+
+
+def test_default_owner_may_act_in_the_tick_the_item_is_created() -> None:
+    ledger = OwnershipLedger(policy=POLICY_FIXED)
+    ledger.register("m9", "infra_repair", "infrastructure", QUALIFIED, tick=12)
+    assert ledger.authority_error("m9", "infrastructure", tick=12) is None
+
+
+def test_handoff_also_takes_effect_next_tick() -> None:
+    ledger = _ledger(POLICY_PEER)
+    ledger.transfer("m1", "infrastructure", "rescue", expected_version=1, tick=3)
+    assert ledger.authority_error("m1", "rescue", tick=3) == (
+        "ownership of 'm1' takes effect at tick 4"
+    )
+    assert ledger.authority_error("m1", "rescue", tick=4) is None
 
 
 def test_status_report_updates_clock_and_acknowledges() -> None:
@@ -316,6 +355,7 @@ def test_visible_exposes_status_age_but_no_liveness_flag() -> None:
         "qualified": ["infrastructure", "rescue", "fire"],
         "status_age": 3,
         "acknowledged": True,
+        "authority_from_tick": 0,
     }
     assert not {"alive", "silent", "responsive", "killed"} & set(entry)
 
