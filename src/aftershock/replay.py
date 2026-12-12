@@ -11,7 +11,10 @@
     Rebuild the same world and rules and let the controllers decide again. For
     deterministic controllers this must reproduce the run; for model-backed
     controllers it draws a new sample, so differences are expected and reported
-    rather than treated as failure.
+    rather than treated as failure. The seats rebuilt must be the seats the
+    source recorded: a run whose seats were put in place by its caller (not by
+    the controller its manifest names) is refused unless the caller rebuilds
+    them, and what it rebuilds is checked against the record.
 
 A replay never writes into the source run directory and its manifest says which
 mode produced it and from which source files.
@@ -20,11 +23,13 @@ mode produced it and from which source files.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from aftershock.domains import DomainSetup
+from aftershock.fingerprint import describe_agent
 from aftershock.kernel.agents import Agent
 from aftershock.kernel.protocol import (
     AgentResponse,
@@ -584,6 +589,49 @@ def resimulate(
                         model_calls=provider.calls, notes=notes)
 
 
+# Where a model is served from is not part of what a seat is: a resample may reach
+# the same model through another host.
+_SEAT_KEYS_NOT_COMPARED = frozenset({"provider"})
+
+
+def _seat_label(description: dict[str, Any]) -> str:
+    kind = description.get("controller_kind") or description.get("kind") or "unknown"
+    label = f"{kind} on {description['model']}" if description.get("model") else str(kind)
+    wrappers = [w.get("class") for w in description.get("wrappers") or []
+                if isinstance(w, dict)]
+    return f"{label} inside {'/'.join(map(str, wrappers))}" if wrappers else label
+
+
+def seat_differences(recorded: dict[str, Any], agents: dict[str, Agent]) -> list[str]:
+    """Seats that are not, as rebuilt, what the source run recorded for them.
+
+    ``recorded`` is the source's ``effective_config.controllers``: one description
+    per seat, written from the seats that actually ran. Everything a description
+    states (class, kind, model, prompt and tool hashes, protocol, temperature,
+    wrappers and their schedules) must hold for the rebuilt seat, except the
+    provider's host label. A description key the rebuilt seat lacks is a difference;
+    a key only the rebuilt seat has is not.
+    """
+    rebuilt = {
+        seat: json.loads(json.dumps(describe_agent(agent), sort_keys=True, default=str))
+        for seat, agent in agents.items()
+    }
+    out: list[str] = []
+    for seat in sorted(set(recorded) | set(rebuilt)):
+        was, now = recorded.get(seat), rebuilt.get(seat)
+        if not isinstance(was, dict):
+            out.append(f"{seat}: not a seat of the source run")
+        elif now is None:
+            out.append(f"{seat}: recorded {_seat_label(was)}, not rebuilt")
+        else:
+            keys = sorted(key for key in was
+                          if key not in _SEAT_KEYS_NOT_COMPARED and was[key] != now.get(key))
+            if keys:
+                out.append(f"{seat}: recorded {_seat_label(was)}, rebuilt {_seat_label(now)} "
+                           f"(differs in {', '.join(keys)})")
+    return out
+
+
 def resample(
     run_dir: Path,
     out_dir: Path,
@@ -594,11 +642,22 @@ def resample(
     overrides: dict[str, Any] | None = None,
     overwrite: bool = False,
     tick_listener: Any | None = None,
+    rebuild_seats: Callable[[DomainSetup, Any], dict[str, Agent]] | None = None,
 ) -> ReplayResult:
     """Rebuild the run and let its controllers decide again.
 
     ``provider`` is only needed for model-backed controllers; without it a domain
     refuses to build them, so a model can never be called by accident.
+
+    The manifest's controller rebuilds the seats the domain builds for it. A run
+    whose seats were then replaced by its caller (model-backed seats put in place
+    of scripted ones, say) records that in ``effective_config.controllers``, and
+    rebuilding it from the controller alone would run other seats in their place.
+    So the rebuilt seats are compared with the recorded ones before tick 0, and a
+    difference refuses the resample (:class:`ReplayError`, nothing written, no
+    model called). ``rebuild_seats(setup, provider)`` lets a caller that knows how
+    put the recorded seats back; what it returns is held to the record in the same
+    way. A source that records no seats cannot be checked, and a note says so.
     """
     source = load_run(run_dir, overrides)
     run_id = run_id or (
@@ -606,15 +665,45 @@ def resample(
     )
     _refuse_destination(source.run_dir, out_dir, run_id)
     spec = source.spec
+    config = source.manifest.get("effective_config")
+    recorded = config.get("controllers") if isinstance(config, dict) else None
+    notes: list[str] = []
+    if not isinstance(recorded, dict) or not recorded:
+        recorded = None
+        notes.append(
+            "the source does not record the controllers of its seats, so the seats "
+            "rebuilt for this resample could not be checked against it"
+        )
+
+    def seats(setup: DomainSetup) -> dict[str, Agent]:
+        agents = rebuild_seats(setup, provider) if rebuild_seats is not None else setup.agents
+        differing = seat_differences(recorded, agents) if recorded is not None else []
+        if differing:
+            how = (
+                "what rebuild_seats returned is not what the source recorded"
+                if rebuild_seats is not None else
+                f"the source's controller {spec.controller!r} does not build them by "
+                "itself: they were put in place when the run was made, and only a "
+                "caller that rebuilds them (rebuild_seats, with a provider) can resample "
+                "it. Its recorded decisions can still be re-simulated"
+            )
+            raise ReplayError(
+                "the seats rebuilt for this resample are not the seats the source run "
+                "recorded, so it would sample other controllers: "
+                + "; ".join(differing) + f". {how[0].upper()}{how[1:]}."
+            )
+        return agents
+
     run = run_domain(
         domain=spec.domain, scenario=spec.scenario, controller=spec.controller,
         seed=spec.seed, ticks=spec.ticks, options=spec.options, protocol=_protocol_arg(spec),
         out_dir=out_dir, run_id=run_id,
         provider=provider, overwrite=overwrite, replicate=replicate,
-        tick_listener=tick_listener,
+        tick_listener=tick_listener, agent_factory=seats,
         manifest_extra={"replay": _source_block(source, "resample")},
     )
-    return ReplayResult("resample", source, run, compare_runs(source.run_dir, run.run_dir))
+    return ReplayResult("resample", source, run, compare_runs(source.run_dir, run.run_dir),
+                        notes=notes)
 
 
 def _protocol_arg(spec: RunSpec) -> str:

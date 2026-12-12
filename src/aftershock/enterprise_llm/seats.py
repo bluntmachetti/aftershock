@@ -103,6 +103,46 @@ def seat_factory(
     return factory
 
 
+def recorded_seat_factory(
+    manifest: Mapping[str, Any],
+) -> Callable[[DomainSetup, Provider], dict[str, Agent]]:
+    """Rebuild the model-backed seats an order-release run recorded.
+
+    Reads ``effective_config.controllers`` of a finished run's manifest and returns
+    a ``replay.resample(rebuild_seats=...)`` hook that puts a model-backed seat,
+    on the recorded model, protocol and temperature, in every seat the run recorded
+    as one. Whether the result *is* the recorded configuration (the prompts may
+    have changed since) is for the caller of the hook to check; ``resample`` does.
+    """
+    domain = manifest.get("domain")
+    if not isinstance(domain, Mapping) or domain.get("id") != C.DOMAIN_ID:
+        raise ValueError("not an order-release run: its seats cannot be rebuilt here")
+    config = manifest.get("effective_config")
+    controllers = config.get("controllers") if isinstance(config, Mapping) else None
+    if not isinstance(controllers, Mapping) or not controllers:
+        raise ValueError("the run does not record the controllers of its seats")
+    model_seats = {
+        str(seat): entry for seat, entry in sorted(controllers.items())
+        if isinstance(entry, Mapping)
+        and (entry.get("controller_kind") or entry.get("kind")) == "llm"
+    }
+    models = {seat: str(entry.get("model")) for seat, entry in model_seats.items()}
+    protocol = str(manifest.get("protocol_version") or PROTOCOL_CURRENT)
+    temperatures = {entry.get("temperature") for entry in model_seats.values()}
+    temperature = (
+        float(temperatures.pop()) if len(temperatures) == 1 and None not in temperatures
+        else DEFAULT_TEMPERATURE
+    )
+
+    def rebuild(setup: DomainSetup, provider: Provider) -> dict[str, Agent]:
+        if not models:
+            return dict(setup.agents)
+        return seat_factory(tuple(models), models, provider, protocol,
+                            temperature=temperature)(setup)
+
+    return rebuild
+
+
 def intended_controllers(
     role_models: Mapping[str, str], roles: Iterable[str] = C.ROLES, *,
     protocol: str | None = None,

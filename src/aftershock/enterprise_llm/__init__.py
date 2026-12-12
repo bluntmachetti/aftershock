@@ -11,6 +11,7 @@ from aftershock.enterprise_llm.seats import (
     controller_plan,
     intended_controllers,
     live_seats,
+    recorded_seat_factory,
     resolve_role_models,
     seat_factory,
 )
@@ -20,6 +21,7 @@ __all__ = [
     "intended_controllers",
     "live_seats",
     "prompt_set_sha256",
+    "recorded_seat_factory",
     "render_enterprise",
     "resolve_role_models",
     "seat_factory",

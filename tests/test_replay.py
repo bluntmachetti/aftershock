@@ -345,6 +345,130 @@ def test_resample_with_a_provider_is_a_new_sample_not_a_failure(tmp_path: Path) 
     )
 
 
+# --- resample of a run whose seats were put in place by its caller -------------------------
+
+FLASH = "qwen3.5-flash"
+SILENT_PLATFORM = {"ownership_policy": "peer", "silence": [{"agent": "platform", "from_tick": 3}]}
+
+
+def _stand_in():
+    """An offline stand-in for a model: answers as the reference seats would."""
+    from aftershock.enterprise_llm.probe import reference_probe_provider
+
+    return reference_probe_provider("peer")
+
+
+def _model_seat_run(tmp_path: Path, *roles: str, ticks: int = 8) -> Path:
+    """An order-release run recorded with ``roles`` replaced by model-backed seats, the
+    way a live-pilot cell is built: controller ``reference`` plus a seat factory."""
+    from aftershock.enterprise_llm import intended_controllers, seat_factory
+
+    models = {role: FLASH for role in roles}
+    provider = _stand_in()
+    return run_domain(
+        domain="enterprise", scenario="integrity-shared", controller="reference", seed=11,
+        ticks=ticks, options=SILENT_PLATFORM, out_dir=tmp_path / "src", run_id="cell",
+        provider=provider, agent_factory=seat_factory(roles, models, provider),
+        manifest_extra={"intended_controllers": intended_controllers(models)},
+    ).run_dir
+
+
+def _seats(manifest: dict) -> dict[str, tuple]:
+    return {seat: (c.get("controller_kind") or c["kind"], c.get("model"))
+            for seat, c in manifest["effective_config"]["controllers"].items()}
+
+
+def test_resample_does_not_run_scripted_seats_in_place_of_recorded_model_seats(
+    tmp_path: Path,
+) -> None:
+    """The manifest's controller alone rebuilds scripted seats: that is another run."""
+    source = _model_seat_run(tmp_path, "application", "incident_command")
+    before = _snapshot(source)
+    with pytest.raises(ReplayError) as refused:
+        resample(source, tmp_path / "again")
+    message = str(refused.value)
+    assert "application" in message and "incident_command" in message
+    assert "recorded llm on qwen3.5-flash, rebuilt scripted" in message
+    assert "security" not in message  # a seat that was rebuilt as recorded is not named
+    assert not (tmp_path / "again").exists()  # refused before anything was written
+    assert _snapshot(source) == before
+
+
+def test_resample_cli_refuses_a_run_with_model_seats_and_says_why(
+    monkeypatch, capsys, tmp_path: Path,
+) -> None:
+    source = _model_seat_run(tmp_path, "application")
+    assert _cli(monkeypatch, "resample", str(source), "--out", str(tmp_path / "again")) == 2
+    err = capsys.readouterr().err
+    assert "application: recorded llm on qwen3.5-flash, rebuilt scripted" in err
+    assert not (tmp_path / "again").exists()
+
+
+def test_resample_rebuilds_the_recorded_seats_when_given_the_means(tmp_path: Path) -> None:
+    from aftershock.enterprise_llm import recorded_seat_factory
+
+    source = _model_seat_run(tmp_path, "application", "platform")
+    manifest = json.loads((source / "run.json").read_text(encoding="utf-8"))
+    provider = _stand_in()
+    result = resample(source, tmp_path / "again", provider=provider,
+                      rebuild_seats=recorded_seat_factory(manifest))
+    rebuilt = result.run.manifest
+    assert _seats(rebuilt) == _seats(manifest)
+    assert _seats(rebuilt)["application"] == ("llm", FLASH)
+    for seat in ("application", "platform"):
+        assert (rebuilt["effective_config"]["controllers"][seat]["prompt_sha256"]
+                == manifest["effective_config"]["controllers"][seat]["prompt_sha256"])
+    # The stand-in is deterministic, so the same seats decide the same way.
+    assert result.decisions_reproduced, result.comparison.to_dict()
+    assert provider.calls and result.notes == []
+
+
+@pytest.mark.parametrize("change, named, detail", [
+    ("model", "application", "model"),
+    ("fewer", "platform", "rebuilt scripted"),
+    ("unsilenced", "platform", "wrappers"),
+])
+def test_a_rebuild_that_is_not_the_recorded_seats_is_refused(
+    tmp_path: Path, change: str, named: str, detail: str,
+) -> None:
+    from aftershock.enterprise_llm import seat_factory
+
+    source = _model_seat_run(tmp_path, "application", "platform")
+    provider = _stand_in()
+
+    def rebuild(setup, counted):
+        roles = ("application",) if change == "fewer" else ("application", "platform")
+        models = {role: ("qwen3.5-plus" if change == "model" else FLASH) for role in roles}
+        agents = seat_factory(roles, models, counted)(setup)
+        if change == "unsilenced":
+            agents["platform"] = agents["platform"]._base  # the seat without its silence
+        return agents
+
+    with pytest.raises(ReplayError) as refused:
+        resample(source, tmp_path / "again", provider=provider, rebuild_seats=rebuild)
+    message = str(refused.value)
+    assert named in message and detail in message
+    assert provider.calls == [] and not (tmp_path / "again").exists()
+
+
+def test_resample_of_scripted_seats_under_a_scheduled_silence_still_reproduces(
+    tmp_path: Path,
+) -> None:
+    source = run_domain(domain="enterprise", scenario="integrity-shared",
+                        controller="reference", seed=11, ticks=8, options=SILENT_PLATFORM,
+                        out_dir=tmp_path / "src", run_id="cell").run_dir
+    result = resample(source, tmp_path / "again")
+    assert result.reproduced and result.notes == []
+
+
+def test_resample_of_a_run_that_records_no_seats_says_they_were_not_checked(
+    tmp_path: Path,
+) -> None:
+    result = resample(PUBLISHED / "seed42-scripted", tmp_path)
+    assert result.reproduced
+    assert any("does not record" in note for note in result.notes)
+
+
 # --- inspect ------------------------------------------------------------------------------
 
 
