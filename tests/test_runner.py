@@ -349,6 +349,37 @@ def test_an_absolute_run_id_is_refused(tmp_path: Path) -> None:
     assert sorted(p.name for p in target.iterdir()) == ["keep.txt"]
 
 
+@pytest.mark.parametrize("overwrite", [True, False])
+def test_a_run_directory_that_is_a_link_is_refused(tmp_path: Path, overwrite: bool) -> None:
+    """The name is one directory name, but what it names is a link to somewhere else."""
+    out = tmp_path / "runs"
+    out.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep.txt").write_text("not a run file", encoding="utf-8")
+    (elsewhere / "run.json").write_text("{}", encoding="utf-8")
+    (out / "cell").symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(ValueError, match="link"):
+        run_domain(domain="counter-test", seed=5, ticks=2, out_dir=out, run_id="cell",
+                   overwrite=overwrite)
+    assert _files(elsewhere) == {"keep.txt": b"not a run file", "run.json": b"{}"}
+    assert (out / "cell").is_symlink()
+
+
+def test_a_manifest_that_cannot_be_written_is_refused_before_the_overwrite(
+    tmp_path: Path,
+) -> None:
+    """An overwrite that cannot produce a manifest must not have cleared the earlier run."""
+    first = run_domain(domain="counter-test", seed=5, ticks=6, out_dir=tmp_path,
+                       run_id="cell", record_observations=True)
+    (first.run_dir / "notes.txt").write_text("kept beside the run", encoding="utf-8")
+    before = _files(first.run_dir)
+    with pytest.raises(ValueError, match="manifest"):
+        run_domain(domain="counter-test", seed=5, ticks=6, out_dir=tmp_path, run_id="cell",
+                   overwrite=True, manifest_extra={"bad": {1, 2}})
+    assert _files(first.run_dir) == before
+
+
 def test_invalid_requests_fail_before_anything_is_written(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unknown scenario"):
         run_domain(domain="counter-test", scenario="nope", seed=1, ticks=3, out_dir=tmp_path)

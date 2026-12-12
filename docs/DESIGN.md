@@ -114,8 +114,13 @@ every check that can refuse it, it removes each file in the directory before the
 prepare hook and the recorder run. A run recorded without observations therefore never
 carries, hashes or serves the `observations.ndjson` of a run it replaced, nor that run's
 `aborted.json` or analysis files. Subdirectories are not touched. A run id must be the
-name of one directory (`ValueError` for `.`, `..` or anything with a path separator), so
-the directory that is cleared is always inside the output directory.
+name of one directory (`ValueError` for `.`, `..` or anything with a path separator) and
+the run directory may not be a link (`ValueError`), so the directory that is written to
+and cleared is always inside the output directory. "Every check that can refuse it" means
+the checks on the request: domain, scenario, controller, options, run id, the declared
+controllers, and that the manifest can be written as JSON. A failure after the clearing,
+in the domain's prepare hook or in the run itself, leaves the directory incomplete: the
+replaced run is gone and the new `run.json` has no `ticks_completed`.
 
 ### ledger.py
 

@@ -129,8 +129,14 @@ def run_domain(
     so no file of the replaced run (its observations, an ``aborted.json``, an
     analysis written beside it) is hashed into the new manifest or read as the new
     run's. Subdirectories are left alone. ``run_id`` must be the name of one
-    directory (no path separator, not ``.`` or ``..``), so the directory a run
-    writes to, and an overwrite clears, is always inside ``out_dir``.
+    directory (no path separator, not ``.`` or ``..``) and the run directory may
+    not be a link, so the directory a run writes to, and an overwrite clears, is
+    always inside ``out_dir``. The checks that come before the clearing are those
+    on the request: domain, scenario, controller, options, run id, the declared
+    controllers, and that the manifest can be written. A failure after that, in the
+    domain's prepare hook or in the run itself, leaves the directory incomplete: the
+    replaced run is gone and the new one is not finished (its ``run.json`` has no
+    ``ticks_completed``).
     ``options`` must be JSON-serialisable; it is recorded verbatim in the manifest,
     so it must never carry a secret. The resolved configuration (code hash, domain,
     scenario, controllers with model and prompt hashes, options, protocol, budget,
@@ -163,6 +169,12 @@ def run_domain(
     run_id = run_id or default_run_id(dom.id, scenario, controller, seed)
     _check_run_id(run_id)
     run_dir = out_dir / run_id
+    if run_dir.is_symlink():
+        # The name is inside the output directory; what it names is not.
+        raise ValueError(
+            f"{run_dir} is a link, not a directory of the output directory: a run is "
+            "not written, and nothing is cleared, through a link"
+        )
     if not overwrite:
         if (run_dir / "run.json").exists():
             raise FileExistsError(
@@ -232,6 +244,11 @@ def run_domain(
                 "the seats built for this run are not the declared controllers: "
                 + "; ".join(f"{seat}: {detail}" for seat, detail in differing)
             )
+
+    try:
+        canonical_json(manifest)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"the run's manifest cannot be written as JSON: {exc}") from exc
 
     # Reached only with ``overwrite`` when the directory holds files, and only after
     # every check above: a refused request has removed nothing.
