@@ -42,6 +42,11 @@ TICKS_FILE = "ticks.ndjson"
 WORLD_FILE = "world.ndjson"
 TRACE_FILE = "trace.ndjson"
 
+# Files both sides of a comparison must have. Other files are compared when both exist.
+REQUIRED_FILES = (TICKS_FILE, WORLD_FILE)
+# Manifest blocks a faithful re-simulation must reproduce.
+SUMMARY_KEYS = ("final_scores", "outcome_summary", "ticks_completed", "end_reason")
+
 # Fields of a tick record, compared one by one so a divergence names what moved.
 TICK_FIELDS = (
     "observation_digests", "responses", "rulings", "accepted", "rejected", "events",
@@ -322,7 +327,21 @@ def _recorded_adapter_rejections(source: SourceRun) -> dict[str, dict[int, list[
 
 @dataclass
 class Comparison:
-    """Tick-by-tick comparison of a replay against its source."""
+    """Comparison of a replay against its source.
+
+    Two levels, reported separately:
+
+    * **decisions** — the tick records agree field for field and the world digest
+      inside them agrees at every tick (``world_match`` and ``record_match``);
+    * **evidence** — additionally the source's files are what its manifest says
+      they are, every evidence file the replay regenerated is byte-identical to
+      the source's copy, the world file exists on both sides, and the final
+      scores and outcome summary agree (``evidence_match``).
+
+    Source files a replay cannot regenerate (for example rendered observations or
+    reports written after the run) are listed in ``not_regenerated``; they are not
+    part of either verdict.
+    """
 
     ticks_source: int
     ticks_replay: int
@@ -331,6 +350,26 @@ class Comparison:
     first_world_divergence: int | None = None
     first_record_divergence: dict[str, Any] | None = None
     files_identical: dict[str, bool] = field(default_factory=dict)
+    source_problems: list[str] = field(default_factory=list)
+    source_hashes_declared: bool = False
+    missing_files: list[str] = field(default_factory=list)
+    not_regenerated: list[str] = field(default_factory=list)
+    summary_match: bool = True
+    summary_differences: list[str] = field(default_factory=list)
+
+    @property
+    def decisions_match(self) -> bool:
+        return self.world_match and self.record_match
+
+    @property
+    def evidence_match(self) -> bool:
+        return (
+            self.decisions_match
+            and not self.source_problems
+            and not self.missing_files
+            and all(self.files_identical.values())
+            and self.summary_match
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -338,13 +377,55 @@ class Comparison:
             "ticks_replay": self.ticks_replay,
             "world_match": self.world_match,
             "record_match": self.record_match,
+            "decisions_match": self.decisions_match,
+            "evidence_match": self.evidence_match,
             "first_world_divergence": self.first_world_divergence,
             "first_record_divergence": self.first_record_divergence,
             "files_identical": self.files_identical,
+            "source_problems": self.source_problems,
+            "source_hashes_declared": self.source_hashes_declared,
+            "missing_files": self.missing_files,
+            "not_regenerated": self.not_regenerated,
+            "summary_match": self.summary_match,
+            "summary_differences": self.summary_differences,
         }
 
 
+def source_integrity(run_dir: Path) -> tuple[list[str], bool]:
+    """Problems with a source run's own files, and whether it declares file hashes.
+
+    A run whose manifest lists file hashes must still match them; a replay of
+    files that were changed after the run was written proves nothing about the
+    run. Runs recorded before manifests listed hashes cannot be checked this way.
+    """
+    run_dir = Path(run_dir)
+    try:
+        manifest = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"run.json unreadable: {exc}"], False
+    declared = manifest.get("files")
+    if not isinstance(declared, dict):
+        return [], False
+    problems: list[str] = []
+    for name in sorted(declared):
+        path = run_dir / name
+        if not path.is_file():
+            problems.append(f"{name} is listed in the source manifest but missing")
+        elif file_sha256(path) != declared[name]:
+            problems.append(f"{name} does not match the hash in the source manifest")
+    return problems, True
+
+
+def _summary_differences(source: dict[str, Any], replay: dict[str, Any]) -> list[str]:
+    out = []
+    for key in SUMMARY_KEYS:
+        if key in source and source.get(key) != replay.get(key):
+            out.append(key)
+    return out
+
+
 def compare_runs(source_dir: Path, replay_dir: Path) -> Comparison:
+    source_dir, replay_dir = Path(source_dir), Path(replay_dir)
     source = _read_ndjson(Path(source_dir) / TICKS_FILE)
     replay = _read_ndjson(Path(replay_dir) / TICKS_FILE)
     first_world: int | None = None
@@ -363,11 +444,24 @@ def compare_runs(source_dir: Path, replay_dir: Path) -> Comparison:
         shorter = min(len(source), len(replay))
         first_world = shorter if first_world is None else first_world
         first_record = first_record or {"tick": shorter, "fields": ["tick_count"]}
-    files = {}
-    for name in (TICKS_FILE, WORLD_FILE, TRACE_FILE):
-        a, b = Path(source_dir) / name, Path(replay_dir) / name
-        if a.is_file() and b.is_file():
-            files[name] = a.read_bytes() == b.read_bytes()
+    source_names = {p.name for p in source_dir.iterdir() if p.is_file()} - {"run.json"}
+    replay_names = {p.name for p in replay_dir.iterdir() if p.is_file()} - {"run.json"}
+    files = {
+        name: (source_dir / name).read_bytes() == (replay_dir / name).read_bytes()
+        for name in sorted(source_names & replay_names)
+    }
+    # The world file is evidence in its own right: a tick record only carries its digest.
+    missing = sorted(
+        f"{name} ({'source' if name not in source_names else 'replay'})"
+        for name in REQUIRED_FILES if name not in source_names or name not in replay_names
+    )
+    problems, declared = source_integrity(source_dir)
+    try:
+        source_manifest = json.loads((source_dir / "run.json").read_text(encoding="utf-8"))
+        replay_manifest = json.loads((replay_dir / "run.json").read_text(encoding="utf-8"))
+        differences = _summary_differences(source_manifest, replay_manifest)
+    except (OSError, json.JSONDecodeError) as exc:
+        differences = [f"manifest unreadable: {exc}"]
     return Comparison(
         ticks_source=len(source),
         ticks_replay=len(replay),
@@ -376,6 +470,12 @@ def compare_runs(source_dir: Path, replay_dir: Path) -> Comparison:
         first_world_divergence=first_world,
         first_record_divergence=first_record,
         files_identical=files,
+        source_problems=problems,
+        source_hashes_declared=declared,
+        missing_files=missing,
+        not_regenerated=sorted(source_names - replay_names),
+        summary_match=not differences,
+        summary_differences=differences,
     )
 
 
@@ -405,7 +505,17 @@ class ReplayResult:
 
     @property
     def reproduced(self) -> bool:
-        return self.comparison.world_match and self.comparison.record_match
+        """The recorded evidence was reproduced, not merely the decisions.
+
+        True only if the source's files match its own manifest, the tick records
+        and world digests agree, every regenerated evidence file is byte-identical
+        and the final summary agrees. ``decisions_reproduced`` is the weaker claim.
+        """
+        return self.comparison.evidence_match
+
+    @property
+    def decisions_reproduced(self) -> bool:
+        return self.comparison.decisions_match
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -414,6 +524,7 @@ class ReplayResult:
             "replay_run": str(self.run.run_dir),
             "setup": self.source.spec.to_dict(),
             "reproduced": self.reproduced,
+            "decisions_reproduced": self.decisions_reproduced,
             "comparison": self.comparison.to_dict(),
             "model_calls": self.model_calls,
             "source_final_scores": self.source.manifest.get("final_scores"),
@@ -433,7 +544,8 @@ def resimulate(
 ) -> ReplayResult:
     """Feed the recorded decisions back through a rebuilt world and compare."""
     source = load_run(run_dir, overrides)
-    _refuse_inside(source.run_dir, out_dir)
+    run_id = run_id or f"resim-{source.manifest.get('run_id') or source.run_dir.name}"
+    _refuse_destination(source.run_dir, out_dir, run_id)
     responses = _recorded_responses(source)
     adapter = _recorded_adapter_rejections(source)
     provider = RefusingProvider()
@@ -463,8 +575,7 @@ def resimulate(
     run = run_domain(
         domain=spec.domain, scenario=spec.scenario, controller=spec.controller,
         seed=spec.seed, ticks=spec.ticks, options=spec.options, protocol=_protocol_arg(spec),
-        out_dir=out_dir,
-        run_id=run_id or f"resim-{source.manifest.get('run_id') or source.run_dir.name}",
+        out_dir=out_dir, run_id=run_id,
         provider=provider, overwrite=overwrite,
         agent_factory=replay_agents,
         manifest_extra={"replay": _source_block(source, "resimulate")},
@@ -490,15 +601,15 @@ def resample(
     refuses to build them, so a model can never be called by accident.
     """
     source = load_run(run_dir, overrides)
-    _refuse_inside(source.run_dir, out_dir)
+    run_id = run_id or (
+        f"resample-{source.manifest.get('run_id') or source.run_dir.name}-r{replicate}"
+    )
+    _refuse_destination(source.run_dir, out_dir, run_id)
     spec = source.spec
     run = run_domain(
         domain=spec.domain, scenario=spec.scenario, controller=spec.controller,
         seed=spec.seed, ticks=spec.ticks, options=spec.options, protocol=_protocol_arg(spec),
-        out_dir=out_dir,
-        run_id=run_id or (
-            f"resample-{source.manifest.get('run_id') or source.run_dir.name}-r{replicate}"
-        ),
+        out_dir=out_dir, run_id=run_id,
         provider=provider, overwrite=overwrite, replicate=replicate,
         tick_listener=tick_listener,
         manifest_extra={"replay": _source_block(source, "resample")},
@@ -510,7 +621,22 @@ def _protocol_arg(spec: RunSpec) -> str:
     return "legacy" if spec.protocol == PROTOCOL_LEGACY else "current"
 
 
-def _refuse_inside(source_dir: Path, out_dir: Path) -> None:
-    source_dir, out_dir = source_dir.resolve(), Path(out_dir).resolve()
-    if out_dir == source_dir or source_dir in out_dir.parents:
-        raise ReplayError("a replay may not be written inside its source run directory")
+def _refuse_destination(source_dir: Path, out_dir: Path, run_id: str) -> None:
+    """Refuse a replay whose files would land on, inside or around its source.
+
+    The check is on the directory the replay is actually written to
+    (``out_dir / run_id``), with links resolved, whatever ``overwrite`` says: a
+    replay that replaced its source would then be compared with itself.
+    """
+    source = source_dir.resolve()
+    destination = (Path(out_dir) / run_id).resolve()
+    if destination == source or source in destination.parents:
+        raise ReplayError(
+            "a replay may not be written onto or inside its source run directory "
+            f"({destination})"
+        )
+    if destination in source.parents:
+        raise ReplayError(
+            f"a replay may not be written into a directory that contains its source "
+            f"({destination})"
+        )

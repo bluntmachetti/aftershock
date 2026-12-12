@@ -175,10 +175,138 @@ def test_resimulate_of_a_model_backed_run_calls_no_model(tmp_path: Path) -> None
 def test_a_replay_is_never_written_into_its_source(tmp_path: Path) -> None:
     source = _scripted(tmp_path)
     for target in (source, source / "nested"):
-        with pytest.raises(ReplayError, match="inside its source"):
+        with pytest.raises(ReplayError, match="onto or inside its source"):
             resimulate(source, target)
-        with pytest.raises(ReplayError, match="inside its source"):
+        with pytest.raises(ReplayError, match="onto or inside its source"):
             resample(source, target)
+
+
+def test_a_replay_cannot_reach_its_source_through_the_run_id(tmp_path: Path) -> None:
+    """The guard is on the final directory (out / run id), not on the parent: naming the
+    source's parent and its own name must not let a replay replace the run it replays."""
+    source = _scripted(tmp_path)
+    before = _snapshot(source)
+    for replay in (resimulate, resample):
+        with pytest.raises(ReplayError, match="onto or inside its source"):
+            replay(source, source.parent, run_id=source.name, overwrite=True)
+        with pytest.raises(ReplayError, match="onto or inside its source"):
+            replay(source, source.parent, run_id=f"{source.name}/nested", overwrite=True)
+    link = tmp_path / "alias"
+    link.symlink_to(source.parent, target_is_directory=True)
+    with pytest.raises(ReplayError, match="onto or inside its source"):
+        resimulate(source, link, run_id=source.name, overwrite=True)
+    with pytest.raises(ReplayError, match="contains its source"):
+        resimulate(source, tmp_path, run_id="src", overwrite=True)
+    assert _snapshot(source) == before
+    assert "replay" not in json.loads((source / "run.json").read_text())
+
+
+def _repair_manifest_hash(run_dir: Path, name: str) -> None:
+    import hashlib
+
+    manifest = json.loads((run_dir / "run.json").read_text())
+    manifest["files"][name] = hashlib.sha256((run_dir / name).read_bytes()).hexdigest()
+    (run_dir / "run.json").write_text(json.dumps(manifest, sort_keys=True))
+
+
+def test_a_source_changed_after_it_was_written_is_not_reproduced(tmp_path: Path) -> None:
+    """Replaying decisions is not the same as reproducing evidence: a world file that no
+    longer matches its manifest fails the verdict even though every tick record agrees."""
+    source = _scripted(tmp_path)
+    (source / "world.ndjson").write_text("{}\n")
+    result = resimulate(source, tmp_path / "replay")
+    assert result.decisions_reproduced
+    assert not result.reproduced
+    comparison = result.comparison
+    assert comparison.source_problems == [
+        "world.ndjson does not match the hash in the source manifest"]
+    assert comparison.files_identical["world.ndjson"] is False
+    assert comparison.files_identical["ticks.ndjson"] is True
+
+
+def test_a_changed_evidence_file_fails_even_when_its_hash_was_repaired(tmp_path: Path) -> None:
+    source = _scripted(tmp_path)
+    lines = (source / "world.ndjson").read_text().splitlines()
+    lines[3] = lines[2]
+    (source / "world.ndjson").write_text("\n".join(lines) + "\n")
+    _repair_manifest_hash(source, "world.ndjson")
+    result = resimulate(source, tmp_path / "replay")
+    assert result.comparison.source_problems == []
+    assert result.decisions_reproduced and not result.reproduced
+    assert result.comparison.files_identical["world.ndjson"] is False
+
+
+def test_a_trace_edit_that_leaves_the_decisions_alone_is_still_caught(tmp_path: Path) -> None:
+    source = _scripted(tmp_path)
+    lines = (source / "trace.ndjson").read_text().splitlines()
+    event = json.loads(lines[5])
+    event["note"] = "added afterwards"
+    lines[5] = json.dumps(event, sort_keys=True, separators=(",", ":"))
+    (source / "trace.ndjson").write_text("\n".join(lines) + "\n")
+    _repair_manifest_hash(source, "trace.ndjson")
+    result = resimulate(source, tmp_path / "replay")
+    assert result.decisions_reproduced and not result.reproduced
+    assert result.comparison.files_identical["trace.ndjson"] is False
+
+
+def test_a_missing_world_file_or_a_changed_summary_is_not_reproduced(tmp_path: Path) -> None:
+    source = _scripted(tmp_path)
+    manifest = json.loads((source / "run.json").read_text())
+    manifest["final_scores"]["lives_saved"] += 1
+    (source / "run.json").write_text(json.dumps(manifest, sort_keys=True))
+    result = resimulate(source, tmp_path / "a")
+    assert result.decisions_reproduced and not result.reproduced
+    assert result.comparison.summary_differences == ["final_scores"]
+
+    other = _scripted(tmp_path / "second")
+    (other / "world.ndjson").unlink()
+    result = resimulate(other, tmp_path / "b")
+    assert not result.reproduced
+    assert "world.ndjson (source)" in result.comparison.missing_files
+
+
+def test_domain_evidence_files_are_part_of_the_verdict(tmp_path: Path) -> None:
+    source = run_domain(domain="enterprise", scenario="integrity-shared", seed=11, ticks=40,
+                        out_dir=tmp_path / "src").run_dir
+    clean = resimulate(source, tmp_path / "clean")
+    assert clean.reproduced
+    assert clean.comparison.files_identical == {
+        "fixture.json": True, "receipts.ndjson": True, "ticks.ndjson": True,
+        "trace.ndjson": True, "world.ndjson": True,
+    }
+    lines = (source / "receipts.ndjson").read_text().splitlines()
+    (source / "receipts.ndjson").write_text("\n".join(lines[:-1]) + "\n")
+    _repair_manifest_hash(source, "receipts.ndjson")
+    result = resimulate(source, tmp_path / "changed")
+    assert result.decisions_reproduced and not result.reproduced
+    assert result.comparison.files_identical["receipts.ndjson"] is False
+
+
+def test_a_run_without_declared_hashes_says_its_integrity_cannot_be_checked(
+    tmp_path: Path, monkeypatch, capsys,
+) -> None:
+    result = resimulate(PUBLISHED / "seed42-scripted", tmp_path / "a")
+    assert result.reproduced
+    assert result.comparison.source_hashes_declared is False
+    assert _cli(monkeypatch, "resimulate", str(PUBLISHED / "seed42-scripted"),
+                "--out", str(tmp_path / "b")) == 0
+    out = capsys.readouterr().out
+    assert "lists no file hashes" in out
+    assert "byte-identical: ticks.ndjson, world.ndjson" in out
+
+
+def test_cli_reports_evidence_that_does_not_match(monkeypatch, capsys, tmp_path: Path) -> None:
+    source = _scripted(tmp_path)
+    (source / "world.ndjson").write_text("{}\n")
+    assert _cli(monkeypatch, "resimulate", str(source), "--out", str(tmp_path / "r")) == 1
+    out = capsys.readouterr().out
+    assert "CHANGED SINCE IT WAS WRITTEN: world.ndjson" in out
+    assert "DIFFERENT: world.ndjson" in out
+    assert "NOT reproduced (the decisions replay to the same tick records" in out
+    # the same source, addressed through its own parent and name, is refused outright
+    assert _cli(monkeypatch, "resimulate", str(source), "--out", str(source.parent),
+                "--run-id", source.name, "--overwrite") == 2
+    assert "onto or inside its source" in capsys.readouterr().err
 
 
 def test_replay_refuses_to_overwrite_an_earlier_replay(tmp_path: Path) -> None:
