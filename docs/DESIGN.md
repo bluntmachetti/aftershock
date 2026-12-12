@@ -14,7 +14,10 @@ src/aftershock/
 │   ├── registry.py  # decision types: validate/apply plugins
 │   ├── roles.py     # roles-as-YAML with decision envelopes
 │   ├── agents.py    # Agent ABC
-│   ├── negotiation.py  # proposal routing + Resolver protocol
+│   ├── negotiation.py  # Resolver protocol + DefaultResolver
+│   ├── routing.py   # versioned protocol policy (LEGACY / CURRENT) + addressing table
+│   ├── trace.py     # deterministic lifecycle trace events
+│   ├── versions.py  # protocol / run-format / tick-accounting version markers
 │   └── engine.py    # the tick loop
 ├── town/            # the disaster-response society
 │   ├── state.py     # TownState, districts, missions, resource pools
@@ -42,7 +45,8 @@ src/aftershock/
    issuing agent's next observation (`Observation.rejections`).
 4. **Rationale is simulation-inert.** Stored for replay, never read by the engine.
 5. **Provenance.** Every tick writes a `TickRecord` (observation digests, all responses,
-   rulings, accepted/rejected decisions, events, scores, world digest) as one NDJSON line.
+   rulings, accepted/rejected decisions, events, scores, world digest) as one NDJSON line,
+   plus its lifecycle events to `trace.ndjson` (additive; `TickRecord` is unchanged).
 6. **The kernel does no IO** except through `recorder.py`, and never imports from `town/`.
 
 ## Kernel module contracts
@@ -68,15 +72,38 @@ def canonical_json(obj: Any) -> str
 def digest(obj: Any) -> str           # sha256 hexdigest of canonical_json(obj)
 
 class Recorder:
-    def __init__(self, out_dir: Path, run_id: str, manifest: dict[str, Any]) -> None
-        # creates out_dir/run_id/, writes run.json (manifest), opens ticks.ndjson
-    def write_tick(self, record: TickRecord) -> None   # one canonical-JSON line, flushed
+    def __init__(self, out_dir: Path, run_id: str, manifest: dict[str, Any], *,
+                 trace: bool = True, record_observations: bool = False) -> None
+        # creates out_dir/run_id/, writes run.json (manifest), opens ticks.ndjson,
+        # world.ndjson, trace.ndjson (when trace) and observations.ndjson (when
+        # record_observations)
+    def write_tick(self, record: TickRecord, world_state: dict | None = None) -> None
+        # one canonical-JSON line each to ticks.ndjson / world.ndjson, flushed
+    def write_trace(self, events: list[dict]) -> None        # no-op when trace=False
+    def write_observation(self, record: dict) -> None        # no-op unless enabled
+    def write_final_summary(self, final_scores, cost, extra: dict | None = None) -> None
+        # rewrites run.json with final_scores, cost and extra merged in
     def close(self) -> None                            # also a context manager
     @property
     def run_dir(self) -> Path
 
-def load_run(run_dir: Path) -> tuple[dict[str, Any], list[TickRecord]]
+def load_run(run_dir: Path) -> tuple[dict[str, Any], list[TickRecord], list[dict] | None]
+def load_trace(run_dir: Path) -> list[dict] | None         # None when trace.ndjson absent
+def load_observations(run_dir: Path) -> list[dict] | None  # None when not recorded
+def verify_run_files(run_dir: Path) -> list[str]
+    # problems (empty = consistent): run.json has the ticks_completed marker;
+    # ticks.ndjson and world.ndjson each hold exactly ticks_completed parseable lines;
+    # ticks are 0..n-1 consecutive; each world line's tick matches.
 ```
+
+Run directory files: `run.json` (manifest; finalized with `final_scores`, `cost`,
+`ticks_completed`, `end_reason`, `tick_accounting_version`, `protocol_version`,
+`run_format_version`), `ticks.ndjson`, `world.ndjson`, `trace.ndjson`, and optionally
+`observations.ndjson` — one line per (tick, agent):
+`{"tick", "agent_id", "role", "digest", "observation", "rendered"}`, where `rendered` is
+`Agent.input_record()` queried after `act` returns. A run directory is *finalized* iff
+`run.json` has `ticks_completed`; runs recorded before these markers lack it and still
+load (`load_trace` / `load_observations` return `None`).
 
 ### ledger.py
 
@@ -99,6 +126,10 @@ class DecisionHandler(ABC):
         # rejection reason, or None if valid
     @abstractmethod
     def apply(self, world: Any, params: BaseModel, tick: int, rng: random.Random) -> list[WorldEvent]
+    def authorize(self, world, params, actor: str) -> str | None      # default: None
+        # actor-aware check, run after validate with decision.agent_id
+    def apply_as(self, world, params, tick, rng, actor: str) -> list[WorldEvent]
+        # default: self.apply(world, params, tick, rng)
 
 class DecisionRegistry:
     def register(self, handler: DecisionHandler) -> None      # duplicate type ⇒ ValueError
@@ -106,10 +137,15 @@ class DecisionRegistry:
     def validate(self, world, decision: Decision, allowed: tuple[str, ...] | None
                  ) -> tuple[BaseModel | None, str | None]
         # Checks, in order: known decision_type; envelope (allowed=None means any);
-        # Params parse (pydantic errors become the reason); handler.validate.
+        # Params parse (pydantic errors become the reason); handler.validate;
+        # handler.authorize(world, params, decision.agent_id).
         # Returns (params, None) on success, (None, reason) on rejection.
+    def validate_staged(self, world, decision, allowed) -> tuple[params, reason, stage]
+        # same, plus the failing stage: "validate" | "authorize" | None
     def apply(self, world, decision: Decision, params: BaseModel, tick: int,
               rng: random.Random) -> list[WorldEvent]
+        # handler.apply_as(..., actor=decision.agent_id); resolver-granted decisions
+        # carry the requesting agent as agent_id, so they act as that agent
 ```
 
 ### roles.py
@@ -135,6 +171,12 @@ class Agent(ABC):
     def __init__(self, agent_id: str, role: str) -> None
     @abstractmethod
     async def act(self, observation: Observation) -> AgentResponse
+    def input_record(self) -> dict | None            # default None; what the agent was
+        # actually given (e.g. prompt hashes), for observations.ndjson
+    def pop_adapter_rejections(self) -> list[Rejection]   # default []
+        # output the agent's adapter had to skip during act; recorded in
+        # TickRecord.rejected, fed back via Observation.rejections, traced with
+        # stage "adapter"; agent_id is forced to the acting agent; no world effect
 
 class ScriptedAgent(Agent):
     # convenience base: subclass implements `act_sync(observation) -> AgentResponse`,
@@ -142,18 +184,89 @@ class ScriptedAgent(Agent):
     # (deterministic, stable tie-breaking).
 ```
 
+### routing.py — protocol versions and the addressing table
+
+Routing is a versioned policy (`Engine(..., protocol: ProtocolPolicy = CURRENT)`;
+CLI `aftershock run|verify|counterfactual --protocol {current,legacy}`):
+
+```python
+class Route(StrEnum): ARBITRATED; BROADCAST; DIRECT; BILATERAL
+@dataclass(frozen=True)
+class ProtocolPolicy:
+    version: str                 # PROTOCOL_LEGACY / PROTOCOL_CURRENT (versions.py)
+    typed_addressing: bool       # enforce the addressing table
+    bind_responses: bool         # a reply must come from the recipient, once, in its lifetime
+    sender_feedback: bool        # every outcome reaches its original sender exactly once
+    bilateral_ttl_ticks: int = 1 # response opportunities after delivery (>= 1)
+    validate_at_apply: bool = False  # re-validate each decision just before applying it
+LEGACY  = ProtocolPolicy("society-protocol/1", False, False, False)
+CURRENT = ProtocolPolicy("society-protocol/2", True, True, True, validate_at_apply=True)
+def policy_for(name_or_version: str) -> ProtocolPolicy
+def classify(policy, proposal, agent_ids) -> tuple[Route | None, str | None]
+```
+
+**LEGACY** reproduces the records of runs made before protocol v2 byte-for-byte:
+`recipient=None` + `INFO_SHARE` ⇒ broadcast; `recipient=None` + any other kind ⇒ arbiter
+(an unaddressed escalation is declined `kernel:default` "no arbiter configured"); any
+addressed proposal ⇒ bilateral, silently dropped if the recipient is unknown; any agent's
+reply counts (last one wins); a ruling reaches a sender only if it is recorded in the same
+tick the proposal was sent (so bilateral outcomes never reach their sender); all decisions
+are validated against the pre-apply world, then all accepted ones are applied.
+
+**CURRENT** addressing table:
+
+| kind | recipient None | recipient = known other agent |
+|---|---|---|
+| resource_request | ARBITRATED (resolver, same tick) | rejected: arbitrated, omit the recipient |
+| info_share | BROADCAST (every other agent next tick, auto-accepted `kernel:broadcast`) | DIRECT (that agent's inbox next tick, auto-accepted `kernel:direct`, no reply expected) |
+| escalation | rejected: recipient required | BILATERAL |
+| task_handoff | rejected: recipient required | BILATERAL |
+
+Also rejected: an unknown recipient, a self-addressed proposal, and a `proposal_id` that
+duplicates another proposal in the same tick or a still-pending bilateral. Each rejection is
+`ProposalRuling(accepted=False, decided_by="kernel:addressing", reason=...)`, recorded in
+the tick it was sent and delivered to the sender next tick. Reasons name the valid
+recipients (sorted, sender excluded), e.g. `escalation requires a recipient; valid
+recipients: commander, comms, fire`; `unknown recipient 'x'; valid recipients: ...`;
+`cannot address a proposal to yourself; valid recipients: ...`; `resource_request is
+arbitrated; omit the recipient`; `duplicate proposal_id 'p'`.
+
+**CURRENT bilateral lifecycle.** Sent at t ⇒ pending `{proposal, sent_tick,
+deliver_tick=t+1, last_response_tick=t+ttl}`, in the recipient's inbox at t+1 and again on
+each later tick up to `last_response_tick` while unanswered. A reply at tick u is valid iff
+the proposal is pending and deliverable at u, the responder is its recipient, and it is
+that responder's first reply. Anything else is refused with no effect on the proposal and
+fed back to the responder as `Rejection(decision_id=<proposal_id>, agent_id=<responder>,
+decision_type="proposal_response", reason=...)` (recorded in `TickRecord.rejected`, shown
+in `Observation.rejections`):
+
+- unknown id ⇒ `no proposal '<id>' is awaiting a response`
+- closed earlier ⇒ `proposal '<id>' was already resolved at tick N (answered|expired)`
+- wrong responder ⇒ `you are not the recipient of '<id>' (addressed to <recipient>)`
+- duplicate ⇒ `duplicate response to '<id>'`
+- reply to a broadcast/direct info_share ⇒ `proposal '<id>' does not take a response`
+
+A valid reply ⇒ handed to the resolver as `answered`; still unanswered at
+`last_response_tick` ⇒ `expired`. The kernel then guarantees exactly one ruling per
+proposal handed to the resolver: none returned ⇒ synthesized `kernel:unresolved` "resolver
+returned no ruling"; several ⇒ the first is kept and the rest are a `kernel.anomaly` trace
+event. Sender feedback is built from explicit `(sender, ruling)` pairs: an answered or
+expired bilateral sent at t and ruled at t+1 reaches its original sender at t+2, exactly
+once. `kernel:identity` rulings reach the agent that submitted the spoofed item.
+Acknowledgement confers no authority: with the default resolver an accepted and a
+timed-out handoff leave the world identical.
+
+**CURRENT validate-at-apply.** Decisions are processed in the same order (agent decisions
+by `(agent_id, decision_id)`, then resolver grants in returned order) as one interleaved
+pass: each is validated (including `authorize`) against the live world immediately before
+it is applied, so two individually valid but conflicting decisions cannot both take effect.
+The loser is recorded in `TickRecord.rejected` and fed back like any rejection; its trace
+stage is `"apply"` when it would have passed against the pre-apply world. Handlers' own
+apply-time guards remain as a second line of defence. (In the scripted Town this turns a
+few silently no-op'd auction grants — a `dispatch` of `repair_crew` that a same-tick
+`repair_road` already consumed — into visible rejections; world digests are unchanged.)
+
 ### negotiation.py
-
-Proposal routing rules (implemented by the engine, documented here; the Resolver is the
-extension point):
-
-- `recipient=<agent_id>` (**bilateral**): delivered to the recipient's inbox **next tick**.
-  The recipient answers with a `ProposalResponse`. Answered ⇒ handed to the resolver as
-  `answered`; still unanswered after one tick in the inbox ⇒ handed over as `expired`.
-- `recipient=None, kind=INFO_SHARE` (**broadcast**): delivered to every other agent's inbox
-  next tick; automatic accepted ruling, `decided_by="kernel:broadcast"`.
-- `recipient=None`, any other kind (**arbiter-routed**): handed to the resolver in the same
-  tick as `arbiter` — this is how contested-resource auctions work.
 
 ```python
 class Resolver(Protocol):
@@ -192,18 +305,30 @@ class Society(Protocol):
 class RunSummary:
     run_id: str; seed: int; ticks_run: int
     final_scores: dict[str, float]; cost: dict[str, Any]; run_dir: str
+    end_reason: str = "cap"      # "empty" | "cap" | "terminated"
 
 class Engine:
     def __init__(self, *, world, society: Society, agents: dict[str, Agent],
                  registry: DecisionRegistry, roles: dict[str, RoleSpec],
                  resolver: Resolver, recorder: Recorder, seed: int,
-                 max_ticks: int, agent_timeout_s: float = 30.0) -> None
+                 max_ticks: int, agent_timeout_s: float = 30.0,
+                 rejection_memory_ticks: int = 3, tick_listener=None,
+                 protocol: ProtocolPolicy = CURRENT) -> None
         # Boot validation (fail fast): every agent's role exists in roles; every
         # role's allowed_decisions exist in the registry; agent ids match
         # society.agent_ids().
     async def run(self) -> RunSummary
     async def step(self, tick: int) -> TickRecord
 ```
+
+**Tick accounting** (`TICK_ACCOUNTING_VERSION` 2): `RunSummary.ticks_run` is the number of
+completed steps — 0 for `max_ticks <= 0` (`end_reason="empty"`), N when the run stops at
+its cap of N (`"cap"`), k when `society.is_over` ends it after k steps (`"terminated"`).
+Version 1 reported `last_tick + 1`, one more than the ticks recorded when capped. The
+engine finalizes `run.json` with `ticks_completed`, `end_reason`,
+`tick_accounting_version`, `protocol_version` and `run_format_version`; summary dicts
+that carry `ticks_run` (bench cell summaries, observatory live/counterfactual/replay
+summaries) also carry `"tick_accounting_version": 2`.
 
 Tick pipeline (one `rng = rng_for(seed, "tick", tick)` threaded through in this order):
 
@@ -212,22 +337,52 @@ Tick pipeline (one `rng = rng_for(seed, "tick", tick)` threaded through in this 
    rejections, allowed_decisions=roles[role].allowed_decisions)` from the feedback buffers
    filled last tick. Record `digest(observation)` per agent.
 2. **ACT** — `asyncio.gather` over `agent.act(obs)` with `agent_timeout_s` per agent.
-   Timeout/exception ⇒ `AgentResponse(agent_id=..., error="timeout"|repr(exc))`.
+   Timeout/exception ⇒ `AgentResponse(agent_id=..., error="timeout"|repr(exc))`. Then, in
+   sorted order, `agent.input_record()` and `agent.pop_adapter_rejections()` are queried
+   (a hook that raises counts as nothing and emits a `kernel.anomaly` trace event).
    **Identity check:** decisions with `agent_id` ≠ the acting agent are rejected with
    reason `"identity mismatch"`; proposals/responses with mismatched `sender`/`responder`
    are dropped with a declined ruling. Duplicate `decision_id` within a tick ⇒ rejected.
-3. **RESOLVE** — route this tick's proposals per negotiation.py rules; pair last tick's
-   delivered bilaterals with this tick's responses; call
+3. **RESOLVE** — route this tick's proposals per the protocol policy (routing.py); pair
+   pending bilaterals with this tick's responses; call
    `resolver.resolve(world, tick, arbiter, answered, expired, rng)`.
 4. **VALIDATE** — agent decisions sorted by `(agent_id, decision_id)`, then resolver-granted
    decisions, through `registry.validate` (granted ones with `allowed=None`).
 5. **APPLY** — `registry.apply` for each accepted decision, in validation order,
-   accumulating `WorldEvent`s.
+   accumulating `WorldEvent`s. Under `validate_at_apply` (CURRENT) phases 4-5 are one
+   interleaved pass that re-validates each decision against the live world.
 6. **WORLD** — `society.scheduled_events(world, tick, rng)`.
 7. **SCORE** — `society.score(world, tick)`.
 8. **RECORD** — ledger from `response.usage`; write `TickRecord` with
-   `world_digest=digest(society.world_state(world))`; refill feedback buffers
-   (next-tick inboxes, rulings, rejections).
+   `world_digest=digest(society.world_state(world))`, the world line, the observation
+   records (if enabled) and the tick's trace events; then refill feedback buffers
+   (next-tick inboxes, rulings, rejections) per the protocol policy.
+
+### trace.py — the lifecycle trace
+
+`trace.ndjson` holds one event per line, deterministic and ordered:
+`{"id": "t0003-0012", "tick": 3, "seq": 12, "type": ..., "cause": [<earlier event ids>],
+...fields}` (`seq` restarts each tick). Types:
+
+- `agent.response` {agent, status: ok|silent|error, error_class?: timeout|exception|agent,
+  error?} — `silent` is an empty response with no error; `timeout`/`exception` are kernel
+  substitutions; `agent` is an error string the agent itself reported.
+- `proposal.submitted` {proposal_id, sender, recipient, kind, route}
+- `proposal.rejected` {proposal_id, sender, by, reason}
+- `proposal.delivered` {proposal_id, to, mode} — in the OBSERVE phase of the tick whose
+  observation contains it; cause = the submitted event
+- `reply.submitted` {proposal_id, responder, accept}; `reply.rejected` {proposal_id,
+  responder, reason}
+- `proposal.resolved` {proposal_id, accepted, decided_by, reason}; cause = submitted
+  (+ reply) events
+- `feedback.delivered` {kind: ruling|rejection, ref, to} — in the OBSERVE phase when the
+  ruling/rejection is in that agent's observation; cause = the resolved/rejected event
+- `decision.submitted` {decision_id, agent, decision_type}
+- `decision.rejected` {decision_id, agent, decision_type, stage: identity|duplicate|
+  validate|authorize|apply|adapter, reason}
+- `decision.applied` {decision_id, agent, decision_type, granted_by?, world_events}
+- `world.event` {event_id, kind, source: decision|scheduled}
+- `kernel.anomaly` {where, detail} — a raising agent hook, or extra/stray resolver rulings
 
 ## The town society
 
@@ -541,6 +696,9 @@ def aggregate(cells: list[dict]) -> dict
     # (omit for zero-cost arms); plus the per-seed paired table arm x seed -> lives_saved.
 def render_markdown(agg: dict) -> str   # RESULTS.md: headline table + paired table
 ```
+
+Cell summaries also carry `"tick_accounting_version"` next to `ticks_run` (absent ⇒ the
+old `last_tick + 1` value).
 
 CLI: `aftershock bench [--manifest PATH] [--arms a,b] [--seeds 1,2] [--ticks N]
 [--out DIR] [--fresh]` — flags override the manifest; prints the markdown tables and
