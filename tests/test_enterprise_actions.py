@@ -6,7 +6,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from enterprise_support import Planned, check, do, engine_for, step, wdigest, world
 
 from aftershock.enterprise import constants as C
 from aftershock.enterprise.actions import ROLE_DECISIONS
@@ -15,6 +14,7 @@ from aftershock.enterprise.scoring import classify, compute_scores, outcome_summ
 from aftershock.enterprise.society import world_step
 from aftershock.enterprise.state import COMPLETED, FAILED, IN_PROGRESS, OPEN, EnterpriseWorld
 from aftershock.kernel.protocol import AgentResponse, Decision
+from enterprise_support import Planned, check, do, engine_for, step, wdigest, world
 
 RESTORE = C.ITEM_RESTORE_PRIMARY
 VERIFY2 = C.ITEM_VERIFY_SECONDARY
