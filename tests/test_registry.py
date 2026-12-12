@@ -282,3 +282,69 @@ def test_envelope_rejection_reason_lists_envelope() -> None:
     assert reason is not None
     # The envelope listing should appear in the reason
     assert "add" in reason
+
+
+# ---------------------------------------------------------------------------
+# Actor-aware hooks: authorize / apply_as
+# ---------------------------------------------------------------------------
+
+
+class OwnedKeyHandler(AddHandler):
+    """Only the agent named 'owner' may add keys; apply_as records the actor."""
+
+    decision_type = "owned_add"
+
+    def __init__(self) -> None:
+        self.actors: list[str] = []
+
+    def authorize(self, world: Any, params: BaseModel, actor: str) -> str | None:
+        if actor != "owner":
+            return f"{actor} may not add keys"
+        return None
+
+    def apply_as(
+        self, world: Any, params: BaseModel, tick: int, rng: random.Random, actor: str
+    ) -> list[WorldEvent]:
+        self.actors.append(actor)
+        return self.apply(world, params, tick, rng)
+
+
+def test_authorize_rejects_with_reason_and_no_world_effect() -> None:
+    reg = make_registry(OwnedKeyHandler())
+    world: dict[str, Any] = {}
+    d = make_decision("owned_add", {"key": "x", "value": 1}, agent_id="intruder")
+    params, reason = reg.validate(world, d, allowed=None)
+    assert params is None
+    assert reason == "intruder may not add keys"
+    assert world == {}
+    assert reg.validate_staged(world, d, allowed=None)[2] == "authorize"
+
+
+def test_authorize_runs_after_handler_validate() -> None:
+    reg = make_registry(OwnedKeyHandler())
+    d = make_decision("owned_add", {"key": "x", "value": 1}, agent_id="intruder")
+    params, reason, stage = reg.validate_staged({"x": 0}, d, allowed=None)
+    assert params is None and stage == "validate"
+    assert reason == "key 'x' already exists"
+
+
+def test_apply_as_receives_actor() -> None:
+    handler = OwnedKeyHandler()
+    reg = make_registry(handler)
+    world: dict[str, Any] = {}
+    d = make_decision("owned_add", {"key": "x", "value": 1}, agent_id="owner")
+    params, reason = reg.validate(world, d, allowed=None)
+    assert reason is None and params is not None
+    reg.apply(world, d, params, tick=0, rng=random.Random(0))
+    assert handler.actors == ["owner"]
+    assert world == {"x": 1}
+
+
+def test_default_hooks_are_backwards_compatible() -> None:
+    reg = make_registry(AddHandler())
+    world: dict[str, Any] = {}
+    d = make_decision("add", {"key": "k", "value": 2}, agent_id="anyone")
+    params, reason = reg.validate(world, d, allowed=None)
+    assert reason is None and params is not None
+    assert reg.apply(world, d, params, tick=3, rng=random.Random(0))[0].kind == "added"
+    assert world == {"k": 2}

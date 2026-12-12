@@ -272,3 +272,49 @@ def test_world_sidecar_canonical_json():
         assert list(parsed.keys()) == sorted(parsed.keys())
         # state keys also sorted: "a" < "z"
         assert list(parsed["state"].keys()) == sorted(parsed["state"].keys())
+
+
+# ---------------------------------------------------------------------------
+# Trace / observation sidecars and the final-summary merge
+# ---------------------------------------------------------------------------
+
+
+def test_trace_sidecar_round_trip(tmp_path: Path) -> None:
+    from aftershock.kernel.recorder import load_trace
+
+    rec = Recorder(tmp_path, "t", {"seed": 1})
+    events = [
+        {"id": "t0000-0000", "tick": 0, "seq": 0, "type": "agent.response", "cause": []},
+        {"id": "t0000-0001", "tick": 0, "seq": 1, "type": "world.event",
+         "cause": ["t0000-0000"]},
+    ]
+    rec.write_trace(events)
+    rec.close()
+    assert load_trace(tmp_path / "t") == events
+    first = (tmp_path / "t" / "trace.ndjson").read_text().splitlines()[0]
+    assert first == canonical_json(events[0])
+
+
+def test_observation_sidecar_only_when_enabled(tmp_path: Path) -> None:
+    from aftershock.kernel.recorder import load_observations
+
+    off = Recorder(tmp_path, "off", {})
+    off.write_observation({"tick": 0})  # ignored
+    off.close()
+    assert load_observations(tmp_path / "off") is None
+
+    on = Recorder(tmp_path, "on", {}, record_observations=True)
+    on.write_observation({"tick": 0, "agent_id": "a"})
+    on.close()
+    assert load_observations(tmp_path / "on") == [{"tick": 0, "agent_id": "a"}]
+
+
+def test_write_final_summary_merges_extra(tmp_path: Path) -> None:
+    import json
+
+    rec = Recorder(tmp_path, "s", {"seed": 9})
+    rec.write_final_summary({"x": 1.0}, {"cost_usd": 0.0}, extra={"ticks_completed": 0})
+    rec.close()
+    manifest = json.loads((tmp_path / "s" / "run.json").read_text())
+    assert manifest == {"seed": 9, "final_scores": {"x": 1.0}, "cost": {"cost_usd": 0.0},
+                        "ticks_completed": 0}
