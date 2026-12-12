@@ -385,4 +385,6 @@ under amendment 5 were regenerated beside them and compared file by file):
   tick after the last eligible deadline (5,193 of 15,720 tick lines). With the
   recovery score fields set aside, the tick records of all 393 runs equal the
   earlier ones. The recorded `ticks.ndjson` hashes and the tick digests G6
-  compares change accordingly; the decision records do not.
+  compares change accordingly; the decision records do not. The manifest
+  `run.json` differs in every run, as it must: it carries the domain version,
+  the hash of the source code, the hash of `ticks.ndjson` and the final scores.

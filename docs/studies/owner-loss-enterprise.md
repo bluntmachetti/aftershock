@@ -343,4 +343,7 @@ file by file):
   the recovery score fields set aside, the tick records of all 270 runs equal
   the earlier ones. The recorded `ticks.ndjson` hashes change accordingly;
   nothing else in a row does, apart from the two new fields and the count of
-  compared summary values.
+  compared summary values. The manifest `run.json` differs in every run, as it
+  must: it carries the domain version, the hash of the source code, the hash of
+  `ticks.ndjson` and the final scores. It is not one of the hashed evidence
+  files.
