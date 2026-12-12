@@ -1,0 +1,277 @@
+"""The domain runner, exercised with a tiny domain that has nothing to do with Town."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, ClassVar
+
+import pytest
+from pydantic import BaseModel
+
+from aftershock.domains import DomainSetup, MetricSpec, domain_ids, get_domain, register_domain
+from aftershock.kernel.agents import ScriptedAgent
+from aftershock.kernel.negotiation import DefaultResolver
+from aftershock.kernel.protocol import AgentResponse, Decision, Observation, WorldEvent
+from aftershock.kernel.registry import DecisionHandler, DecisionRegistry
+from aftershock.kernel.roles import RoleSpec
+from aftershock.runner import MANIFEST_VERSION, default_run_id, run_domain
+
+
+class _World:
+    def __init__(self, target: int) -> None:
+        self.count = 0
+        self.target = target
+        self.events = 0
+
+
+class _IncrementParams(BaseModel):
+    by: int = 1
+
+
+class _Increment(DecisionHandler):
+    decision_type: ClassVar[str] = "increment"
+    Params: ClassVar[type[BaseModel]] = _IncrementParams
+
+    def validate(self, world: Any, params: BaseModel) -> str | None:
+        return None if params.by > 0 else "by must be positive"
+
+    def authorize(self, world: Any, params: BaseModel, actor: str) -> str | None:
+        return None if actor == "counter" else f"{actor} may not increment"
+
+    def apply(
+        self, world: Any, params: BaseModel, tick: int, rng: random.Random
+    ) -> list[WorldEvent]:
+        world.count += params.by
+        world.events += 1
+        return [
+            WorldEvent(
+                event_id=f"e{world.events}", tick=tick, kind="count.incremented",
+                payload={"count": world.count},
+            )
+        ]
+
+
+class _Counter(ScriptedAgent):
+    def act_sync(self, observation: Observation) -> AgentResponse:
+        return AgentResponse(
+            agent_id=self.agent_id,
+            decisions=(
+                Decision(
+                    decision_id=f"{self.agent_id}-t{observation.tick}-0",
+                    agent_id=self.agent_id,
+                    decision_type="increment",
+                    params={"by": 1},
+                ),
+            ),
+        )
+
+
+class _Society:
+    def agent_ids(self) -> tuple[str, ...]:
+        return ("counter", "watcher")
+
+    def role_of(self, agent_id: str) -> str:
+        return agent_id
+
+    def build_view(self, world: _World, agent_id: str, tick: int) -> dict[str, Any]:
+        return {"tick": tick, "count": world.count}
+
+    def scheduled_events(self, world: _World, tick: int, rng: Any) -> list[WorldEvent]:
+        return []
+
+    def score(self, world: _World, tick: int) -> dict[str, float]:
+        return {"count": float(world.count)}
+
+    def is_over(self, world: _World, tick: int) -> bool:
+        return world.count >= world.target
+
+    def world_state(self, world: _World) -> dict[str, Any]:
+        return {"count": world.count}
+
+
+class _CounterDomain:
+    id = "counter-test"
+    version = "1"
+
+    def scenarios(self) -> tuple[str, ...]:
+        return ("short", "long")
+
+    def controllers(self) -> tuple[str, ...]:
+        return ("scripted",)
+
+    def validate(self, *, scenario: str, controller: str, options: dict[str, Any]) -> None:
+        if scenario not in self.scenarios():
+            raise ValueError(f"unknown scenario {scenario!r}; valid: {list(self.scenarios())}")
+        if controller not in self.controllers():
+            raise ValueError(f"unknown controller {controller!r}")
+        unknown = set(options) - {"label"}
+        if unknown:
+            raise ValueError(f"unknown options: {sorted(unknown)}")
+
+    def build(self, *, scenario, controller, seed, provider=None, options=None) -> DomainSetup:
+        world = _World(target=3 if scenario == "short" else 1000)
+        registry = DecisionRegistry()
+        registry.register(_Increment())
+        roles = {
+            "counter": RoleSpec(
+                name="counter", model="none", system_prompt="", allowed_decisions=("increment",)
+            ),
+            "watcher": RoleSpec(
+                name="watcher", model="none", system_prompt="", allowed_decisions=()
+            ),
+        }
+
+        def prepare(run_dir: Path) -> dict[str, Any]:
+            path = run_dir / "fixture.json"
+            path.write_text(json.dumps({"target": world.target}), encoding="utf-8")
+            return {"evidence": {"fixture_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}}
+
+        def finalize(run_dir: Path) -> dict[str, Any]:
+            lines = (run_dir / "ticks.ndjson").read_text(encoding="utf-8").splitlines()
+            (run_dir / "receipts.ndjson").write_text(f"{len(lines)}\n", encoding="utf-8")
+            return {"evidence": {"receipts_count": len(lines)}}
+
+        class _Watcher(ScriptedAgent):
+            def act_sync(self, observation: Observation) -> AgentResponse:
+                return AgentResponse(agent_id=self.agent_id)
+
+        return DomainSetup(
+            world=world,
+            society=_Society(),
+            agents={
+                "counter": _Counter("counter", "counter"),
+                "watcher": _Watcher("watcher", "watcher"),
+            },
+            registry=registry,
+            roles=roles,
+            resolver=DefaultResolver(),
+            manifest={"fixture_version": 7},
+            prepare=prepare,
+            finalize=finalize,
+        )
+
+    def metrics(self) -> tuple[MetricSpec, ...]:
+        return (MetricSpec("count", "increments", "higher", "times incremented", primary=True),)
+
+    def render_observation(self, observation: Observation) -> str:
+        return f"count={observation.view['count']}"
+
+    def presentation(self) -> dict[str, Any]:
+        return {"title": "Counter", "primary_metric": "count"}
+
+
+@pytest.fixture(autouse=True)
+def _registered() -> None:
+    register_domain(_CounterDomain())
+
+
+def test_registry_lists_and_resolves_domains() -> None:
+    assert "counter-test" in domain_ids()
+    assert get_domain("counter-test").id == "counter-test"
+    with pytest.raises(ValueError, match="unknown domain"):
+        get_domain("atlantis")
+
+
+def test_metric_direction_is_validated() -> None:
+    with pytest.raises(ValueError, match="direction"):
+        MetricSpec("x", "u", "sideways")
+
+
+def test_run_writes_a_self_describing_manifest(tmp_path: Path) -> None:
+    result = run_domain(domain="counter-test", seed=5, ticks=10, out_dir=tmp_path,
+                        options={"label": "a"})
+    assert result.run_dir == tmp_path / default_run_id("counter-test", "short", "scripted", 5)
+    manifest = json.loads((result.run_dir / "run.json").read_text())
+    assert manifest == result.manifest
+    assert manifest["manifest_version"] == MANIFEST_VERSION
+    assert manifest["domain"] == {"id": "counter-test", "version": "1"}
+    assert (manifest["scenario_id"], manifest["controller"]) == ("short", "scripted")
+    assert manifest["options"] == {"label": "a"}
+    assert manifest["protocol_version"] == "society-protocol/2"
+    assert manifest["roster"] == {"counter": "counter", "watcher": "watcher"}
+    assert manifest["metrics"] == [{
+        "name": "count", "unit": "increments", "direction": "higher",
+        "description": "times incremented", "primary": True,
+    }]
+    assert manifest["presentation"]["title"] == "Counter"
+    assert manifest["fixture_version"] == 7
+    assert manifest["final_scores"] == {"count": 3.0}
+    # The society ended the run after 3 of 10 ticks; accounting says so.
+    assert (manifest["ticks"], manifest["ticks_completed"], manifest["end_reason"]) == (
+        10, 3, "terminated",
+    )
+    assert result.summary.ticks_run == 3
+    assert result.problems == []
+
+
+def test_prepare_evidence_is_frozen_before_tick_zero_and_finalize_is_merged(
+    tmp_path: Path,
+) -> None:
+    result = run_domain(domain="counter-test", seed=5, ticks=10, out_dir=tmp_path)
+    evidence = result.manifest["evidence"]
+    fixture = result.run_dir / "fixture.json"
+    assert evidence["fixture_sha256"] == hashlib.sha256(fixture.read_bytes()).hexdigest()
+    assert evidence["receipts_count"] == 3  # both hooks contributed to one block
+    files = result.manifest["files"]
+    assert set(files) == {
+        "fixture.json", "receipts.ndjson", "ticks.ndjson", "trace.ndjson", "world.ndjson",
+    }
+    for name, sha in files.items():
+        assert sha == hashlib.sha256((result.run_dir / name).read_bytes()).hexdigest()
+
+
+def test_existing_run_is_not_overwritten_unless_asked(tmp_path: Path) -> None:
+    first = run_domain(domain="counter-test", seed=5, ticks=10, out_dir=tmp_path)
+    before = (first.run_dir / "ticks.ndjson").read_bytes()
+    with pytest.raises(FileExistsError, match="already holds a run"):
+        run_domain(domain="counter-test", seed=5, ticks=2, out_dir=tmp_path)
+    assert (first.run_dir / "ticks.ndjson").read_bytes() == before
+    again = run_domain(domain="counter-test", seed=5, ticks=2, out_dir=tmp_path, overwrite=True)
+    assert again.summary.ticks_run == 2 and again.manifest["end_reason"] == "cap"
+
+
+def test_invalid_requests_fail_before_anything_is_written(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="unknown scenario"):
+        run_domain(domain="counter-test", scenario="nope", seed=1, ticks=3, out_dir=tmp_path)
+    with pytest.raises(ValueError, match="unknown options"):
+        run_domain(domain="counter-test", seed=1, ticks=3, out_dir=tmp_path, options={"x": 1})
+    with pytest.raises(ValueError, match="JSON-serialisable"):
+        run_domain(domain="counter-test", seed=1, ticks=3, out_dir=tmp_path,
+                   options={"label": object()})
+    with pytest.raises(ValueError, match="unknown protocol"):
+        run_domain(domain="counter-test", seed=1, ticks=3, out_dir=tmp_path, protocol="v9")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_runs_are_byte_reproducible(tmp_path: Path) -> None:
+    a = run_domain(domain="counter-test", scenario="long", seed=9, ticks=6, out_dir=tmp_path / "a")
+    b = run_domain(domain="counter-test", scenario="long", seed=9, ticks=6, out_dir=tmp_path / "b")
+    assert a.manifest == b.manifest
+    for name in a.manifest["files"]:
+        assert (a.run_dir / name).read_bytes() == (b.run_dir / name).read_bytes()
+    assert (a.run_dir / "run.json").read_bytes() == (b.run_dir / "run.json").read_bytes()
+
+
+def test_world_advances_once_per_tick_in_a_non_town_domain(tmp_path: Path) -> None:
+    result = run_domain(domain="counter-test", seed=5, ticks=10, out_dir=tmp_path)
+    lines = (result.run_dir / "world.ndjson").read_text().splitlines()
+    assert [json.loads(line)["state"]["count"] for line in lines] == [1, 2, 3]
+
+
+def test_runner_and_domain_boundary_do_not_import_town() -> None:
+    """The shared path must stay free of the disaster domain (checked in a clean process)."""
+    code = (
+        "import sys, aftershock.runner, aftershock.domains, aftershock.ownership, "
+        "aftershock.interventions; "
+        "bad = sorted(m for m in sys.modules if m.startswith('aftershock.town')); "
+        "print(','.join(bad))"
+    )
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip() == ""

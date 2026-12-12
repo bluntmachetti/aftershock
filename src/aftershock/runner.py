@@ -1,0 +1,171 @@
+"""Run one simulation of any registered domain and write its run directory.
+
+This is the only place that turns a :class:`aftershock.domains.Domain` into a
+recorded run. It knows nothing about a particular domain: no arm names, no
+mission kinds, no order queues. The manifest it writes (``run.json``) is
+self-describing — which domain and version, which scenario and controller set,
+which protocol, which metrics the scores mean and which way is better — so a
+viewer or verifier can open a run without assuming a domain.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from aftershock.domains import DEFAULT_DOMAIN, get_domain
+from aftershock.kernel.engine import Engine, RunSummary
+from aftershock.kernel.protocol import TickRecord
+from aftershock.kernel.recorder import Recorder, canonical_json, verify_run_files
+from aftershock.kernel.routing import policy_for
+from aftershock.kernel.versions import RUN_FORMAT_VERSION
+
+MANIFEST_VERSION = 2
+
+# Keys the runner owns in run.json. A domain's manifest block may not overwrite them.
+RESERVED_MANIFEST_KEYS = frozenset({
+    "manifest_version", "run_id", "seed", "ticks", "domain", "scenario_id", "controller",
+    "options", "protocol_version", "run_format_version", "metrics", "presentation",
+    "roster", "final_scores", "cost", "ticks_completed", "end_reason",
+    "tick_accounting_version", "files",
+})
+
+
+@dataclass
+class DomainRun:
+    summary: RunSummary
+    manifest: dict[str, Any]
+    run_dir: Path
+    problems: list[str] = field(default_factory=list)  # run-file consistency problems
+
+
+def file_sha256(path: Path) -> str:
+    """SHA-256 of a file's bytes."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def default_run_id(domain: str, scenario: str, controller: str, seed: int) -> str:
+    return f"{domain}-{scenario}-{controller}-seed{seed}"
+
+
+def _merge(manifest: dict[str, Any], extra: dict[str, Any] | None, source: str) -> None:
+    """Merge a domain-supplied block into the manifest (one level deep for dicts)."""
+    if not extra:
+        return
+    clash = RESERVED_MANIFEST_KEYS & set(extra)
+    if clash:
+        raise ValueError(f"{source} may not set reserved manifest keys: {sorted(clash)}")
+    for key in sorted(extra):
+        value = extra[key]
+        if isinstance(value, dict) and isinstance(manifest.get(key), dict):
+            manifest[key] = {**manifest[key], **value}
+        else:
+            manifest[key] = value
+
+
+def run_domain(
+    *,
+    seed: int,
+    ticks: int,
+    out_dir: Path,
+    domain: str = DEFAULT_DOMAIN,
+    scenario: str | None = None,
+    controller: str | None = None,
+    options: dict[str, Any] | None = None,
+    run_id: str | None = None,
+    protocol: str = "current",
+    provider: Any | None = None,
+    record_observations: bool = False,
+    agent_timeout_s: float | None = None,
+    overwrite: bool = False,
+    tick_listener: Callable[[TickRecord, dict[str, Any]], None] | None = None,
+) -> DomainRun:
+    """Build and run one (domain, scenario, controller, seed) cell.
+
+    Refuses to write into a directory that already holds a run unless
+    ``overwrite`` is set, so recorded evidence is never replaced by accident.
+    ``options`` must be JSON-serialisable; it is recorded verbatim in the manifest,
+    so it must never carry a secret.
+    """
+    dom = get_domain(domain)
+    scenario = scenario if scenario is not None else dom.scenarios()[0]
+    controller = controller if controller is not None else dom.controllers()[0]
+    options = dict(options or {})
+    try:
+        options = json.loads(json.dumps(options, sort_keys=True))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"run options must be JSON-serialisable: {exc}") from exc
+    dom.validate(scenario=scenario, controller=controller, options=options)
+    policy = policy_for(protocol)
+
+    run_id = run_id or default_run_id(dom.id, scenario, controller, seed)
+    run_dir = out_dir / run_id
+    if (run_dir / "run.json").exists() and not overwrite:
+        raise FileExistsError(
+            f"{run_dir} already holds a run; choose another run id or pass overwrite"
+        )
+
+    setup = dom.build(
+        scenario=scenario, controller=controller, seed=seed, provider=provider,
+        options=options,
+    )
+    manifest: dict[str, Any] = {
+        "manifest_version": MANIFEST_VERSION,
+        "run_id": run_id,
+        "seed": seed,
+        "ticks": ticks,
+        "domain": {"id": dom.id, "version": dom.version},
+        "scenario_id": scenario,
+        "controller": controller,
+        "options": options,
+        "protocol_version": policy.version,
+        "run_format_version": RUN_FORMAT_VERSION,
+        "metrics": [m.to_dict() for m in dom.metrics()],
+        "presentation": dom.presentation(),
+        "roster": {aid: setup.society.role_of(aid) for aid in sorted(setup.agents)},
+    }
+    _merge(manifest, setup.manifest, "the domain manifest")
+
+    # Evidence that must predate every action is frozen before tick 0 and its
+    # digest goes into the manifest the recorder writes first.
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if setup.prepare is not None:
+        _merge(manifest, setup.prepare(run_dir), "the domain prepare hook")
+
+    recorder = Recorder(out_dir, run_id, manifest, record_observations=record_observations)
+    engine = Engine(
+        world=setup.world,
+        society=setup.society,
+        agents=setup.agents,
+        registry=setup.registry,
+        roles=setup.roles,
+        resolver=setup.resolver,
+        recorder=recorder,
+        seed=seed,
+        max_ticks=ticks,
+        agent_timeout_s=(
+            agent_timeout_s if agent_timeout_s is not None else setup.default_timeout_s
+        ),
+        tick_listener=tick_listener,
+        protocol=policy,
+    )
+    summary = asyncio.run(engine.run())
+
+    manifest_path = run_dir / "run.json"
+    final: dict[str, Any] = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if setup.finalize is not None:
+        _merge(final, setup.finalize(run_dir), "the domain finalize hook")
+    final["files"] = {
+        path.name: file_sha256(path)
+        for path in sorted(run_dir.iterdir())
+        if path.is_file() and path.name != "run.json"
+    }
+    manifest_path.write_text(canonical_json(final), encoding="utf-8")
+    return DomainRun(
+        summary=summary, manifest=final, run_dir=run_dir, problems=verify_run_files(run_dir)
+    )
