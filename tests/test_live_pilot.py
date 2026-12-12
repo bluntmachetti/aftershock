@@ -301,15 +301,85 @@ def test_live_pilot_stops_when_the_abort_file_appears(monkeypatch, tmp_path):
     assert not (out / "runs" / CELLS[2]).exists()
 
 
-def test_live_pilot_refuses_to_overwrite_an_existing_run(monkeypatch, tmp_path):
+def _tree(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*"))
+            if p.is_file()}
+
+
+def test_a_second_pilot_into_the_same_directory_changes_nothing(monkeypatch, tmp_path, capsys):
+    """The first pilot's summary and runs are its record; a retry must not touch them."""
     fake = PolicyAwareFake(["peer", "peer"])
-    _use_fake(monkeypatch, fake)
+    built = _use_fake(monkeypatch, fake)
     out = tmp_path / "pilot"
     args = ("--out", str(out), "--live", "--max-usd", "1", "--max-calls", "300",
             "--arms", "D")
     assert _cli(monkeypatch, *args) == 0
-    assert _cli(monkeypatch, *args) == 1
-    assert "already holds a run" in _pilot(out)["stopped"]
+    first = _tree(out)
+    summary = _pilot(out)
+    assert summary["completed_cells"] == 1 and summary["budget"]["calls"] == 80
+    capsys.readouterr()
+
+    assert _cli(monkeypatch, *args) == 2
+    assert _tree(out) == first  # pilot.json and every run file, byte for byte
+    assert len(fake.calls) == 80 and built == [45.0]  # no call, and no provider built
+    err = capsys.readouterr().err
+    assert "already holds a pilot summary" in err and "already holds a run" in err
+
+
+def test_run_live_itself_refuses_an_occupied_destination(monkeypatch, tmp_path):
+    """The same guard when the live path is entered directly, not through the command."""
+    out = tmp_path / "pilot"
+    args, plan, pre = _planned(out)
+    first = reference_probe_provider("peer")
+    monkeypatch.setattr(live_pilot, "PROVIDER_FACTORY", lambda _timeout: first)
+    assert live_pilot.run_live(plan, pre, args) == live_pilot.EXIT_OK
+    before = _tree(out)
+    assert len(first.calls) == 80
+
+    def never(_timeout: float) -> None:
+        raise AssertionError("no provider may be built for a refused destination")
+
+    monkeypatch.setattr(live_pilot, "PROVIDER_FACTORY", never)
+    assert live_pilot.run_live(plan, pre, args) == live_pilot.EXIT_REFUSED
+    assert _tree(out) == before
+
+
+def test_an_existing_run_of_a_later_cell_refuses_the_whole_pilot(monkeypatch, tmp_path, capsys):
+    """Cell three's directory is taken: found before cell one costs anything."""
+    out = tmp_path / "pilot"
+    taken = out / "runs" / CELLS[2]
+    taken.mkdir(parents=True)
+    (taken / "run.json").write_text('{"note": "an earlier run"}', encoding="utf-8")
+    before = _tree(out)
+    fake = PolicyAwareFake(["auto_timeout", "commander", "peer"])
+    built = _use_fake(monkeypatch, fake)
+    assert _cli(monkeypatch, "--out", str(out), "--live", "--max-usd", "1",
+                "--max-calls", "300") == 2
+    assert fake.calls == [] and built == []
+    assert _tree(out) == before
+    assert not (out / "pilot.json").exists()
+    assert not (out / "runs" / CELLS[0]).exists()
+    assert CELLS[2] in capsys.readouterr().err
+
+
+def test_a_dry_run_says_the_destination_is_taken(monkeypatch, tmp_path, capsys):
+    out = tmp_path / "pilot"
+    out.mkdir()
+    (out / "pilot.json").write_text("{}", encoding="utf-8")
+    assert _cli(monkeypatch, "--out", str(out), "--max-usd", "1", "--max-calls", "300") == 0
+    text = capsys.readouterr().out
+    assert "--live would be refused" in text and "already holds a pilot summary" in text
+    assert (out / "pilot.json").read_text(encoding="utf-8") == "{}"
+
+
+@pytest.mark.parametrize("argv", [["--arms", "D,D"], ["--seeds", "11,11"],
+                                  ["--arms", "B,C,B"]])
+def test_a_plan_that_names_a_cell_twice_is_refused(monkeypatch, capsys, tmp_path, argv):
+    out = tmp_path / "pilot"
+    assert _cli(monkeypatch, "--out", str(out), "--live", "--max-usd", "1",
+                "--max-calls", "900", *argv) == 2
+    assert "more than once" in capsys.readouterr().err
+    assert not out.exists()
 
 
 def test_live_pilot_stops_when_a_call_fails_and_charges_its_reservation(monkeypatch, tmp_path):

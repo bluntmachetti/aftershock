@@ -107,7 +107,14 @@ uv run aftershock live-pilot --out runs/live-pilot --live --max-usd 0.50 --max-c
 - the worst-case cost is at most `--max-usd` (a `--max-calls` below the worst-case call count
   bounds the cost too: at most that many calls at the most expensive chosen model's worst case);
 - the offline preflight passes, and the largest probe prompt's bound plus the output cap fits
-  `--max-tokens-per-call`.
+  `--max-tokens-per-call`;
+- the output directory is free: no `pilot.json`, and no run directory or diagnostics file for
+  any planned cell, the last cell as much as the first. A pilot never writes into a directory
+  that holds an earlier pilot's record. Running the same command twice leaves the first
+  pilot's summary and runs exactly as they were and makes no call; choose another `--out`.
+
+A plan that names a cell twice (`--arms D,D`, `--seeds 11,11`) is refused as invalid arguments:
+two cells with one id would share a run directory.
 
 Only then is the real provider built, with the API key read from the environment by the provider
 itself and one request per call (no retries). Every call goes through a budget that sends one

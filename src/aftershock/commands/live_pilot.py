@@ -19,7 +19,12 @@ the output price, which is also what a call with unknown usage is charged.
 
 With ``--live`` it refuses (exit 2) unless ``--max-usd`` and ``--max-calls`` are
 given, every chosen model has a known price, the worst-case cost fits ``--max-usd``
-(a lower ``--max-calls`` may bound it), and the preflight passes. Only then is the
+(a lower ``--max-calls`` may bound it), the preflight passes, and the output
+directory is free: it holds no ``pilot.json`` and no run directory or diagnostics
+file of any planned cell, the last as much as the first. A pilot never writes into a
+directory that holds an earlier pilot's record, so a retry leaves that record as it
+was, byte for byte, and costs no call. A plan that names a cell twice is refused
+too. Only then is the
 real provider built, wrapped in a :class:`~aftershock.llm.budget.BudgetedProvider`,
 and the cells run one by one. A cell is accepted only on evidence:
 
@@ -193,6 +198,12 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
                 "run_id": f"{args.scenario}-{arm}-owner-silent-seed{seed}",
                 "scenario": args.scenario, "arm": arm, "seed": seed, "options": options,
             })
+    run_ids = [cell["run_id"] for cell in cells]
+    repeated = sorted({run_id for run_id in run_ids if run_ids.count(run_id) > 1})
+    if repeated:
+        # Two cells with one id would share a run directory and a row in the summary.
+        raise ValueError(f"the plan names a cell more than once: {', '.join(repeated)}; "
+                         "give each arm and each seed once")
     ticks = study.HORIZON
     per_call = {
         m: worst_case_call_usd(m, args.max_tokens_per_call,
@@ -296,9 +307,36 @@ def run_preflight(plan: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def live_refusals(plan: dict[str, Any], pre: dict[str, Any]) -> list[str]:
-    """Every reason the live pilot must not run (empty when it may)."""
+def destination_conflicts(plan: dict[str, Any], out: Path) -> list[str]:
+    """What already in ``out`` a live pilot of ``plan`` would overwrite or run into.
+
+    Every planned cell is looked at, not only the first: a pilot that would stop at
+    its third cell must not spend the first two finding out. Reads the directory,
+    writes nothing.
+    """
+    conflicts: list[str] = []
+    if (out / "pilot.json").exists():
+        conflicts.append(f"{out / 'pilot.json'} already holds a pilot summary")
+    for cell in plan["cells"]:
+        run_dir = out / "runs" / cell["run_id"]
+        if run_dir.exists():
+            conflicts.append(f"{run_dir} already holds a run")
+        kept = out / DIAGNOSTICS_DIR / f"{cell['run_id']}.verifier.json"
+        if kept.exists():
+            conflicts.append(f"{kept} already holds a verifier report")
+    return conflicts
+
+
+def live_refusals(plan: dict[str, Any], pre: dict[str, Any],
+                  out: Path | None = None) -> list[str]:
+    """Every reason the live pilot must not run (empty when it may).
+
+    With ``out``, a destination that already holds a pilot's record is one of them.
+    """
     reasons: list[str] = []
+    if out is not None:
+        reasons.extend(f"{conflict}; choose another --out"
+                       for conflict in destination_conflicts(plan, out))
     if plan["max_usd"] is None or plan["max_calls"] is None:
         reasons.append("no explicit budget: --max-usd and --max-calls are both required")
     if plan["max_usd"] is not None and not plan["max_usd"] > 0:
@@ -487,6 +525,13 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
 
     out = Path(args.out)
     runs_dir = out / "runs"
+    # Checked here as well as by the command: before a provider exists, before any
+    # call, and before anything is written. An earlier pilot's record is not ours.
+    conflicts = destination_conflicts(plan, out)
+    if conflicts:
+        for conflict in conflicts:
+            print(f"live-pilot: refused: {conflict}; choose another --out", file=sys.stderr)
+        return EXIT_REFUSED
     abort_file = _abort_file(args)
     budgeted = BudgetedProvider(
         PROVIDER_FACTORY(args.timeout_s),
@@ -565,6 +610,11 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
             status = EXIT_STOPPED
             break
         except FileExistsError as exc:
+            # The directory was free when the pilot started and is not now: something
+            # else wrote there meanwhile. Nothing of it is touched.
+            row.update(status="refused", accepted=False, reason=str(exc),
+                       provider_calls=budgeted.calls - calls_before, problems=["DESTINATION"])
+            pilot["cells"].append(row)
             pilot["stopped"] = f"{cell['run_id']}: {exc}"
             status = EXIT_STOPPED
             break
@@ -689,7 +739,7 @@ def cmd_live_pilot(args: argparse.Namespace) -> int:
         return EXIT_REFUSED
     pre = run_preflight(plan)
     print_plan(plan, pre, _abort_file(args))
-    refusals = live_refusals(plan, pre)
+    refusals = live_refusals(plan, pre, Path(args.out))
     if not args.live:
         print("dry run: no model was called and nothing was written to the output directory.")
         if refusals:
