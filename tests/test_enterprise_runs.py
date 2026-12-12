@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -26,14 +27,14 @@ from enterprise_support import Planned, engine_for, step
 SEEDS = (11, 23, 37)
 REPORT_SEEDS = (11, 23, 37, 42, 57, 73)
 RESTORE = C.ITEM_RESTORE_PRIMARY
+# The cached runs of this module, shared by its tests; removed when the process ends.
+_RUNS = tempfile.TemporaryDirectory(prefix="enterprise-test-")
 
 
 @cache
 def _run(scenario: str, controller: str, seed: int, options_json: str = "{}",
          observe: bool = False) -> tuple[dict[str, Any], Path]:
-    import tempfile
-
-    out = Path(tempfile.mkdtemp(prefix="enterprise-test-"))
+    out = Path(tempfile.mkdtemp(dir=_RUNS.name))
     result = run_domain(domain="enterprise", scenario=scenario, controller=controller,
                         seed=seed, ticks=40, out_dir=out, options=json.loads(options_json),
                         record_observations=observe)
