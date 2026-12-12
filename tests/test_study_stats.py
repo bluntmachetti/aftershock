@@ -21,12 +21,25 @@ STUDIES = Path(__file__).resolve().parents[1] / "src" / "aftershock" / "studies"
 BOUNDARY = [-0.472727, -0.571429, -0.412698, -0.416667, -0.491525, -0.586207]
 
 
+def _added_left_to_right(values: tuple[float, ...]) -> float:
+    """Plain accumulation: what ``sum()`` did before Python 3.12, on every version."""
+    total = 0.0
+    for value in values:
+        total += value
+    return total
+
+
 def test_mean_does_not_depend_on_the_order_of_its_inputs() -> None:
     results = {stats.mean(list(order), 6) for order in itertools.permutations(BOUNDARY)}
     assert len(results) == 1
-    # naive summation, by contrast, gives two different answers for the same numbers
-    naive = {round(sum(order) / len(order), 6) for order in itertools.permutations(BOUNDARY)}
-    assert len(naive) == 2
+    # plain accumulation, by contrast, gives two different answers for the same
+    # numbers (the built-in sum() is not used here: its behaviour is the thing
+    # that differs between Python versions)
+    plain = {
+        round(_added_left_to_right(order) / len(order), 6)
+        for order in itertools.permutations(BOUNDARY)
+    }
+    assert plain == {-0.491875, -0.491876}
 
 
 def test_mean_value_is_pinned() -> None:
