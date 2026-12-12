@@ -513,13 +513,14 @@ _WITHHELD_PATH = "[path withheld]"
 #   - a Windows path with a drive (``C:\x``, ``C:/x``) or a server (``\\server\share``).
 # A slash that follows a word character or a percent sign ("orders/tick", "3/4",
 # "and/or", "50%/tick") is not a path.
-# Every part does a bounded amount of work at each position, so a long unbroken token
-# costs time in proportion to its length (the scheme is looked for in the 16 characters
-# before "://", not in the whole token).
+# A long unbroken token costs time in proportion to its length: the scheme is looked
+# for in the 16 characters before "://", not in the whole token, and a home or variable
+# name of any length is read once, from a place the pattern can start at only once
+# (the character before it must not be one the name itself could hold).
 _PATH_END = r"[^\s'\":,;<>)\]}]"
 _PATH_OR_URL_RE = re.compile(
     r"[A-Za-z][A-Za-z0-9+.-]{0,15}://[^\s'\"<>)\]}]+"
-    rf"|(?<![\w./~%$}}\\-])(?:~[\w.-]{{0,64}}|\.{{1,2}}|\$\{{?[A-Za-z_]\w{{0,63}}\}}?)?"
+    rf"|(?<![\w./~%$}}\\-])(?:~[\w.-]*|\.{{1,2}}|\$\{{?[A-Za-z_]\w*\}}?)?"
     rf"/+(?:(?!/){_PATH_END})+(?:/{_PATH_END}*)*"
     r"|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s'\"<>)\]}]+"
     r"|(?<!\\)\\\\[^\s\\'\"<>)\]}]+(?:\\[^\s'\"<>)\]}]*)*"

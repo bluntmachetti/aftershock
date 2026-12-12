@@ -408,7 +408,9 @@ def test_paths_of_one_segment_and_keys_are_withheld_and_ordinary_text_is_not() -
     for path in ("//server/share", "//server/share/x.txt", "~bob/notes/x", "~/notes",
                  "../secret/key.pem", "./local/file", "C:/Users/me/k.txt",
                  "C:\\Users\\me\\k.txt", "\\\\server\\share\\f.txt", "file:///etc/passwd",
-                 "/a", "$HOME/secret/key.pem", "${TMPDIR}/x"):
+                 "/a", "$HOME/secret/key.pem", "${TMPDIR}/x",
+                 "$" + "A" * 65 + "/secret", "${" + "B" * 300 + "}/x",
+                 "~" + "u" * 300 + "/notes"):
         assert web._withhold(path) == marker, path
         assert web._withhold(f"see {path} now") == f"see {marker} now", path
         assert web._withhold(f"key=({path})") == f"key=({marker})", path
@@ -460,7 +462,9 @@ def test_withholding_takes_time_in_proportion_to_the_text() -> None:
     marker = web._WITHHELD_PATH
     size = 2_000_000
     for text in ("a" * size, "a." * (size // 2), "/" * size, "a:/" * (size // 3),
-                 "~/" * (size // 2), "x-" * (size // 2)):
+                 "~/" * (size // 2), "x-" * (size // 2), "$" + "a" * size, "~" + "a" * size,
+                 "$a" * (size // 2), " ~a.a-" * (size // 6), "${a" * (size // 3),
+                 "\\" * size, "./" * (size // 2)):
         started = time.perf_counter()
         web._withhold(text)
         assert time.perf_counter() - started < 10, text[:6]

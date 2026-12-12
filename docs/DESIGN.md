@@ -1087,7 +1087,8 @@ the whole of a value: replacing a word wherever it occurs would damage the recor
 nothing. Path- and URL-like text is replaced in every string value: anything with a scheme;
 absolute paths of one segment or more, including `//server/share`; paths from a home
 directory (`~/x`, `~name/x`), from the current one (`./x`, `../x`) or from a variable
-(`$HOME/x`); Windows paths with a
+(`$HOME/x`, `${TMP}/x`; a name of any length that starts with a letter or underscore, so
+`$5/order` is not one); Windows paths with a
 drive, with either slash, or with a server (`\\server\share`). A slash after a word
 character (`orders/tick`, `3/4`) is not a path. Keys are part of a record's shape: path- and
 URL-like text is replaced in them too, an error text never is, and two keys that would be
