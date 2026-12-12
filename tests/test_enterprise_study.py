@@ -211,6 +211,38 @@ def test_g0_catches_a_run_made_under_other_conditions(subset: dict) -> None:
     assert "G0" in _failed(rows)
 
 
+@pytest.mark.parametrize("field,value", [
+    ("classes_sha256", None), ("classes_sha256", "f" * 63), ("prefix_digests", [None] * 3),
+    ("prefix_digests", ["", "", ""]), ("files", {}), ("ticks", None), ("validity", {}),
+    ("verifier", {"evidence_findings": None, "summary_mismatches": None,
+                  "obligation_mismatches": None}),
+    ("ownership_changes", None), ("ownership_changes", [{"mechanism": None, "tick": 5}]),
+    ("takeover_tick", "5"), ("file_problems", None), ("endpoint", None), ("endpoint", 1.5),
+    ("prohibited", None), ("success", -1), ("eligible_orders", "55"),
+])
+def test_g0_fails_a_row_whose_evidence_is_not_in_measured_form(subset: dict, field: str,
+                                                              value: object) -> None:
+    """Two missing digests are equal and a missing list is empty: with every row's
+    evidence blanked the comparisons would all agree. Such a row is not a measured run."""
+    rows = _rows(subset)
+    for row in rows:
+        row[field] = copy.deepcopy(value)
+    gates = study.check_gates(rows, _cells())
+    assert all(not info["passed"] for info in gates.values()), field
+    assert f"`{field}` is not in the form a measured run records" in gates["G0"]["failures"][0]
+    rows = _rows(subset)
+    rows[0][field] = copy.deepcopy(value)
+    assert "G0" in _failed(rows)
+
+
+def test_measured_rows_are_in_measured_form(subset: dict) -> None:
+    for row in _rows(subset):
+        assert study.form_failures(row) == [], row["run_id"]
+    assert study.is_digest("a" * 64) and study.is_digest("0f" * 8, 16)
+    for bad in (None, "", "A" * 64, "g" * 64, "a" * 63, 5, ["a" * 64]):
+        assert not study.is_digest(bad)
+
+
 def test_made_with_is_read_from_the_manifest(tmp_path: Path) -> None:
     run = run_domain(domain="enterprise", scenario="integrity-shared", controller="reference",
                      seed=11, ticks=6, out_dir=tmp_path, run_id="r",

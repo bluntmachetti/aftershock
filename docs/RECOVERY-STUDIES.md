@@ -370,8 +370,11 @@ runs must be exactly the planned ones, each made with exactly the options of its
 cell as its own manifest records them, including the playbook version and its
 handling where the study varies them (gate G0, evaluated first; if it fails no
 other gate is evaluated). Every gate states how many checks it made, and a gate
-that made none has failed. The playbook study's decision gate (G6) requires one
-decision record per tick of every run before it compares any. The Town study
+that made none has failed. Every value a gate compares must be in the form a
+measured run records it: two missing digests are not two equal runs. The playbook
+study's decision gate (G6) requires one well-formed decision record per tick of
+every run, and that two runs' decision records agree exactly when their tick
+records do. The Town study
 evaluates its gates over the planned seeds and arms, so a missing run is an
 error rather than a pass, lists every check it made, and fails any gate that
 made none.

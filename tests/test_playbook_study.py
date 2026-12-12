@@ -296,7 +296,8 @@ def test_g2_catches_an_absent_run_that_is_not_neutral(subset: dict) -> None:
     rows = _rows(subset)
     _row(rows, "base-owner-silent-changed-absent-trust-seed42")[
         "ticks_digest_except_observations"] = "f" * 64
-    assert _failed(subset, rows) == {"G2"}
+    # ... which G6 also sees: tick records that differ where the decisions agree
+    assert _failed(subset, rows) == {"G2", "G6"}
     rows = _rows(subset)
     _row(rows, "long-responding-stable-absent-check-seed11")["files"]["world.ndjson"] = "e" * 64
     assert _failed(subset, rows) == {"G2"}
@@ -347,15 +348,87 @@ def test_g6_does_not_pass_without_the_decisions(subset: dict) -> None:
     assert _failed(subset, rows) == {"G6"}
 
 
+@pytest.mark.parametrize("placeholder", [None, "", "0" * 15, "Z" * 16, 7, "0" * 16])
+def test_g6_does_not_pass_on_placeholder_decision_records(subset: dict,
+                                                          placeholder: object) -> None:
+    """One entry per tick is not evidence if the entries are not the decisions.
+
+    Malformed entries (the reviewer's `[None] * ticks`, empty strings) fail outright.
+    Well-formed but invented ones (the last case) fail because they agree across runs
+    whose tick records differ.
+    """
+    rows = _rows(subset)
+    for row in rows:
+        if row["group"] == "main":
+            row["decision_trace"] = [placeholder] * row["ticks"]
+            row["ic_route_approvals"] = []
+    gates = _gates(subset, rows)
+    assert {g for g, info in gates.items() if not info["passed"]} == {"G6"}
+    if placeholder == "0" * 16:
+        assert any("decision records agree but the tick records differ" in failure
+                   for failure in gates["G6"]["failures"])
+    else:
+        assert "not the digest of a tick's decisions" in gates["G6"]["failures"][0]
+
+
+def test_g6_holds_the_decision_records_against_the_tick_records(subset: dict) -> None:
+    # decisions said to differ where the recorded ticks are identical
+    rows = _rows(subset)
+    a = _row(rows, "base-responding-changed-absent-check-seed11")
+    b = _row(rows, "base-responding-changed-current-check-seed11")
+    assert a["decision_trace"] == b["decision_trace"]
+    assert a["ticks_digest_except_observations"] == b["ticks_digest_except_observations"]
+    b["decision_trace"][3] = "f" * 16
+    gates = _gates(subset, rows)
+    assert not gates["G6"]["passed"]
+    assert any("decision records differ but the tick records agree" in failure
+               for failure in gates["G6"]["failures"])
+    # malformed approvals, or no digest of the tick records to compare against
+    for field, value in (("ic_route_approvals", [[0]]), ("ic_route_approvals", [["0", "manual"]]),
+                         ("ic_route_approvals", [[400, "manual"]]), ("ic_route_approvals", None),
+                         ("ticks_digest_except_observations", None),
+                         ("ticks_digest_except_observations", "")):
+        rows = _rows(subset)
+        _row(rows, "long-owner-silent-stable-current-check-seed42")[field] = value
+        assert "G6" in _failed(subset, rows), (field, value)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("classes_sha256", None), ("prefix_digests", [None, None, None]), ("prefix_digests", None),
+    ("files", {}), ("files", None), ("ticks", 0), ("ticks", True), ("validity", None),
+    ("verifier", {}), ("ownership_changes", None), ("file_problems", None),
+])
+def test_g0_fails_a_row_whose_evidence_is_not_in_measured_form(subset: dict, field: str,
+                                                              value: object) -> None:
+    """Blanked values agree with each other; a row holding them is not a measured run."""
+    rows = _rows(subset)
+    for row in rows:
+        row[field] = copy.deepcopy(value)
+    gates = _gates(subset, rows)
+    assert all(not info["passed"] for info in gates.values())
+    assert f"`{field}` is not in the form a measured run records" in gates["G0"]["failures"][0]
+    # one such row is enough
+    rows = _rows(subset)
+    rows[0][field] = copy.deepcopy(value)
+    assert "G0" in _failed(subset, rows)
+
+
 def test_g2_does_not_pass_on_two_missing_digests(subset: dict) -> None:
     rows = _rows(subset)
     for run_id in ("base-responding-changed-absent-check-seed11",
                    "g2-base-responding-changed-no-option-seed11"):
         row = _row(rows, run_id)
         row["ticks_digest_except_observations"] = None
-        del row["files"]["world.ndjson"]
-    failed = _gates(subset, rows)
-    assert failed["G2"]["passed"] is False and len(failed["G2"]["failures"]) >= 2
+    gates = _gates(subset, rows)
+    assert gates["G0"]["passed"] is True
+    assert gates["G2"]["passed"] is False
+    assert "tick records differ" in gates["G2"]["failures"][0]
+    # a missing file hash is caught earlier still: the row is not a measured run
+    for run_id in ("base-responding-changed-absent-check-seed11",
+                   "g2-base-responding-changed-no-option-seed11"):
+        del _row(rows, run_id)["files"]["world.ndjson"]
+    gates = _gates(subset, rows)
+    assert gates["G0"]["passed"] is False and gates["G2"]["passed"] is False
 
 
 def test_g6_catches_decisions_that_diverge_before_the_approval_rule(subset: dict) -> None:

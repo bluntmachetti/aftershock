@@ -257,3 +257,21 @@ recorded value of every run is unchanged. Only the shape of `made_with` changed
 (`options` in place of two named fields). The recorded bundle was regenerated
 and is marked study version 4.
 
+**4. Blanked evidence agrees with nothing — 2026-12-12, after a second
+follow-up.** What was known: every result as recorded under amendment 3. Nothing
+in the design or the analysis changed, and the recorded result file is unchanged,
+byte for byte.
+
+The gates compare digests for equality and read lists for emptiness. Two missing
+digests are equal and a missing list is empty, so rows with those values blanked
+would have agreed with each other. G0 now also requires every value the gates
+read to be in the form a measured run records it: file hashes, the outcome-class
+digest and the pre-loss tick digests as 64-character digests; ownership changes,
+validity and verifier findings as the lists and records `measure` writes; the
+tick count positive. A row that is not in that form fails G0, and with it every
+other gate.
+
+**Effect on the recorded results.** None: all 270 runs were re-run and the
+result file is identical to the recorded one (study version 4). Only the
+explanatory sentence in the rendered report changed.
+

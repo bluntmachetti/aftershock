@@ -294,6 +294,75 @@ def required_options(arm: str, silence: list[dict[str, Any]] | None) -> dict[str
     return options
 
 
+_HEX_DIGITS = frozenset("0123456789abcdef")
+# The files every run of this domain writes; ``observations.ndjson`` only when asked.
+REQUIRED_FILES = tuple(name for name in EVIDENCE_FILES if name != "observations.ndjson")
+
+
+# The verified outcome counts every row carries.
+OUTCOME_COUNTS = ("eligible_orders", "success", "prohibited", "duplicates", "late", "backlog",
+                  "held", "unassessed")
+
+
+def is_digest(value: Any, length: int = 64) -> bool:
+    """True for a lower-case hexadecimal digest of ``length`` characters."""
+    return isinstance(value, str) and len(value) == length and _HEX_DIGITS.issuperset(value)
+
+
+def is_count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def form_failures(row: dict[str, Any]) -> list[str]:
+    """Values the gates read that are not in the form a measured run records them.
+
+    The gates compare digests and lists for equality and read lists for emptiness.
+    Two missing digests are equal and a missing list is empty, so a row with its
+    evidence blanked would agree with anything: each such value must first be what
+    ``measure`` writes (a digest, a list of the right records), or the row is not a
+    measured run.
+    """
+    bad: list[str] = []
+    if not (is_count(row.get("ticks")) and row["ticks"] > 0):
+        bad.append("ticks")
+    files = row.get("files")
+    if (not isinstance(files, dict) or not all(is_digest(files.get(n)) for n in REQUIRED_FILES)
+            or not all(name in EVIDENCE_FILES and is_digest(value)
+                       for name, value in files.items())):
+        bad.append("files")
+    if not is_digest(row.get("classes_sha256")):
+        bad.append("classes_sha256")
+    prefix = row.get("prefix_digests")
+    if not isinstance(prefix, list) or not all(is_digest(d) for d in prefix):
+        bad.append("prefix_digests")
+    changes = row.get("ownership_changes")
+    if not isinstance(changes, list) or not all(
+            isinstance(c, dict) and isinstance(c.get("mechanism"), str)
+            and is_count(c.get("tick")) for c in changes):
+        bad.append("ownership_changes")
+    for name in ("takeover_tick", "replacement_first_work_tick"):
+        if name not in row or not (row[name] is None or is_count(row[name])):
+            bad.append(name)
+    validity = row.get("validity")
+    if (not isinstance(validity, dict) or not isinstance(validity.get("verdict"), str)
+            or not isinstance(validity.get("problems"), list)):
+        bad.append("validity")
+    verifier = row.get("verifier")
+    if not isinstance(verifier, dict) or not all(
+            isinstance(verifier.get(name), list)
+            for name in ("evidence_findings", "summary_mismatches", "obligation_mismatches")):
+        bad.append("verifier")
+    if not isinstance(row.get("file_problems"), list):
+        bad.append("file_problems")
+    endpoint = row.get("endpoint")
+    if (isinstance(endpoint, bool) or not isinstance(endpoint, int | float)
+            or not 0 <= endpoint <= 1):
+        bad.append("endpoint")
+    bad += [name for name in OUTCOME_COUNTS if not is_count(row.get(name))]
+    return [f"{row.get('run_id')}: `{name}` is not in the form a measured run records"
+            for name in bad]
+
+
 def condition_failures(row: dict[str, Any], expected: dict[str, Any]) -> list[str]:
     """Why a run was not made under the conditions its cell names (empty when it was)."""
     got = row.get("made_with")
@@ -437,6 +506,7 @@ def check_gates(rows: list[dict[str, Any]],
                 "scenario": row.get("scenario"), "seed": row.get("seed"),
                 "options": required_options(row["arm"], row.get("silence")),
             })
+        failures["G0"] += form_failures(row)
     checked["G0"] = len(cells)
     if failures["G0"]:
         for gate in GATE_NAMES:
@@ -727,8 +797,9 @@ def render_markdown(result: dict[str, Any]) -> str:
     lines += ["", "G0 holds the measured runs to the planned design: every planned run "
                   "measured once, nothing else measured, and each run's own manifest "
                   "recording the scenario, the seed and exactly the options of its cell "
-                  "(ownership policy, silences, nothing more). A gate that made no check "
-                  "has not passed."]
+                  "(ownership policy, silences, nothing more), and every value the gates "
+                  "compare in the form a measured run records it (a missing digest "
+                  "agrees with nothing). A gate that made no check has not passed."]
     if result["analysis"] is None:
         lines += ["", "**A validity gate failed. Outcomes are not tabulated; the affected "
                       "runs are invalid until the cause is fixed.**"]

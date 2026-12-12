@@ -325,6 +325,32 @@ def required_options(row: dict[str, Any]) -> dict[str, Any]:
     return options
 
 
+def decision_evidence_problem(row: dict[str, Any]) -> str | None:
+    """Why a run's decision evidence cannot be compared (None when it can).
+
+    One record per recorded tick, each the 16-character digest ``measure`` writes;
+    approvals as ``[tick, route]``; and the digest of the tick records they are
+    checked against.
+    """
+    ticks = row.get("ticks")
+    trace = row.get("decision_trace")
+    recorded = len(trace) if isinstance(trace, list) else 0
+    if recorded == 0 or recorded != ticks:
+        return (f"{recorded} decision records for {ticks} ticks; the comparison needs "
+                "one per tick")
+    if not all(ent.is_digest(entry, 16) for entry in trace):
+        return "a decision record is not the digest of a tick's decisions"
+    approvals = row.get("ic_route_approvals")
+    if not isinstance(approvals, list) or not all(
+            isinstance(entry, list) and len(entry) == 2 and ent.is_count(entry[0])
+            and entry[0] < ticks and isinstance(entry[1], str) and entry[1]
+            for entry in approvals):
+        return "the route approvals are not a list of [tick, route]"
+    if not ent.is_digest(row.get("ticks_digest_except_observations")):
+        return "no digest of the tick records to hold the decision records against"
+    return None
+
+
 def _first_trace_difference(a: list[str], b: list[str]) -> int | None:
     for tick, (x, y) in enumerate(zip(a, b, strict=False)):
         if x != y:
@@ -349,6 +375,7 @@ def check_gates(rows: list[dict[str, Any]],
             "scenario": row.get("scenario"), "seed": row.get("seed"),
             "options": required_options(row),
         })
+        failures["G0"] += ent.form_failures(row)
     checked["G0"] = len(cells)
     if failures["G0"]:
         for gate in GATE_NAMES:
@@ -442,20 +469,35 @@ def check_gates(rows: list[dict[str, Any]],
     # The comparison needs the decisions themselves: one record per tick of each run.
     # Without them two runs "agree" only because there is nothing to compare.
     groups: dict[tuple[str, int, str], list[dict[str, Any]]] = {}
+    unusable: set[str] = set()
     for row in rows:
         if row["group"] == "main":
             groups.setdefault((row["scenario"], row["seed"], row["block"]), []).append(row)
             checked["G6"] += 1
-            recorded = len(row.get("decision_trace") or [])
-            if recorded == 0 or recorded != row.get("ticks"):
-                failures["G6"].append(
-                    f"{row['run_id']}: {recorded} decision records for {row.get('ticks')} "
-                    "ticks; the comparison needs one per tick")
+            problem = decision_evidence_problem(row)
+            if problem:
+                unusable.add(row["run_id"])
+                failures["G6"].append(f"{row['run_id']}: {problem}")
     for key in sorted(groups):
         group_rows = sorted(groups[key], key=lambda r: r["run_id"])
         for i, a in enumerate(group_rows):
             for b in group_rows[i + 1:]:
                 checked["G6"] += 1
+                if a["run_id"] in unusable or b["run_id"] in unusable:
+                    continue  # already failed above; there is nothing sound to compare
+                # Same fixture, same silences: two runs of a group can differ only
+                # through what the seats decided. Decision records that agree while the
+                # tick records differ (or the reverse) are not the records of these runs.
+                same_decisions = a["decision_trace"] == b["decision_trace"]
+                same_records = (a["ticks_digest_except_observations"]
+                                == b["ticks_digest_except_observations"])
+                if same_decisions != same_records:
+                    failures["G6"].append(
+                        f"{a['run_id']} vs {b['run_id']}: decision records "
+                        f"{'agree' if same_decisions else 'differ'} but the tick records "
+                        f"{'agree' if same_records else 'differ'} (outside observation "
+                        "digests)")
+                    continue
                 first_decision = _first_trace_difference(a["decision_trace"], b["decision_trace"])
                 if first_decision is None:
                     continue
@@ -1013,9 +1055,11 @@ def render_markdown(result: dict[str, Any]) -> str:
                   "the planned design: every planned run measured once, nothing else "
                   "measured, and each run's own manifest recording the scenario, the seed "
                   "and exactly the options of its cell (ownership policy, silences, "
-                  "playbook version and handling, nothing more). G6 first requires one "
-                  "decision record per tick of every run it compares. A gate that made no "
-                  "check has not passed."]
+                  "playbook version and handling, nothing more), and every value the gates "
+                  "compare in the form a measured run records it. G6 first requires one "
+                  "well-formed decision record per tick of every run it compares, and "
+                  "that two runs' decision records agree exactly when their tick records "
+                  "do. A gate that made no check has not passed."]
     if result["analysis"] is None:
         lines += ["", "**A validity gate failed. Outcomes, predictions and the revision cycle "
                       "are not reported; the affected runs are invalid until the cause is "

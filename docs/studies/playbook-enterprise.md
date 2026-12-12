@@ -313,3 +313,34 @@ log are identical, and every previously recorded value of every run is
 unchanged. Only the shape of `made_with` changed. The recorded bundle was
 regenerated and is marked study version 4.
 
+**5. Decision records must be the decisions — 2026-12-12, after a second
+follow-up.** What was known: every result as recorded under amendment 4. Nothing
+in the design, the predictions or the analysis changed, and the recorded result
+file is unchanged, byte for byte.
+
+Amendment 4 required one decision record per tick. The follow-up showed that
+placeholders satisfied it: forty nulls, or forty empty strings, are forty
+entries, and identical placeholders in every run never diverge.
+
+1. **Form.** G6 requires each decision record to be the 16-character digest
+   `measure` writes, each route approval to be a `[tick, route]` pair within the
+   run, and the run to carry the digest of its tick records. G0 requires every
+   other value the gates compare to be in measured form (owner-loss amendment 4).
+2. **Consistency with the hashed tick records.** Two runs of one group share a
+   fixture and a block, so they can differ only through what the seats decided.
+   G6 now requires, for every pair it compares, that the decision records agree
+   exactly when the tick records agree (outside observation digests, the same
+   digest G2 uses). Invented records that agree across runs whose ticks differ
+   fail; so do records that differ where the ticks are identical. In the
+   recorded study the two agree on all 720 pairs: 336 identical in both, 384
+   different in both.
+
+What this does not do: a gate reads the rows the study measured in the same
+process. A row forged consistently in every field is beyond any gate;
+`--compare` regenerates every run from the code.
+
+**Effect on the recorded results.** None: all 393 runs were re-run and the
+result file and the registry log are identical to the recorded ones (study
+version 4, G6 still 1008 checks). Only the explanatory sentence in the rendered
+report changed.
+
