@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -198,25 +199,34 @@ def _price(prices: tuple[float, float], prompt: int, completion: int) -> float:
     return (prompt * prices[0] + completion * prices[1]) / 1_000_000
 
 
+# No call uses a billion tokens. A count above this is not a statement of cost.
+_MOST_TOKENS_A_REPLY_CAN_REPORT = 1_000_000_000
+
+
 def _positive_int(value: Any) -> bool:
-    return not isinstance(value, bool) and isinstance(value, int) and value > 0
+    return (not isinstance(value, bool) and isinstance(value, int)
+            and 0 < value <= _MOST_TOKENS_A_REPLY_CAN_REPORT)
 
 
 def reported_usage(result: Any) -> tuple[int, int] | None:
     """(prompt tokens, completion tokens) when a reply states what it cost; else None.
 
-    Both figures must be there, as positive integers. A reply that states only one of
-    them, a zero, a negative number or anything that is not an integer has not told
-    us its cost: a provider fills a missing figure with zero, and a call that was
+    Both figures must be there, as positive integers no larger than a reply could
+    use. A reply that states only one of them, a zero, a negative number, a number
+    too large to be a token count or anything that is not an integer has not told us
+    its cost: a provider fills a missing figure with zero, and a call that was
     answered used at least one token each way. Such a call is charged as unknown.
-    Reading the figures never raises.
+    Reading the figures never raises, whatever the reply object does.
     """
-    usage = getattr(result, "usage", None)
-    prompt = getattr(usage, "prompt_tokens", None)
-    completion = getattr(usage, "completion_tokens", None)
-    if not _positive_int(prompt) or not _positive_int(completion):
+    try:
+        usage = getattr(result, "usage", None)
+        prompt = getattr(usage, "prompt_tokens", None)
+        completion = getattr(usage, "completion_tokens", None)
+        if not _positive_int(prompt) or not _positive_int(completion):
+            return None
+        return prompt, completion
+    except Exception:  # noqa: BLE001 — a reply that cannot be read has stated no cost
         return None
-    return prompt, completion
 
 
 class BudgetedProvider:
@@ -349,12 +359,20 @@ class BudgetedProvider:
                 except BaseException:
                     self._book_unknown(model, reservation)
                     raise
+                # From here the call has been sent and must be charged, whatever the
+                # reply holds: nothing below may leave it unbooked.
                 usage = reported_usage(result)
-                if usage is None:
+                cost = None
+                if usage is not None:
+                    try:
+                        cost = _price(prices, *usage)
+                    except (ArithmeticError, TypeError, ValueError):
+                        cost = None
+                if usage is None or cost is None or not math.isfinite(cost) or cost < 0:
                     self._book_unknown(model, reservation)
                 else:
                     prompt, completion = usage
-                    self._book(model, prices, prompt, completion)
+                    self._book(model, cost, prompt, completion)
                     if (prompt > input_bound or completion > output_cap
                             or prompt + completion > self.max_tokens_per_call):
                         self._stop(STOP_BOUND)
@@ -404,11 +422,10 @@ class BudgetedProvider:
             "calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "usd": 0.0,
             "calls_without_usage": 0})
 
-    def _book(self, model: str, prices: tuple[float, float], prompt: int, completion: int
-              ) -> None:
-        # Priced from this wrapper's own table, so the budget never depends on how
-        # the wrapped provider prices (or fails to price) a call.
-        cost = _price(prices, prompt, completion)
+    def _book(self, model: str, cost: float, prompt: int, completion: int) -> None:
+        # ``cost`` is priced from this wrapper's own table, so the budget never depends
+        # on how the wrapped provider prices (or fails to price) a call. It is worked
+        # out, and checked to be a finite amount, before anything is booked here.
         self.prompt_tokens += prompt
         self.completion_tokens += completion
         self.spent_usd += cost

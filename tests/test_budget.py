@@ -399,6 +399,11 @@ class StatedUsage:
     (40.0, 12.0),      # not whole numbers
     (True, 12),        # a boolean is not a count
     (40, -1),
+    (10**400, 1),      # too large to price: once an OverflowError, two calls, nothing booked
+    (1, 10**400),
+    (10**12, 10**12),  # no reply uses a trillion tokens
+    (float("nan"), 12),
+    (float("inf"), 12),
 ])
 def test_partial_or_malformed_usage_is_charged_in_full_and_stops(prompt, completion) -> None:
     """A reply that has not stated both figures has not told us what it cost.
@@ -426,10 +431,73 @@ def test_reported_usage_needs_both_figures_as_positive_integers() -> None:
                                                      completion_tokens=completion))
 
     assert reported_usage(reply(40, 12)) == (40, 12)
+    assert reported_usage(reply(10**9, 1)) == (10**9, 1)   # the largest count believed
+
+    class Raises:
+        @property
+        def usage(self) -> object:
+            raise RuntimeError("reading this reply fails")
+
+    class RaisesInside:
+        @property
+        def prompt_tokens(self) -> int:
+            raise OverflowError("no")
+
+        completion_tokens = 3
+
     for bad in (reply(40, 0), reply(0, 12), reply("40", 12), reply(40, None),
-                reply(4.0, 12), reply(True, 12), reply(-4, 12),
-                SimpleNamespace(usage=None), SimpleNamespace(), object()):
+                reply(4.0, 12), reply(True, 12), reply(-4, 12), reply(10**9 + 1, 12),
+                reply(12, 10**400), SimpleNamespace(usage=None), SimpleNamespace(), object(),
+                Raises(), SimpleNamespace(usage=RaisesInside())):
         assert reported_usage(bad) is None
+
+
+def test_a_reply_that_cannot_be_read_or_priced_is_still_charged_and_stops() -> None:
+    """Once a call has been sent, nothing in the reply can leave it unbooked."""
+
+    class Unreadable:
+        text = "{}"
+        tool_calls = None
+
+        @property
+        def usage(self) -> object:
+            raise RuntimeError("reading this reply fails")
+
+    class Returns:
+        calls = 0
+
+        def __init__(self, reply: object) -> None:
+            self.reply = reply
+
+        async def chat(self, **_: object) -> object:
+            self.calls += 1
+            return self.reply
+
+    reservation = (SMALL_BOUND * 1.0 + 300 * 2.0) / 1_000_000
+    for reply in (Unreadable(), None, 7, "text"):
+        inner = Returns(reply)
+        p = wrapped(inner, Budget(50, 1.0, None), max_output_tokens=300)  # type: ignore[arg-type]
+        call(p)
+        report = p.report()
+        assert report["usd"] == pytest.approx(reservation), reply
+        assert report["stopped"] == STOP_UNKNOWN_USAGE
+        with pytest.raises(BudgetExceeded):
+            call(p)
+        assert inner.calls == 1
+
+
+def test_usage_far_over_the_bound_is_booked_as_stated_and_stops() -> None:
+    """A believable count that breaks the bound is booked at what it says."""
+    inner = StatedUsage(10**9, 10**9)
+    p = wrapped(inner, Budget(50, 1.0, None), max_output_tokens=300)  # type: ignore[arg-type]
+    call(p)
+    report = p.report()
+    assert report["usd"] == pytest.approx((10**9 * 1.0 + 10**9 * 2.0) / 1_000_000)
+    assert report["calls_without_usage"] == 0
+    assert report["stopped"] is not None
+    with pytest.raises(BudgetExceeded):
+        call(p)
+    assert inner.calls == 1
 
 
 def test_a_budget_shared_by_two_event_loops_never_has_two_calls_in_flight() -> None:

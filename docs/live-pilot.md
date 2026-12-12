@@ -81,9 +81,11 @@ message.
   `--max-usd`.
 - **Unknown usage is charged in full.** A call that fails, times out or is cancelled, or whose
   reply does not state both its prompt and its reply token count as positive whole numbers
-  (missing, only one of the two, zero, negative or malformed), is charged its full reservation.
+  (missing, only one of the two, zero, negative, malformed, larger than a billion tokens, or
+  in a reply that cannot be read or priced at all), is charged its full reservation.
   The report counts such calls and the dollars assumed for them separately
-  (`calls_without_usage`, `usd_assumed_for_unknown_usage`), and spending stops.
+  (`calls_without_usage`, `usd_assumed_for_unknown_usage`), and spending stops. Once a call
+  has been sent, nothing in its reply can leave it unbooked.
 - **Residual.** If an endpoint ignores the output cap, or the byte rule does not hold, a call can
   still report more tokens than its bound. It is booked at what it reported and spending stops;
   with one call in flight, the spend can exceed `--max-usd` by at most that one call's excess
