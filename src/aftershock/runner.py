@@ -27,6 +27,7 @@ from aftershock.kernel.protocol import TickRecord
 from aftershock.kernel.recorder import Recorder, canonical_json, verify_run_files
 from aftershock.kernel.routing import policy_for
 from aftershock.kernel.versions import RUN_FORMAT_VERSION
+from aftershock.validity import controller_config_problems, recorded_controllers
 
 MANIFEST_VERSION = 2
 
@@ -37,6 +38,10 @@ RESERVED_MANIFEST_KEYS = frozenset({
     "roster", "final_scores", "cost", "ticks_completed", "end_reason",
     "tick_accounting_version", "files", "replicate", "config_fingerprint", "effective_config",
 })
+
+
+class ControllerMismatch(ValueError):
+    """The seats a run was built with are not the controllers its manifest declares."""
 
 
 @dataclass
@@ -104,6 +109,14 @@ def run_domain(
     its world (used to play recorded decisions back through the same world, rules
     and evidence hooks); the manifest and fingerprint then describe the replacement
     controllers. ``manifest_extra`` adds caller-owned, non-reserved manifest blocks.
+
+    A manifest that declares ``intended_controllers`` (seat -> ``{"kind", "model"}``
+    and optionally ``"prompt_sha256"``) is a claim about the seats, so it is held to
+    the seats that were actually built, after ``agent_factory``: if a declared seat
+    is missing, of another kind, on another model or on another prompt, the run is
+    refused with :class:`ControllerMismatch` before tick 0 and nothing is written.
+    What the seats then *do* is checked from the recorded run by
+    :func:`aftershock.validity.assess_run`.
     """
     dom = get_domain(domain)
     scenario = scenario if scenario is not None else dom.scenarios()[0]
@@ -167,6 +180,16 @@ def run_domain(
     }
     _merge(manifest, setup.manifest, "the domain manifest")
     _merge(manifest, manifest_extra, "manifest_extra")
+    intended = manifest.get("intended_controllers")
+    if intended is not None:
+        if not isinstance(intended, dict):
+            raise ValueError("intended_controllers must map each seat to its intent")
+        differing = controller_config_problems(intended, recorded_controllers(manifest))
+        if differing:
+            raise ControllerMismatch(
+                "the seats built for this run are not the declared controllers: "
+                + "; ".join(f"{seat}: {detail}" for seat, detail in differing)
+            )
 
     # Evidence that must predate every action is frozen before tick 0 and its
     # digest goes into the manifest the recorder writes first.

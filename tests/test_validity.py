@@ -14,6 +14,10 @@ import pytest
 from pydantic import BaseModel
 
 from aftershock.commands import preflight as preflight_cmd
+from aftershock.enterprise import constants as ent
+from aftershock.enterprise_llm import seat_factory
+from aftershock.enterprise_llm.probe import reference_probe_provider
+from aftershock.fingerprint import describe_agent
 from aftershock.interventions import Silence, SilencedAgent
 from aftershock.kernel.agents import Agent
 from aftershock.kernel.engine import Engine
@@ -34,7 +38,7 @@ from aftershock.kernel.roles import RoleSpec
 from aftershock.kernel.routing import CURRENT, LEGACY, ProtocolPolicy
 from aftershock.llm.agent import LLMAgent
 from aftershock.llm.provider import MockProvider
-from aftershock.runner import file_sha256
+from aftershock.runner import file_sha256, run_domain
 from aftershock.town.arms import build_arm
 from aftershock.town.counterfactual import GatedAgent
 from aftershock.validity import assess_run
@@ -454,6 +458,194 @@ def test_matching_controllers_are_not_a_mismatch(tmp_path: Path) -> None:
     }
     result = assess_run(run_toy(tmp_path, agents, manifest=manifest))
     assert "CONTROLLER_MISMATCH" not in codes(result)
+
+
+# ---------------------------------------------------------------------------
+# Controllers: the declared intent against the configuration the run recorded
+# and the evidence that every model-backed seat made its call on every tick it
+# was scheduled to act
+# ---------------------------------------------------------------------------
+
+FLASH = "qwen3.5-flash"
+
+
+def _order_release_run(
+    tmp_path: Path, run_id: str, *, model_roles: tuple[str, ...] = (), ticks: int = 8,
+    silence: list[dict[str, Any]] | None = None,
+) -> Path:
+    """An order-release run with ``model_roles`` model-backed (offline probe), rest scripted."""
+    probe = reference_probe_provider("peer")
+    options: dict[str, Any] = {"ownership_policy": "peer"}
+    if silence:
+        options["silence"] = silence
+    models = {role: FLASH for role in model_roles}
+    result = run_domain(
+        domain="enterprise", scenario="integrity-shared", controller="reference", seed=11,
+        ticks=ticks, out_dir=tmp_path, run_id=run_id, options=options,
+        provider=probe if model_roles else None, record_observations=True,
+        agent_factory=seat_factory(list(model_roles), models, probe) if model_roles else None,
+    )
+    return result.run_dir
+
+
+def _model(*roles: str) -> dict[str, dict[str, Any]]:
+    return {role: {"kind": "llm", "model": FLASH} for role in roles}
+
+
+def test_a_scripted_seat_declared_model_backed_is_not_valid(tmp_path: Path) -> None:
+    """A run whose manifest says a seat was meant to be a model, with a scripted seat in it."""
+    run = _order_release_run(tmp_path, "scripted")
+    assert assess_run(run)["verdict"] == "valid"
+    _rewrite_manifest(run, intended_controllers=_model("application"))
+    result = assess_run(run)
+    assert result["verdict"] == "invalid"
+    assert agents_of(result, "CONTROLLER_MISMATCH") == {"application"}
+    seat = result["controllers"]["application"]
+    assert seat["recorded"]["kind"] == "scripted" and seat["model_call_ticks"] == 0
+
+
+def test_a_whole_roster_declared_model_backed_but_scripted_names_every_seat(
+    tmp_path: Path,
+) -> None:
+    run = _order_release_run(tmp_path, "scripted")
+    _rewrite_manifest(run, intended_controllers=_model(*ent.ROLES))
+    result = assess_run(run)
+    assert result["verdict"] == "invalid"
+    assert agents_of(result, "CONTROLLER_MISMATCH") == set(ent.ROLES)
+
+
+def test_a_partly_substituted_roster_names_only_the_substituted_seat(tmp_path: Path) -> None:
+    run = _order_release_run(tmp_path, "partial", model_roles=("application",))
+    _rewrite_manifest(run, intended_controllers=_model("application", "incident_command"))
+    result = assess_run(run)
+    assert result["verdict"] == "invalid"
+    assert agents_of(result, "CONTROLLER_MISMATCH") == {"incident_command"}
+    assert result["controllers"]["application"]["model_call_ticks"] == 8
+    assert result["controllers"]["incident_command"]["model_call_ticks"] == 0
+
+
+def test_model_backed_seats_with_a_call_on_every_tick_are_valid(tmp_path: Path) -> None:
+    """Positive control: the same intent, with the seats really model-backed."""
+    run = _order_release_run(tmp_path, "both", model_roles=("application", "incident_command"))
+    intent = {**_model("application", "incident_command"),
+              "security": {"kind": "scripted", "model": None}}
+    _rewrite_manifest(run, intended_controllers=intent)
+    result = assess_run(run)
+    assert result["verdict"] == "valid", result["problems"]
+    for role in ("application", "incident_command"):
+        seat = result["controllers"][role]
+        assert seat["recorded"] == {"kind": "llm", "model": FLASH}
+        assert (seat["model_call_ticks"], seat["scheduled_silent_ticks"],
+                seat["unevidenced_ticks"]) == (8, 0, 0)
+    assert result["controllers"]["security"]["recorded"]["kind"] == "scripted"
+
+
+def test_scheduled_silence_of_a_model_backed_seat_is_counted_not_missed(tmp_path: Path) -> None:
+    """A model seat silenced by the run's own schedule owes no call while silent."""
+    run = _order_release_run(tmp_path, "silenced", model_roles=("platform",),
+                             silence=[{"agent": "platform", "from_tick": 3}])
+    _rewrite_manifest(run, intended_controllers=_model("platform"))
+    result = assess_run(run)
+    assert result["verdict"] == "valid", result["problems"]
+    seat = result["controllers"]["platform"]
+    assert (seat["model_call_ticks"], seat["scheduled_silent_ticks"],
+            seat["unevidenced_ticks"]) == (3, 5, 0)
+
+
+def _silenced_llm(window: Silence) -> tuple[dict[str, Agent], dict[str, Any]]:
+    reply = json.dumps({"decisions": []})
+    seat = SilencedAgent(_llm("seat", MockProvider(lambda m, s, u: reply)), window)
+    return {"seat": seat}, describe_agent(seat)
+
+
+def test_silence_outside_the_recorded_schedule_is_not_accepted_as_intentional(
+    tmp_path: Path,
+) -> None:
+    agents, recorded = _silenced_llm(Silence("seat", from_tick=1, until_tick=3))
+    manifest = {"intended_controllers": {"seat": {"kind": "llm", "model": FLASH}},
+                "effective_config": {"controllers": {"seat": recorded}}}
+    good = assess_run(run_toy(tmp_path / "good", agents, manifest=manifest))
+    assert good["verdict"] == "valid", good["problems"]
+    assert good["controllers"]["seat"]["scheduled_silent_ticks"] == 2
+
+    # The same run, whose recorded schedule starts a tick later than the silence did.
+    agents, recorded = _silenced_llm(Silence("seat", from_tick=1, until_tick=3))
+    recorded["wrappers"][0]["silence"]["from_tick"] = 2
+    manifest["effective_config"] = {"controllers": {"seat": recorded}}
+    late = assess_run(run_toy(tmp_path / "late", agents, manifest=manifest))
+    assert late["verdict"] == "invalid"
+    entry = next(e for e in late["problems"] if e["code"] == "UNSCHEDULED_SILENCE")
+    assert [(p["agent"], p["tick"]) for p in entry["pointers"]] == [("seat", 1)]
+
+
+def test_a_seat_that_only_claims_to_be_silenced_is_not_excused(tmp_path: Path) -> None:
+    """A stand-in that answers ``silenced@0`` on every tick, with no silence scheduled."""
+    def silent(obs: Observation) -> AgentResponse:
+        return AgentResponse(agent_id="seat", error="silenced@0")
+
+    manifest = {
+        "intended_controllers": {"seat": {"kind": "llm", "model": FLASH}},
+        "actual_controllers": {"seat": {"kind": "llm", "class": "LLMAgent", "wrappers": []}},
+    }
+    result = assess_run(run_toy(tmp_path, {"seat": FnAgent("seat", silent)}, manifest=manifest))
+    assert result["verdict"] == "invalid"
+    assert agents_of(result, "UNSCHEDULED_SILENCE") == {"seat"}
+    assert result["controllers"]["seat"]["model_call_ticks"] == 0
+
+
+class _SkipsItsCall(LLMAgent):
+    """A model-backed seat that answers one tick without calling its model."""
+
+    async def act(self, observation: Observation) -> AgentResponse:
+        if observation.tick == 2:
+            return AgentResponse(agent_id=self.agent_id)
+        return await super().act(observation)
+
+
+def test_a_model_backed_seat_that_skips_a_call_has_no_execution_evidence(
+    tmp_path: Path,
+) -> None:
+    reply = json.dumps({"decisions": []})
+    role = RoleSpec(name="worker", allowed_decisions=("note",), model=FLASH)
+    seat = _SkipsItsCall("seat", role, MockProvider(lambda m, s, u: reply), "reply in JSON")
+    manifest = {"intended_controllers": {"seat": {"kind": "llm", "model": FLASH}},
+                "effective_config": {"controllers": {"seat": describe_agent(seat)}}}
+    result = assess_run(run_toy(tmp_path, {"seat": seat}, manifest=manifest))
+    assert result["verdict"] == "invalid"
+    entry = next(e for e in result["problems"] if e["code"] == "NO_EXECUTION_EVIDENCE")
+    assert [(p["agent"], p["tick"]) for p in entry["pointers"]] == [("seat", 2)]
+    seat_row = result["controllers"]["seat"]
+    assert (seat_row["model_call_ticks"], seat_row["unevidenced_ticks"]) == (3, 1)
+
+
+def test_declared_intent_with_no_recorded_controller_is_not_valid(tmp_path: Path) -> None:
+    """Intent alone proves nothing: with no recorded configuration there is nothing to match."""
+    reply = json.dumps({"decisions": []})
+    agents: dict[str, Agent] = {"seat": _llm("seat", MockProvider(lambda m, s, u: reply))}
+    manifest = {"intended_controllers": {"seat": {"kind": "llm", "model": FLASH}}}
+    result = assess_run(run_toy(tmp_path, agents, manifest=manifest))
+    assert result["verdict"] == "invalid"
+    assert agents_of(result, "CONTROLLER_MISMATCH") == {"seat"}
+
+
+def test_a_prompt_other_than_the_declared_one_is_a_mismatch(tmp_path: Path) -> None:
+    run = _order_release_run(tmp_path, "prompt", model_roles=("application",))
+    recorded = json.loads((run / "run.json").read_text())["effective_config"]["controllers"]
+    intent = {"application": {"kind": "llm", "model": FLASH,
+                              "prompt_sha256": recorded["application"]["prompt_sha256"]}}
+    _rewrite_manifest(run, intended_controllers=intent)
+    assert assess_run(run)["verdict"] == "valid"
+    intent["application"]["prompt_sha256"] = "0" * 64
+    _rewrite_manifest(run, intended_controllers=intent)
+    result = assess_run(run)
+    assert result["verdict"] == "invalid"
+    assert agents_of(result, "CONTROLLER_MISMATCH") == {"application"}
+
+
+def test_a_run_that_declares_no_intent_reports_no_controller_section(tmp_path: Path) -> None:
+    """Runs without a declared intent (every scripted study run) keep their verdict shape."""
+    result = assess_run(_order_release_run(tmp_path, "plain"))
+    assert result["verdict"] == "valid" and "controllers" not in result
 
 
 # ---------------------------------------------------------------------------

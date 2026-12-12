@@ -7,6 +7,7 @@ hook with an offline fake.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import sys
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from aftershock import enterprise_llm
 from aftershock.cli import main
 from aftershock.commands import live_pilot
 from aftershock.enterprise_llm import probe as probe_module
@@ -348,3 +350,125 @@ def test_live_pilot_serializes_seat_calls(monkeypatch, tmp_path):
     assert _cli(monkeypatch, "--out", str(tmp_path / "p"), "--live", "--max-usd", "1",
                 "--max-calls", "300", "--arms", "D") == 0
     assert peak[0] == 1
+
+
+# --- a seat that is not what the plan says it is ---------------------------------------------
+
+
+def _args(out: Path, **overrides: object) -> argparse.Namespace:
+    values: dict[str, object] = {
+        "out": str(out), "scenario": live_pilot.DEFAULT_SCENARIO, "arms": "D", "seeds": "11",
+        "llm_roles": ",".join(live_pilot.DEFAULT_LLM_ROLES), "role_model": None,
+        "model": live_pilot.DEFAULT_MODEL, "max_usd": 1.0, "max_calls": 300,
+        "max_tokens_per_call": live_pilot.DEFAULT_MAX_TOKENS_PER_CALL,
+        "max_output_tokens": live_pilot.DEFAULT_MAX_OUTPUT_TOKENS, "abort_file": None,
+        "timeout_s": 5.0, "live": True,
+    }
+    values.update(overrides)
+    return argparse.Namespace(**values)
+
+
+def _planned(out: Path, **overrides: object):
+    """The plan and its (passing) offline preflight, as the command builds them."""
+    args = _args(out, **overrides)
+    plan = live_pilot.build_plan(args)
+    pre = live_pilot.run_preflight(plan)
+    assert pre["ok"] and live_pilot.live_refusals(plan, pre) == []
+    return args, plan, pre
+
+
+def _live_labels(pilot: dict) -> list[tuple[str, str]]:
+    return [(cell["run_id"], role) for cell in pilot["cells"]
+            for role, seat in (cell.get("controllers") or {}).items()
+            if seat.get("kind") == "live"]
+
+
+def test_scripted_seats_in_place_of_the_whole_model_roster_are_refused(monkeypatch, tmp_path):
+    """After a passing preflight, the seat factory leaves every seat scripted."""
+    out = tmp_path / "pilot"
+    args, plan, pre = _planned(out)
+    probe = reference_probe_provider("peer")
+    monkeypatch.setattr(live_pilot, "PROVIDER_FACTORY", lambda _timeout: probe)
+    monkeypatch.setattr(enterprise_llm, "seat_factory",
+                        lambda *_a, **_k: (lambda setup: dict(setup.agents)))
+    assert live_pilot.run_live(plan, pre, args) == live_pilot.EXIT_STOPPED
+    pilot = _pilot(out)
+    assert pilot["completed_cells"] == 0 and pilot["accepted_cells"] == 0
+    assert _live_labels(pilot) == []
+    assert probe.calls == [] and pilot["budget"]["calls"] == 0
+    assert "application" in pilot["stopped"] and "incident_command" in pilot["stopped"]
+    assert not (out / "runs" / CELLS[2]).exists()  # refused before anything was recorded
+
+
+def test_one_scripted_seat_in_place_of_a_model_seat_is_refused(monkeypatch, tmp_path):
+    out = tmp_path / "pilot"
+    args, plan, pre = _planned(out)
+    probe = reference_probe_provider("peer")
+    monkeypatch.setattr(live_pilot, "PROVIDER_FACTORY", lambda _timeout: probe)
+    real = enterprise_llm.seat_factory
+
+    def only_application(roles, models, provider, protocol):
+        return real(["application"], {"application": models["application"]}, provider, protocol)
+
+    monkeypatch.setattr(enterprise_llm, "seat_factory", only_application)
+    assert live_pilot.run_live(plan, pre, args) == live_pilot.EXIT_STOPPED
+    pilot = _pilot(out)
+    assert pilot["accepted_cells"] == 0 and _live_labels(pilot) == []
+    assert "incident_command" in pilot["stopped"] and "application" not in pilot["stopped"]
+    assert probe.calls == []
+
+
+def test_model_seats_whose_calls_bypass_the_budget_are_not_accepted(monkeypatch, tmp_path):
+    """Seats built as model seats, on a provider the pilot's budget never sees."""
+    out = tmp_path / "pilot"
+    args, plan, pre = _planned(out)
+    counted = reference_probe_provider("peer")
+    elsewhere = reference_probe_provider("peer")
+    monkeypatch.setattr(live_pilot, "PROVIDER_FACTORY", lambda _timeout: counted)
+    real = enterprise_llm.seat_factory
+    monkeypatch.setattr(enterprise_llm, "seat_factory",
+                        lambda roles, models, _provider, protocol:
+                        real(roles, models, elsewhere, protocol))
+    assert live_pilot.run_live(plan, pre, args) == live_pilot.EXIT_STOPPED
+    pilot = _pilot(out)
+    cell = pilot["cells"][0]
+    assert cell["status"] == "complete" and cell["accepted"] is False
+    assert "PROVIDER_CALLS_MISMATCH" in cell["problems"]
+    assert (cell["provider_calls"], cell["recorded_model_calls"]) == (0, 80)
+    assert pilot["accepted_cells"] == 0 and _live_labels(pilot) == []
+    assert counted.calls == [] and len(elsewhere.calls) == 80
+
+
+def test_an_accepted_cell_labels_seats_from_what_the_run_recorded(monkeypatch, tmp_path):
+    """Positive control: the label ``live`` comes with the calls that earned it."""
+    out = tmp_path / "pilot"
+    args, plan, pre = _planned(out)
+    probe = reference_probe_provider("peer")
+    monkeypatch.setattr(live_pilot, "PROVIDER_FACTORY", lambda _timeout: probe)
+    assert live_pilot.run_live(plan, pre, args) == live_pilot.EXIT_OK
+    pilot = _pilot(out)
+    cell = pilot["cells"][0]
+    assert cell["accepted"] is True and cell["problems"] == []
+    assert (cell["provider_calls"], cell["recorded_model_calls"]) == (80, 80)
+    for role in ("application", "incident_command"):
+        seat = cell["controllers"][role]
+        assert seat["kind"] == "live" and seat["model"] == live_pilot.DEFAULT_MODEL
+        assert seat["prompt_sha256"] == plan["seats"][role]["prompt_sha256"]
+        assert (seat["model_call_ticks"], seat["scheduled_silent_ticks"]) == (40, 0)
+    assert cell["controllers"]["platform"] == {"kind": "scripted", "scheduled_silent_ticks": 37}
+    assert pilot["planned_controllers"]["application"]["kind"] == "llm"
+
+
+def test_a_model_seat_under_scheduled_silence_owes_no_call_while_silent(monkeypatch, tmp_path):
+    """The silenced owner as a model seat: three calls, then the scheduled silence."""
+    out = tmp_path / "pilot"
+    args, plan, pre = _planned(out, llm_roles="platform,application")
+    probe = reference_probe_provider("peer")
+    monkeypatch.setattr(live_pilot, "PROVIDER_FACTORY", lambda _timeout: probe)
+    assert live_pilot.run_live(plan, pre, args) == live_pilot.EXIT_OK
+    cell = _pilot(out)["cells"][0]
+    assert cell["accepted"] is True
+    platform = cell["controllers"]["platform"]
+    assert platform["kind"] == "live"
+    assert (platform["model_call_ticks"], platform["scheduled_silent_ticks"]) == (3, 37)
+    assert (cell["provider_calls"], cell["recorded_model_calls"]) == (43, 43)

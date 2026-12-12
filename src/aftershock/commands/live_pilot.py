@@ -21,12 +21,23 @@ With ``--live`` it refuses (exit 2) unless ``--max-usd`` and ``--max-calls`` are
 given, every chosen model has a known price, the worst-case cost fits ``--max-usd``
 (a lower ``--max-calls`` may bound it), and the preflight passes. Only then is the
 real provider built, wrapped in a :class:`~aftershock.llm.budget.BudgetedProvider`,
-and the cells run one by one; each run is checked with the run-validity assessment,
-and the pilot stops at the first run that is not valid, at a budget stop or when the
-abort file appears. ``pilot.json`` holds the plan, the budget report and a verdict
-and offline-verifier outcome per cell — never a key, an endpoint URL or prompt text.
+and the cells run one by one. A cell is accepted only on evidence:
 
-Exit codes: 0 dry run done / every cell ran and was valid; 1 the pilot stopped
+- the seats built for it are the planned ones (kind, model, prompt hash), checked
+  before its first tick, so a substituted seat costs no call;
+- its run is valid (:func:`aftershock.validity.assess_run`), which for a planned
+  model seat means model usage recorded on every tick it answered, and a silence
+  only where the run's configuration schedules one;
+- the calls the budget counted for the cell equal the calls the run recorded, so a
+  seat whose calls never reached the budgeted provider is not accepted.
+
+The pilot stops at the first cell that is not accepted, at a budget stop or when the
+abort file appears. A seat is labelled ``live`` in ``pilot.json`` only for a cell
+whose records show its calls; the plan's intent is listed separately. ``pilot.json``
+holds the plan, the budget report and a verdict and offline-verifier outcome per
+cell — never a key, an endpoint URL or prompt text.
+
+Exit codes: 0 dry run done / every cell ran and was accepted; 1 the pilot stopped
 early; 2 refused or the arguments are invalid.
 """
 
@@ -45,7 +56,7 @@ from aftershock.commands import Handler
 DOMAIN = "enterprise"
 CONTROLLER = "reference"
 PILOT_ID = "enterprise-owner-loss-live-pilot"
-PILOT_VERSION = 1
+PILOT_VERSION = 2
 DEFAULT_SCENARIO = "integrity-shared"
 DEFAULT_ARMS = ("B", "C", "D")
 DEFAULT_SEEDS = (11,)
@@ -330,11 +341,46 @@ def _cell_outcome(run_dir: Path) -> dict[str, Any]:
     }
 
 
+def seat_evidence(plan: dict[str, Any], verdict: dict[str, Any]
+                  ) -> tuple[dict[str, dict[str, Any]], int]:
+    """Per seat, what a cell's run shows it was; and the model calls the run recorded.
+
+    A planned model seat is ``live`` only when the run's validity assessment raised
+    nothing against it and it has model usage on at least one tick (``silent`` when
+    every one of its ticks was a scheduled silence). Anything the records do not
+    bear out is ``unverified`` and carries the codes raised against it.
+    """
+    summary = verdict.get("controllers") or {}
+    seats: dict[str, dict[str, Any]] = {}
+    recorded_calls = 0
+    for role, planned in plan["seats"].items():
+        row = summary.get(role)
+        if row is None or row["problems"]:
+            seats[role] = {"kind": "unverified", "planned": planned["kind"],
+                           "problems": [] if row is None else row["problems"]}
+            if row is not None:
+                recorded_calls += row["model_call_ticks"]
+            continue
+        recorded_calls += row["model_call_ticks"]
+        silent = row["scheduled_silent_ticks"]
+        if planned["kind"] != "llm":
+            seats[role] = {"kind": "scripted"}
+            if silent:
+                seats[role]["scheduled_silent_ticks"] = silent
+            continue
+        seats[role] = {
+            "kind": "live" if row["model_call_ticks"] else "silent",
+            "model": planned["model"], "prompt_sha256": planned["prompt_sha256"],
+            "model_call_ticks": row["model_call_ticks"], "scheduled_silent_ticks": silent,
+        }
+    return seats, recorded_calls
+
+
 def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace) -> int:
     from aftershock.enterprise_llm import intended_controllers, seat_factory
     from aftershock.fingerprint import provider_label
     from aftershock.llm.budget import Budget, BudgetedProvider, RunStopped, abort_when_exhausted
-    from aftershock.runner import run_domain
+    from aftershock.runner import ControllerMismatch, run_domain
     from aftershock.validity import assess_run
 
     out = Path(args.out)
@@ -350,16 +396,16 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
     # The budget sends one call at a time, so a seat may wait for every other
     # model-backed seat's call before its own: allow for all of them.
     agent_timeout_s = args.timeout_s * len(plan["llm_roles"]) + 5.0
-    controllers = {
-        role: ({**seat, "kind": "live"} if seat["kind"] == "llm" else seat)
-        for role, seat in plan["seats"].items()
-    }
+    # The intent each run declares, with the prompt hash every model seat must carry.
+    intent = intended_controllers(plan["role_models"], protocol=plan["protocol"])
     pilot: dict[str, Any] = {
-        "pilot": PILOT_ID, "label": "live",
-        "note": "Live-model pilot. Never mixed with the scripted study tables.",
+        "pilot": PILOT_ID, "pilot_version": PILOT_VERSION, "label": "live",
+        "note": "Live-model pilot. Never mixed with the scripted study tables. "
+                "planned_controllers is the intent; a cell's controllers are what its "
+                "run recorded.",
         "plan": {k: v for k, v in plan.items() if k != "cells"},
         "provider_host": provider_label(budgeted),
-        "controllers": controllers,
+        "planned_controllers": plan["seats"],
         "preflight": pre,
         "cells": [],
         "stopped": None,
@@ -372,8 +418,8 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
             status = EXIT_STOPPED
             break
         row: dict[str, Any] = {k: cell[k] for k in ("run_id", "scenario", "arm", "seed")}
-        row["controllers"] = controllers
         run_dir = runs_dir / cell["run_id"]
+        calls_before = budgeted.calls
         try:
             run_domain(
                 domain=DOMAIN, scenario=cell["scenario"], controller=CONTROLLER,
@@ -387,7 +433,7 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
                     "live_pilot": {"pilot": PILOT_ID, "label": "live",
                                    "prompt_set_sha256": plan["prompt_set_sha256"],
                                    "role_models": plan["role_models"]},
-                    "intended_controllers": intended_controllers(plan["role_models"]),
+                    "intended_controllers": intent,
                 },
             )
         except RunStopped as stop:
@@ -396,10 +442,24 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
                 "note": "This run was stopped before its last tick and is incomplete.",
             })
             verdict = assess_run(run_dir)
-            row.update(status="aborted", reason=stop.reason, verdict=verdict["verdict"],
+            seats, recorded_calls = seat_evidence(plan, verdict)
+            row.update(status="aborted", accepted=False, reason=stop.reason,
+                       verdict=verdict["verdict"], controllers=seats,
+                       provider_calls=budgeted.calls - calls_before,
+                       recorded_model_calls=recorded_calls,
                        problems=sorted({p["code"] for p in verdict["problems"]}))
             pilot["cells"].append(row)
             pilot["stopped"] = f"{cell['run_id']}: {stop.reason}"
+            status = EXIT_STOPPED
+            break
+        except ControllerMismatch as refusal:
+            # The seats built for the cell are not the planned ones. Refused before
+            # tick 0: no call was made and no run was recorded.
+            row.update(status="refused", accepted=False, reason=str(refusal),
+                       provider_calls=budgeted.calls - calls_before,
+                       problems=["CONTROLLER_MISMATCH"])
+            pilot["cells"].append(row)
+            pilot["stopped"] = f"{cell['run_id']}: {refusal}"
             status = EXIT_STOPPED
             break
         except FileExistsError as exc:
@@ -407,19 +467,40 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
             status = EXIT_STOPPED
             break
         verdict = assess_run(run_dir)
-        row.update(status="complete", verdict=verdict["verdict"],
-                   problems=sorted({p["code"] for p in verdict["problems"]}),
+        seats, recorded_calls = seat_evidence(plan, verdict)
+        provider_calls = budgeted.calls - calls_before
+        problems = {p["code"] for p in verdict["problems"]}
+        refusals: list[str] = []
+        if verdict["verdict"] != "valid":
+            refusals.append(f"run is {verdict['verdict']}")
+        if provider_calls != recorded_calls:
+            # What the budget saw leave for the provider is not what the run recorded.
+            problems.add("PROVIDER_CALLS_MISMATCH")
+            refusals.append(f"the budget counted {provider_calls} model calls for this "
+                            f"cell, the run records {recorded_calls}")
+            # Whose calls went where is unknown, so no model seat of this cell is
+            # shown to have run on the pilot's provider.
+            seats = {
+                role: ({"kind": "unverified", "planned": "llm",
+                        "problems": ["PROVIDER_CALLS_MISMATCH"]}
+                       if seat["kind"] in ("live", "silent") else seat)
+                for role, seat in seats.items()
+            }
+        row.update(status="complete", accepted=not refusals, verdict=verdict["verdict"],
+                   controllers=seats, provider_calls=provider_calls,
+                   recorded_model_calls=recorded_calls, problems=sorted(problems),
                    outcome=_cell_outcome(run_dir))
         pilot["cells"].append(row)
-        if verdict["verdict"] != "valid":
-            pilot["stopped"] = f"{cell['run_id']}: run is {verdict['verdict']}"
+        if refusals:
+            pilot["stopped"] = f"{cell['run_id']}: " + "; ".join(refusals)
             status = EXIT_STOPPED
             break
     pilot["budget"] = budgeted.report()
     pilot["completed_cells"] = sum(1 for c in pilot["cells"] if c["status"] == "complete")
+    pilot["accepted_cells"] = sum(1 for c in pilot["cells"] if c["accepted"])
     _write_json(out / "pilot.json", pilot)
-    print(f"live pilot: {pilot['completed_cells']} of {len(plan['cells'])} cells complete; "
-          f"{budgeted.calls} calls, ${budgeted.spent_usd:.4f} spent")
+    print(f"live pilot: {pilot['accepted_cells']} of {len(plan['cells'])} cells complete and "
+          f"accepted; {budgeted.calls} calls, ${budgeted.spent_usd:.4f} spent")
     if pilot["stopped"]:
         print(f"live pilot STOPPED: {pilot['stopped']}")
     print(f"wrote {out / 'pilot.json'}")

@@ -112,8 +112,20 @@ uv run aftershock live-pilot --out runs/live-pilot --live --max-usd 0.50 --max-c
 Only then is the real provider built, with the API key read from the environment by the provider
 itself and one request per call (no retries). Every call goes through a budget that sends one
 call at a time, counts a call when it is sent, refuses a call whose reservation would take the
-spend past `--max-usd`, and stops at `--max-calls` (see "What the budget guarantees" above). The cells run one by one. After each cell the run's validity is assessed and the
-offline verifier recomputes its outcome; the pilot stops at the first run that is not valid.
+spend past `--max-usd`, and stops at `--max-calls` (see "What the budget guarantees" above). The
+cells run one by one, and the pilot stops at the first cell that is not accepted.
+
+A cell is accepted only on evidence that the planned seats ran:
+
+- **Before its first tick** the seats built for the cell are compared with the plan (kind, model
+  and prompt hash per seat). A cell with a seat that is not the planned one is refused: no call
+  is made and no run is recorded.
+- **After the run** its validity is assessed (`aftershock validate-run`). For a planned model
+  seat that means model usage recorded on every tick the seat answered. A tick on which the seat
+  was scheduled to be silent owes no call, but only where the run's own configuration schedules
+  that silence.
+- **Against the budget** the calls the budget counted while the cell ran must equal the calls the
+  run recorded. Seats whose calls went somewhere other than the pilot's provider fail this check.
 
 ## How to abort
 
@@ -139,9 +151,18 @@ each call.
 - `<out>/pilot.json` — the plan, the preflight summary, the budget report (calls, tokens, dollars,
   why spending stopped), and per cell its validity verdict and the offline verifier's outcome. It
   never contains an API key, an endpoint URL or prompt text.
+  - `planned_controllers` is the intent: `llm` or `scripted` per seat.
+  - A cell's `controllers` is what its run showed. A seat is `live` only when the run's records
+    bear it out and it made at least one call (`model_call_ticks`, `scheduled_silent_ticks`);
+    `silent` when every one of its ticks was a scheduled silence; `scripted`; or `unverified`
+    with the problem codes raised against it. A plan that says "model-backed" never makes a seat
+    `live` by itself.
+  - A cell's `status` is `complete`, `aborted` (stopped mid-run) or `refused` (never started);
+    `accepted` says whether it counts. `provider_calls` is what the budget counted for the cell
+    and `recorded_model_calls` what the run recorded.
 
-Exit codes: `0` every cell ran and was valid (or the dry run finished), `1` the pilot stopped early,
-`2` refused or invalid arguments.
+Exit codes: `0` every cell ran and was accepted (or the dry run finished), `1` the pilot stopped
+early, `2` refused or invalid arguments.
 
 ## How results would be reported
 

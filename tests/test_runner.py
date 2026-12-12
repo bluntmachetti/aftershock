@@ -19,7 +19,8 @@ from aftershock.kernel.negotiation import DefaultResolver
 from aftershock.kernel.protocol import AgentResponse, Decision, Observation, WorldEvent
 from aftershock.kernel.registry import DecisionHandler, DecisionRegistry
 from aftershock.kernel.roles import RoleSpec
-from aftershock.runner import MANIFEST_VERSION, default_run_id, run_domain
+from aftershock.runner import MANIFEST_VERSION, ControllerMismatch, default_run_id, run_domain
+from aftershock.validity import assess_run
 
 
 class _World:
@@ -254,6 +255,29 @@ def test_invalid_requests_fail_before_anything_is_written(tmp_path: Path) -> Non
     with pytest.raises(ValueError, match="unknown protocol"):
         run_domain(domain="counter-test", seed=1, ticks=3, out_dir=tmp_path, protocol="v9")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_declared_model_seat_that_was_built_scripted_is_refused_before_the_run(
+    tmp_path: Path,
+) -> None:
+    """Declared intent is compared with the seats the run was built with, before tick 0."""
+    intent = {"counter": {"kind": "llm", "model": "some-model"},
+              "watcher": {"kind": "scripted", "model": None}}
+    with pytest.raises(ControllerMismatch, match="counter") as refused:
+        run_domain(domain="counter-test", seed=1, ticks=3, out_dir=tmp_path,
+                   manifest_extra={"intended_controllers": intent})
+    assert "watcher" not in str(refused.value)
+    assert isinstance(refused.value, ValueError)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_declared_intent_that_matches_the_built_seats_runs(tmp_path: Path) -> None:
+    intent = {"counter": {"kind": "scripted", "model": None},
+              "watcher": {"kind": "scripted", "model": None}}
+    run = run_domain(domain="counter-test", seed=1, ticks=3, out_dir=tmp_path,
+                     manifest_extra={"intended_controllers": intent})
+    assert run.manifest["intended_controllers"] == intent
+    assert assess_run(run.run_dir)["verdict"] == "valid"
 
 
 def test_runs_are_byte_reproducible(tmp_path: Path) -> None:

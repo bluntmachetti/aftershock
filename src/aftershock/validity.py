@@ -43,8 +43,22 @@ Codes (problem unless marked warning):
                            or resolver, with an empty reason
 ``UNPRICED``               (warning) model usage under a model with no known price;
                            usage is kept, cost is incomplete
-``CONTROLLER_MISMATCH``    ``run.json`` records intended controllers and the
-                           recorded controllers or billed models differ
+``CONTROLLER_MISMATCH``    ``run.json`` declares intended controllers and a seat's
+                           recorded controller (kind, model, prompt hash) or the
+                           models it was billed or prompted under differ from the
+                           intent — or no controller was recorded for the seat
+``NO_EXECUTION_EVIDENCE``  a seat declared model-backed answered a tick with no
+                           model usage recorded for it (it was not scheduled to be
+                           silent and did not fail): nothing shows the call was made
+``UNSCHEDULED_SILENCE``    a seat with a declared intent reported a scheduled
+                           silence on a tick the recorded configuration does not
+                           schedule one for
+
+The last three run only when ``run.json`` carries ``intended_controllers``. The
+verdict then has a ``controllers`` section: per seat the intent, the recorded
+controller, and how many ticks carried a model call, were scheduled silence, or
+had no evidence of a call. Declaring an intent is a claim; the run is valid only
+if its own records bear the claim out.
 """
 
 from __future__ import annotations
@@ -477,44 +491,199 @@ def _check_cost(
     return {"cost_complete": not unpriced, "unpriced_models": unpriced}
 
 
+def _intent(entry: Any) -> dict[str, Any]:
+    return entry if isinstance(entry, dict) else {}
+
+
+def recorded_controllers(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Seat -> the controller the run recorded for it when it was built.
+
+    ``effective_config.controllers`` (written by the runner from the seats that
+    actually ran, after any replacement) is used when present; otherwise a probe's
+    ``actual_controllers``. Each entry: ``kind`` (a wrapped seat reports the kind of
+    the controller inside the wrapper), ``model``, ``prompt_sha256``, the silence
+    ``windows`` its wrappers schedule as ``(from_tick, until_tick or None)``, and
+    ``open_schedule`` when a wrapper is recorded without its window.
+    """
+    config = manifest.get("effective_config")
+    source = config.get("controllers") if isinstance(config, dict) else None
+    if not isinstance(source, dict) or not source:
+        source = manifest.get("actual_controllers")
+    if not isinstance(source, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for seat in sorted(source):
+        entry = source[seat]
+        if not isinstance(entry, dict):
+            continue
+        kind = entry.get("kind")
+        if kind == "gated":
+            kind = entry.get("controller_kind")
+        windows: list[tuple[int, int | None]] = []
+        open_schedule = False
+        for wrapper in entry.get("wrappers") or []:
+            silence = wrapper.get("silence") if isinstance(wrapper, dict) else None
+            at_tick = wrapper.get("at_tick") if isinstance(wrapper, dict) else None
+            if isinstance(silence, dict) and isinstance(silence.get("from_tick"), int):
+                until = silence.get("until_tick")
+                windows.append((silence["from_tick"], until if isinstance(until, int) else None))
+            elif isinstance(at_tick, int) and not isinstance(at_tick, bool):
+                windows.append((at_tick, None))
+            else:
+                open_schedule = True  # a wrapper is recorded, its window is not
+        out[str(seat)] = {
+            "kind": kind, "model": entry.get("model"),
+            "prompt_sha256": entry.get("prompt_sha256"),
+            "windows": windows, "open_schedule": open_schedule,
+        }
+    return out
+
+
+def controller_config_problems(
+    intended: dict[str, Any], recorded: dict[str, dict[str, Any]]
+) -> list[tuple[str, str]]:
+    """(seat, what differs) for every intended seat whose recorded controller is not it.
+
+    Compares what was built, not what it did: a seat with no recorded controller,
+    another kind, another model, or (when the intent names one) another prompt hash.
+    """
+    out: list[tuple[str, str]] = []
+    for seat in sorted(intended):
+        want = _intent(intended[seat])
+        have = recorded.get(seat)
+        if have is None:
+            out.append((seat, "no controller recorded for this seat"))
+            continue
+        want_kind, want_model = want.get("kind"), want.get("model")
+        want_prompt = want.get("prompt_sha256")
+        if want_kind and have["kind"] != want_kind:
+            out.append((seat, f"intended kind {want_kind}, recorded {have['kind']}"))
+        elif want_model and have["model"] and have["model"] != want_model:
+            # A record that names no model (a probe's) is settled by the models the
+            # seat was billed and prompted under, checked with the run's evidence.
+            out.append((seat, f"intended model {want_model}, recorded {have['model']}"))
+        elif want_prompt and have["prompt_sha256"] and have["prompt_sha256"] != want_prompt:
+            out.append((seat, "the recorded prompt hash is not the intended one"))
+    return out
+
+
+def _silence_is_scheduled(have: dict[str, Any], tick: int) -> bool:
+    if have["open_schedule"]:
+        return True
+    return any(
+        start <= tick and (until is None or tick < until) for start, until in have["windows"]
+    )
+
+
+def _tick_models(
+    ticks: list[dict[str, Any]], observations: Iterable[dict[str, Any]] | None
+) -> tuple[dict[tuple[int, str], str], dict[str, set[str]]]:
+    """Per (tick, seat) the model usage was recorded under, and per seat every model
+    it was billed or prompted under."""
+    billed: dict[tuple[int, str], str] = {}
+    seen: dict[str, set[str]] = {}
+    for row in ticks:
+        tick = int(row.get("tick", -1))
+        for resp in row.get("responses", []) or []:
+            usage = resp.get("usage")
+            if isinstance(usage, dict) and usage.get("model"):
+                seat = str(resp.get("agent_id"))
+                billed[(tick, seat)] = str(usage["model"])
+                seen.setdefault(seat, set()).add(str(usage["model"]))
+    for seat, models in _rendered_models(observations).items():
+        seen.setdefault(seat, set()).update(models)
+    return billed, seen
+
+
 def _check_controllers(
     manifest: dict[str, Any],
-    usage_models: dict[str, set[str]],
-    rendered_models: dict[str, set[str]],
+    ticks: list[dict[str, Any]],
+    statuses: list[tuple[int, str, str, str, str | None]],
+    observations: Iterable[dict[str, Any]] | None,
     findings: _Findings,
-) -> None:
+) -> dict[str, dict[str, Any]] | None:
+    """Hold a declared intent to the run's own records. None when none is declared.
+
+    Three things per intended seat: the controller recorded when the run was built
+    is the intended one; every model the seat was billed or prompted under is the
+    intended one (none at all for a scripted seat); and a seat declared
+    model-backed has model usage recorded on every tick it answered. A tick the
+    seat was scheduled to be silent owes no call, provided the recorded
+    configuration schedules that silence; a failed tick is already a failure.
+    """
     intended = manifest.get("intended_controllers")
     if not isinstance(intended, dict):
-        return
-    actual = manifest.get("actual_controllers")
-    actual = actual if isinstance(actual, dict) else {}
-    for agent in sorted(intended):
-        want = intended[agent] if isinstance(intended[agent], dict) else {}
-        have = actual.get(agent) if isinstance(actual.get(agent), dict) else None
+        return None
+    mismatch = "a seat's controller is not shown to be the intended one"
+    recorded = recorded_controllers(manifest)
+    seat_codes: dict[str, set[str]] = {seat: set() for seat in intended}
+
+    def problem(code: str, message: str, seat: str, **pointer: Any) -> None:
+        seat_codes[seat].add(code)
+        findings.problem(code, message, agent=seat, **pointer)
+
+    for seat, detail in controller_config_problems(intended, recorded):
+        problem("CONTROLLER_MISMATCH", mismatch, seat, detail=detail)
+    billed, seen = _tick_models(ticks, observations)
+    by_seat: dict[str, list[tuple[int, str, str | None]]] = {}
+    for tick, agent, status, _error, eid in statuses:
+        by_seat.setdefault(agent, []).append((tick, status, eid))
+
+    summary: dict[str, dict[str, Any]] = {}
+    for seat in sorted(intended):
+        want = _intent(intended[seat])
         want_kind, want_model = want.get("kind"), want.get("model")
-        if have is None and actual:
-            findings.problem("CONTROLLER_MISMATCH", "a seat ran a controller other than intended",
-                             agent=agent, detail="no controller recorded for this seat")
-            continue
-        if have is not None and want_kind and have.get("kind") != want_kind:
-            findings.problem(
-                "CONTROLLER_MISMATCH", "a seat ran a controller other than intended",
-                agent=agent, detail=f"intended kind {want_kind}, recorded {have.get('kind')}",
+        have = recorded.get(seat)
+        models = seen.get(seat, set())
+        if want_kind == "scripted" and models:
+            problem("CONTROLLER_MISMATCH", mismatch, seat,
+                    detail=f"intended scripted, model usage under {sorted(models)}")
+        elif want_model and models and models != {want_model}:
+            problem("CONTROLLER_MISMATCH", mismatch, seat,
+                    detail=f"intended model {want_model}, recorded {sorted(models)}")
+        row = {
+            "intended": {"kind": want_kind, "model": want_model},
+            "recorded": None if have is None else {"kind": have["kind"], "model": have["model"]},
+            "ticks": 0, "model_call_ticks": 0, "scheduled_silent_ticks": 0,
+            "unevidenced_ticks": 0, "failed_ticks_without_a_call": 0,
+        }
+        for tick, status, eid in by_seat.get(seat, []):
+            row["ticks"] += 1
+            if status == "scheduled":
+                row["scheduled_silent_ticks"] += 1
+                if have is not None and not _silence_is_scheduled(have, tick):
+                    problem(
+                        "UNSCHEDULED_SILENCE",
+                        "a seat reported a scheduled silence that the recorded "
+                        "configuration does not schedule",
+                        seat, tick=tick, event=eid,
+                    )
+                continue
+            if want_kind != "llm":
+                continue
+            if (tick, seat) in billed:
+                row["model_call_ticks"] += 1
+            elif status in ("ok", "silent"):
+                row["unevidenced_ticks"] += 1
+                problem(
+                    "NO_EXECUTION_EVIDENCE",
+                    "a seat declared model-backed answered a tick with no model usage "
+                    "recorded: nothing shows its call was made",
+                    seat, tick=tick, event=eid,
+                )
+            else:
+                row["failed_ticks_without_a_call"] += 1
+        if want_kind == "llm" and not row["ticks"]:
+            problem(
+                "NO_EXECUTION_EVIDENCE",
+                "a seat declared model-backed answered a tick with no model usage "
+                "recorded: nothing shows its call was made",
+                seat, detail="the seat never answered in this run",
             )
-            continue
-        seen = usage_models.get(agent, set()) | rendered_models.get(agent, set())
-        if have is not None and have.get("model"):
-            seen = seen | {str(have["model"])}
-        if want_kind == "scripted" and seen:
-            findings.problem(
-                "CONTROLLER_MISMATCH", "a seat ran a controller other than intended",
-                agent=agent, detail=f"intended scripted, model usage under {sorted(seen)}",
-            )
-        elif want_model and seen and seen != {want_model}:
-            findings.problem(
-                "CONTROLLER_MISMATCH", "a seat ran a controller other than intended",
-                agent=agent, detail=f"intended model {want_model}, recorded {sorted(seen)}",
-            )
+        # Exact, where the pointers above are capped: every code raised for this seat.
+        row["problems"] = sorted(seat_codes[seat])
+        summary[seat] = row
+    return summary
 
 
 def assess_run(
@@ -549,9 +718,8 @@ def assess_run(
         last_tick = max(int(r.get("tick", -1)) for r in ticks)
 
     roster = _roster(manifest, ticks)
-    by_agent = _check_agents(
-        _agent_statuses(trace, ticks), roster, max_failed_fraction, findings
-    )
+    statuses = _agent_statuses(trace, ticks)
+    by_agent = _check_agents(statuses, roster, max_failed_fraction, findings)
     counts: dict[str, Any] = {
         "ticks": len(ticks),
         "agents": len(by_agent),
@@ -563,7 +731,7 @@ def assess_run(
         _check_unrouted_in_ticks(ticks, findings)
     usage_models = _usage_models(ticks)
     counts.update(_check_cost(manifest, usage_models, findings))
-    _check_controllers(manifest, usage_models, _rendered_models(observations), findings)
+    controllers = _check_controllers(manifest, ticks, statuses, observations, findings)
 
     problems = findings.entries("problem")
     warnings = findings.entries("warning")
@@ -586,6 +754,8 @@ def assess_run(
         "counts": counts,
         "max_failed_fraction": max_failed_fraction,
     }
+    if controllers is not None:
+        out["controllers"] = controllers
     if unassessable_reason is not None:
         out["unassessable_reason"] = unassessable_reason
     return out

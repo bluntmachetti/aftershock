@@ -104,16 +104,23 @@ def seat_factory(
 
 
 def intended_controllers(
-    role_models: Mapping[str, str], roles: Iterable[str] = C.ROLES
+    role_models: Mapping[str, str], roles: Iterable[str] = C.ROLES, *,
+    protocol: str | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Seat -> {"kind", "model"} intent: ``llm`` for chosen roles, ``scripted`` otherwise."""
-    return {
-        role: (
-            {"kind": "llm", "model": role_models[role]}
-            if role in role_models else {"kind": "scripted", "model": None}
-        )
-        for role in sorted(roles)
-    }
+    """Seat -> {"kind", "model"} intent: ``llm`` for chosen roles, ``scripted`` otherwise.
+
+    With ``protocol`` a model-backed seat's intent also names the hash of the system
+    prompt it must be built with, so a seat on another prompt is not the intended one.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for role in sorted(roles):
+        if role not in role_models:
+            out[role] = {"kind": "scripted", "model": None}
+            continue
+        out[role] = {"kind": "llm", "model": role_models[role]}
+        if protocol is not None:
+            out[role]["prompt_sha256"] = prompt_sha256(role, protocol)
+    return out
 
 
 def controller_plan(
