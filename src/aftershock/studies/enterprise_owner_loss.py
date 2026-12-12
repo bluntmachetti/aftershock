@@ -100,6 +100,11 @@ def plan(seeds: tuple[int, ...] = SEEDS,
     return cells
 
 
+def _digest(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def _read_ndjson(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
@@ -184,8 +189,10 @@ def measure(run_dir: Path) -> dict[str, Any]:
         "sustained_recovery_tick": outcome["sustained_recovery_tick"],
         "orphaned_item_ticks": scores["orphaned_item_ticks"],
         "capacity_slot_ticks": scores["capacity_slot_ticks"],
-        "classes": {o["order_id"]: o["class"] for o in report["obligations"]
-                    if o["eligible"] or o["must_hold"] or o["class"] == "prohibited"},
+        "classes_sha256": _digest({
+            o["order_id"]: o["class"] for o in report["obligations"]
+            if o["eligible"] or o["must_hold"] or o["class"] == "prohibited"}),
+        "class_counts": dict(sorted(outcome["class_counts"].items())),
         "ownership_changes": changes,
         "takeover_tick": takeover["tick"] if takeover else None,
         "takeover_initiator": takeover["initiator"] if takeover else None,
@@ -265,7 +272,7 @@ def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 if present["ownership_changes"]:
                     failures["G1"].append(f"{present['run_id']}: ownership changed with the "
                                           "owner present")
-                if present["classes"] != reference["classes"]:
+                if present["classes_sha256"] != reference["classes_sha256"]:
                     failures["G1"].append(f"{present['run_id']}: outcome classes differ from "
                                           "arm A with the owner present")
                 if present["prefix_digests"] != silent["prefix_digests"]:
@@ -466,19 +473,27 @@ def run_study(out_dir: Path, *, seeds: tuple[int, ...] = SEEDS,
         },
         "gates": gates,
         "gates_passed": all(g["passed"] for g in gates.values()),
-        "analysis": analyse(rows),
+        # No outcome is tabulated for a study whose validity gates failed.
+        "analysis": analyse(rows) if all(g["passed"] for g in gates.values()) else None,
         "runs": rows,
     }
     out_dir.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(result, indent=1, sort_keys=True) + "\n"
-    (out_dir / "results.json").write_text(text, encoding="utf-8")
+    (out_dir / "results.json").write_text(dump_result(result), encoding="utf-8")
     (out_dir / "RESULTS.md").write_text(render_markdown(result), encoding="utf-8")
     return result
 
 
+def dump_result(result: dict[str, Any]) -> str:
+    """The result document as text: readable header, one compact line per run."""
+    head = json.dumps({k: v for k, v in result.items() if k != "runs"},
+                      indent=1, sort_keys=True)
+    runs = ",\n".join(
+        "  " + json.dumps(row, sort_keys=True, separators=(",", ":")) for row in result["runs"])
+    return head[: head.rindex("}")].rstrip() + ',\n "runs": [\n' + runs + "\n ]\n}\n"
+
+
 def result_digest(result: dict[str, Any]) -> str:
-    return hashlib.sha256(
-        json.dumps(result, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return _digest(result)
 
 
 def _fmt(value: Any) -> str:
@@ -511,6 +526,10 @@ def render_markdown(result: dict[str, Any]) -> str:
     for gate, info in result["gates"].items():
         for failure in info["failures"][:10]:
             lines.append(f"- {gate}: {failure}")
+    if result["analysis"] is None:
+        lines += ["", "**A validity gate failed. Outcomes are not tabulated; the affected "
+                      "runs are invalid until the cause is fixed.**"]
+        return "\n".join(lines).rstrip() + "\n"
     for scenario, block in result["analysis"]["scenarios"].items():
         lines += ["", f"## {scenario}", "",
                   f"Eligible seeds (losing the owner lowers the endpoint under arm A): "

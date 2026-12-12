@@ -27,6 +27,7 @@ from typing import Any
 from aftershock.interventions import is_scheduled_silence
 from aftershock.kernel.recorder import verify_run_files
 from aftershock.town.work import INFLIGHT_MARKER, ROAD_KIND
+from aftershock.validity import assess_run
 
 LEGACY_KILL_PREFIX = "killed@"
 INFRA_KINDS = ("infra_repair", ROAD_KIND)
@@ -348,6 +349,12 @@ def run_validity(run_dir: Path, rf: RunFiles, scheduled: set[str]) -> list[str]:
                 problems.append(
                     f"agent {agent!r} failed at tick {ev.get('tick')}: {error}"
                 )
+    # The shared verdict (`aftershock validate-run`) must agree: it also checks that
+    # every outcome reached the agent it belongs to and that no refusal lacks a reason.
+    verdict = assess_run(run_dir)
+    if verdict["verdict"] != "valid":
+        codes = ", ".join(sorted({p["code"] for p in verdict["problems"]})) or "no problem code"
+        problems.append(f"validate-run verdict is {verdict['verdict']}: {codes}")
     return problems
 
 

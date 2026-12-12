@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -40,20 +41,120 @@ def register(sub: Any) -> dict[str, Handler]:
                    help="Stop after the gates, the main comparison, or the diagnostics")
     o.add_argument("--overwrite", action="store_true",
                    help="Replace study output already in --out")
+    o.add_argument("--compare", default=None, metavar="RESULTS_JSON",
+                   help="After the run, compare results.json with a recorded copy; exit 3 "
+                        "if they differ")
+
+    from aftershock.studies import enterprise_owner_loss as ent
+
+    e = studies.add_parser(
+        "owner-loss-enterprise",
+        help=f"Order-release owner-loss study ({ent.SPEC_PATH}): 4 arms x owner "
+             "present/silent x 4 scenarios, gates, diagnostics, results.json + RESULTS.md",
+    )
+    e.add_argument("--out", required=True, help="Output directory for the study")
+    e.add_argument("--seeds", type=_seeds, default=ent.SEEDS,
+                   help="Comma-separated seeds (default: the frozen six)")
+    e.add_argument("--scenarios", default=",".join(ent.SCENARIOS),
+                   help="Comma-separated scenarios (default: the frozen four)")
+    e.add_argument("--overwrite", action="store_true",
+                   help="Replace runs already in --out")
+    e.add_argument("--compare", default=None, metavar="RESULTS_JSON",
+                   help="After the run, compare results.json with a recorded copy; exit 3 "
+                        "if they differ")
     return {"study": cmd_study}
 
 
+def first_difference(recorded: Any, regenerated: Any, path: str = "") -> str | None:
+    """Path of the first value that differs between two JSON documents, or None."""
+    if type(recorded) is not type(regenerated):
+        return path or "<root>"
+    if isinstance(recorded, dict):
+        for key in sorted(set(recorded) | set(regenerated)):
+            if key not in recorded or key not in regenerated:
+                return f"{path}.{key}" if path else key
+            found = first_difference(recorded[key], regenerated[key],
+                                     f"{path}.{key}" if path else key)
+            if found:
+                return found
+        return None
+    if isinstance(recorded, list):
+        if len(recorded) != len(regenerated):
+            return f"{path}[length {len(recorded)} vs {len(regenerated)}]"
+        for index, (a, b) in enumerate(zip(recorded, regenerated, strict=True)):
+            found = first_difference(a, b, f"{path}[{index}]")
+            if found:
+                return found
+        return None
+    return None if recorded == regenerated else (path or "<root>")
+
+
+def _compare(recorded_path: str | None, regenerated_path: Path) -> int:
+    if not recorded_path:
+        return 0
+    try:
+        recorded = json.loads(Path(recorded_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"error: cannot read {recorded_path}: {exc}", file=sys.stderr)
+        return 2
+    regenerated = json.loads(regenerated_path.read_text(encoding="utf-8"))
+    difference = first_difference(recorded, regenerated)
+    if difference is None:
+        print(f"compare: results match the recorded copy ({recorded_path})")
+        return 0
+    print(f"compare: results DIFFER from the recorded copy at {difference}")
+    return 3
+
+
 def cmd_study(args: argparse.Namespace) -> int:
+    if args.study_name == "owner-loss":
+        return _town(args)
+    if args.study_name == "owner-loss-enterprise":
+        return _enterprise(args)
+    print(f"error: unknown study {args.study_name!r}", file=sys.stderr)
+    return 2
+
+
+def _town(args: argparse.Namespace) -> int:
     from aftershock.studies.owner_loss import StudyConfig, run_study
 
-    if args.study_name != "owner-loss":
-        print(f"error: unknown study {args.study_name!r}", file=sys.stderr)
-        return 2
     try:
-        return run_study(StudyConfig(
+        code = run_study(StudyConfig(
             out=Path(args.out), seeds=args.seeds, ticks=args.ticks, fixture=args.fixture,
             only=args.only, overwrite=args.overwrite,
         ))
     except FileExistsError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    results = Path(args.out) / "results.json"
+    if code == 0 and results.is_file():
+        return _compare(args.compare, results)
+    return code
+
+
+def _enterprise(args: argparse.Namespace) -> int:
+    from aftershock.studies import enterprise_owner_loss as ent
+
+    scenarios = tuple(s for s in args.scenarios.split(",") if s.strip())
+    unknown = sorted(set(scenarios) - set(ent.SCENARIOS))
+    if unknown or not scenarios:
+        print(f"error: unknown scenarios {unknown}; the study covers {list(ent.SCENARIOS)}",
+              file=sys.stderr)
+        return 2
+    out = Path(args.out)
+    try:
+        result = ent.run_study(out, seeds=tuple(args.seeds), scenarios=scenarios,
+                               overwrite=args.overwrite)
+    except FileExistsError as exc:
+        print(f"error: {exc} (use --overwrite or a fresh --out)", file=sys.stderr)
+        return 2
+    for gate, info in result["gates"].items():
+        print(f"{gate} {info['name']}: {'pass' if info['passed'] else 'FAIL'}")
+        for failure in info["failures"][:5]:
+            print(f"   {failure}")
+    print(f"wrote {out / 'results.json'} and {out / 'RESULTS.md'} "
+          f"({result['design']['runs']} runs)")
+    if not result["gates_passed"]:
+        print("VALIDITY GATE FAILURE: the outcome tables are not to be read.")
+        return 1
+    return _compare(args.compare, out / "results.json")
