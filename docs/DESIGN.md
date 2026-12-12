@@ -1891,6 +1891,73 @@ aftershock validate-run <run_dir> [--max-failed-fraction F] [--json]
 example an unavailable domain id). `validate-run` exits 0 valid, 1 invalid,
 2 unassessable.
 
+## Work ownership (Town)
+
+An opt-in layer (`town/work.py`, `town/owned_work.py`) that gives every piece of Town work one
+current owner, on top of the domain-agnostic `aftershock.ownership.OwnershipLedger`. It exists
+for the owner-loss study (`docs/studies/owner-loss-town.md`, runner in `studies/owner_loss.py`).
+`build_arm("scripted", seed, None, ownership=OwnershipOptions(policy, timeout_ticks=3,
+inflight_guard=True, playbook=None, commander_constrained=False))` switches it on; `None`
+(the default) adds no ledger, no view key, no decision type and changes no recorded byte —
+`tests/test_town_ownership.py` pins the world/ticks digests of six seeds at 60 ticks. The
+layer is implemented for the scripted arm only (LLM prompts do not know its decision types).
+
+- **World state.** `TownState.work` (a `TownWork`) holds the ledger (assigners
+  `("commander",)`), the guard flag, the per-district blockage counters and the last
+  status-report tick per agent. `TownState.to_dict()` gains an `"ownership"` key only when the
+  layer is on.
+- **Items.** One per mission (`m<N>`, kind = mission kind) and one per road blockage
+  (`road:<district>#<k>`, kind `road_repair`, `k` counting that district's blockages from 1).
+  Opened and closed at the end of each tick from that tick's world events (so a road unblocked
+  and re-blocked in one tick gets a new item), then reconciled against the world, which also
+  covers the initial state; `work.opened` / `work.closed` events continue the `ev-<tick>-<n>`
+  ids. Default owner = primary role (`rescue`, `fire`, `medical`, `infrastructure` for
+  `infra_repair` and roads). Qualified: `infra_repair` and `road_repair` →
+  `("infrastructure", "fire", "rescue")`; every other kind → its primary only.
+- **Authority.** `dispatch` (the mission's item), `repair_road` (the district's open road
+  item) and `report_status` (each listed item) are authorised with
+  `ledger.authority_error(item, actor, tick)` in `authorize`, so validate-at-apply re-checks
+  them at the moment they apply; a new owner is refused until the tick after the change. The
+  auction declines a resource request from anyone who lacks authority over the mission's item,
+  with the ledger's reason, before it reserves anything. The tick the actor checks use is set
+  at the start of each tick by `TownSociety.build_view`.
+- **Decision types** (registered only with the layer on; envelopes extended in code, role YAML
+  untouched): `report_status {item_ids}` — every role, one per tick, **all-or-nothing**: if any
+  listed item is refused the whole decision is rejected and the reason names every refused id
+  with its own reason; `claim_work {item_id, expected_version}` — every role, policy `peer`;
+  `assign_work {item_id, to, expected_version}` — commander, policy `commander`;
+  `transfer_work {item_id, to, expected_version}` — in no envelope, granted by `TownResolver`
+  when a `task_handoff` with body `{item_id, expected_version}` is accepted by its recipient,
+  authorised as the sender (who must still own the item when it applies). `repair_road` is
+  added to the `fire` and `rescue` envelopes. Each change emits `ownership.changed`
+  `{item_id, version, previous_owner, owner, initiator, mechanism}`.
+- **World step.** After the legacy scheduled events: `ledger.sweep_timeouts(tick)` (a no-op
+  unless `auto_timeout`), then item bookkeeping.
+- **Work in flight** (`inflight_guard`, part of the layer, identical in every arm): a road with
+  a repair under way rejects a second `repair_road` with a reason naming the due tick; the
+  auction's remaining need and the view's `unmet` subtract units already en route. Every such
+  rejection carries the marker `work in flight`. With the guard off the legacy semantics apply
+  (needed for gate G1).
+- **View.** Every agent's view gains `work_items`: `id, kind, owner, version, qualified,
+  status_age, authority_from_tick, acknowledged, unmet, deadline_in` (null for roads),
+  `district`. The same for every agent in every arm; never a liveness flag, the policy, the
+  intervention or the arm.
+- **Scripted policies.** `OwnedWorkAgent` = native legacy policy + `owned_infra_actions` (the
+  one execution policy for owned infrastructure work: `InfraScripted`'s requests, escalations
+  and road repairs restricted to items the agent owns and may act on — the infrastructure
+  primary has no other policy, backups run it in addition to their own) + one
+  `report_status` per tick + the arm's `TakeoverPolicy`: none (A, B), commander assigns the
+  least-loaded qualified non-owner (C; declared order only for C′), every qualified non-owner
+  claims at `status_age ≥ T` (D), the agent at position `k` claims at `status_age ≥ T·(k+1)`
+  with `T` and the order from the shared playbook (E).
+
+`aftershock study owner-loss --out DIR [--seeds ...] [--ticks 60] [--fixture tick5|midwork]
+[--only gates|main|diagnostics|all] [--overwrite]` (commands/study.py) runs the study: legacy
+references, the G1 runs and the 5 arms × owner present/silent, gates G1–G5 (stopping with exit 1
+before any comparison when one fails), the arm-A eligibility ledger, per-run mechanism metrics
+recomputed from the recorded files (`studies/owner_loss_metrics.py`), the §8 diagnostics, and
+`results.json` + `REPORT.md`.
+
 ## CLI
 
 ```
