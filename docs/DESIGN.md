@@ -1037,6 +1037,44 @@ unchanged (compare is additive). Backend, determinism, and the `OBSERVATORY_TOKE
 behaviour untouched. **Deferred (explicit non-goals for the video):** full sans-serif font
 migration, mission-marker redesign, design-system migration of every last component.
 
+## Recovery view (domain-aware replay — `web/src/components/recovery/`)
+
+A fifth top-level tab that replays a recovery run in any domain from its evidence export,
+next to Map, Bench, Live and Compare (which are unchanged).
+
+**API (additive, `web.py`).** `/api/runs` rows gain `domain`, `scenario_id`, `controller`,
+`controller_kinds` and `primary_metric` (`{name, unit, direction, value}`), read from the
+manifest only (`replay.run_spec`; old Town manifests infer domain `town` and `lives_saved`).
+The pre-existing `scenario` field keeps its meaning (the real-data pack block), which is why
+the id is `scenario_id`. `controller_kinds` is the sorted set of seat controller kinds
+(`scripted` / `llm` / `replay`; a wrapped seat reports what it wraps), or null when the
+manifest does not describe its controllers. `GET /api/runs/{id}/evidence` serves
+`evidence.export_run(run_dir, include_index=False)` in a threadpool (404 unknown run, 422
+with a path-free message when the directory is not a readable run).
+`GET /api/runs/{id}/views[?tick=N]` serves each seat's recorded observation from
+`observations.ndjson` (`{available, ticks_recorded, omitted, ticks: {tick: {agent: {role,
+digest, observation}}}}`); the recorded model input (`rendered`) is never served, and a run
+without the file returns `available: false` with "this run was not recorded with
+observations" — a view is never reconstructed from world state. The export's
+`verification` block carries the verifier's `fixture` (`sha256`, `pinned`).
+
+**UI.** Pure derivations live in `web/src/lib/recovery.ts` (owner lanes, scrubber markers,
+per-tick filters, metric formatting, controller labels, comparability). Runs are grouped by
+domain and every metric is printed with its unit. The scrubber reuses `usePlaybackClock`
+and marks ownership changes (not default assignments), the first tick of each scheduled
+silence, rejections and verifier findings of severity `safety`. Owner lanes show owner,
+mechanism, initiator, authority start (change tick + 1) and work events by actor; where a
+domain records only changes, the stretch before the first change is shown from that
+change's `previous_owner` and labelled as such. Obligations show the verified class per
+order, totals, the endpoint with its bounds, a SAFETY FAIL banner when `safety_pass` is
+false and "Fixture: not pinned" with a caption mirroring the trust boundary in
+`docs/enterprise-evidence.md`; a domain without a verifier says so and lists its own scores.
+Compare shows two columns on one tick; runs of different domains are never placed on one
+scale, and a paired difference appears only for the same domain, scenario and seed. Deep
+link: `?recovery=<run_id>[&vs=<run_id>]&t=<tick>`. Colours come from palette tokens
+(`OBLIGATION_CLASS_COLORS`, `MECHANISM_COLORS`, `RECOVERY_MARKER_COLORS`), always paired
+with a text label.
+
 ## Mission Control map (Map-tab redesign — submission polish)
 
 Reskins the **Map tab only** into a "Mission Control / EOC" command-center: an
