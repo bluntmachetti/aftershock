@@ -156,6 +156,9 @@ class Engine:
         # delivered info_shares, so late or misdirected replies get a precise reason
         self._closed: dict[str, tuple[int, str]] = {}
         self._no_reply: set[str] = set()
+        # CURRENT only: the tick each routed proposal id was first used. An id names
+        # one proposal for the whole run, so a reply can never bind to a later reuse.
+        self._proposal_ticks: dict[str, int] = {}
 
     @property
     def protocol(self) -> ProtocolPolicy:
@@ -419,11 +422,14 @@ class Engine:
                 reason: str | None = None
                 if prop.sender == agent_id:
                     route, reason = classify(policy, prop, sorted_ids)
-                    if route is not None and policy.typed_addressing and (
-                        prop.proposal_id in seen_proposal_ids
-                        or prop.proposal_id in self._pending
-                    ):
-                        route, reason = None, f"duplicate proposal_id {prop.proposal_id!r}"
+                    if route is not None and policy.typed_addressing:
+                        if prop.proposal_id in seen_proposal_ids:
+                            route, reason = None, f"duplicate proposal_id {prop.proposal_id!r}"
+                        elif prop.proposal_id in self._proposal_ticks:
+                            route, reason = None, (
+                                f"duplicate proposal_id {prop.proposal_id!r} (already used "
+                                f"at tick {self._proposal_ticks[prop.proposal_id]})"
+                            )
                 p_eid = trace.emit(
                     "proposal.submitted", proposal_id=prop.proposal_id, sender=prop.sender,
                     recipient=prop.recipient, kind=prop.kind.value,
@@ -457,6 +463,8 @@ class Engine:
                     )
                     continue
                 seen_proposal_ids.add(prop.proposal_id)
+                if policy.typed_addressing:
+                    self._proposal_ticks[prop.proposal_id] = tick
                 valid_proposals.append(prop)
                 routed.append((prop, route, p_eid))
 

@@ -437,7 +437,7 @@ async def test_duplicate_of_pending_bilateral_rejected(tmp_path: Path) -> None:
     engine, _agents, _ = make_engine(tmp_path, {"alpha": alpha}, protocol=ttl2)
     records = await run_steps(engine, 2)
     dup = [r for r in records[1].rulings if r.decided_by == "kernel:addressing"]
-    assert [r.reason for r in dup] == ["duplicate proposal_id 'p0'"]
+    assert [r.reason for r in dup] == ["duplicate proposal_id 'p0' (already used at tick 0)"]
 
 
 @pytest.mark.asyncio
@@ -775,3 +775,81 @@ async def test_legacy_accepts_both_claims_second_is_silent_noop(tmp_path: Path) 
     assert records[0].rejected == ()
     assert [e.kind for e in records[0].events] == ["slot_taken"]
     assert agents["gamma"].seen[1].rejections == ()
+
+
+# ---------------------------------------------------------------------------
+# A proposal id names one proposal for the whole run
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_closed_id_cannot_rebind_late_reply(tmp_path: Path) -> None:
+    """An expired handoff's id is reused; a delayed reply to the ORIGINAL must not
+    be counted as an answer to the new proposal."""
+
+    def alpha(obs: Observation) -> AgentResponse:
+        proposals = (handoff("p0"),) if obs.tick in (0, 2) else ()
+        return AgentResponse(agent_id="alpha", proposals=proposals)
+
+    engine, agents, _ = make_engine(
+        tmp_path, {"alpha": alpha, "beta": reply_at(3, "beta", ("p0", True))}
+    )
+    records = await run_steps(engine, 5)
+
+    assert not any(
+        ruling.accepted
+        for record in records
+        for ruling in record.rulings
+        if ruling.proposal_id == "p0"
+    )
+    # The reuse itself is refused, with a reason, and the sender is told.
+    reuse = [r for r in records[2].rulings if r.proposal_id == "p0"]
+    assert [(r.accepted, r.decided_by) for r in reuse] == [(False, "kernel:addressing")]
+    assert "already used at tick 0" in reuse[0].reason
+    assert rulings_for(agents["alpha"].seen[3], "p0") == reuse
+    # Nothing was delivered for the refused reuse, so beta's late reply is just late.
+    assert not agents["beta"].seen[3].inbox
+    late = _rejections(agents["beta"].seen[4], "p0")
+    assert len(late) == 1 and "already resolved at tick 1 (expired)" in late[0].reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["arbitrated", "broadcast"])
+async def test_proposal_id_reuse_rejected_for_every_route(tmp_path: Path, kind: str) -> None:
+    from aftershock.kernel.protocol import ProposalKind
+
+    def make(pid: str) -> Proposal:
+        if kind == "arbitrated":
+            return Proposal(
+                proposal_id=pid, sender="alpha", recipient=None,
+                kind=ProposalKind.RESOURCE_REQUEST, body={},
+            )
+        return Proposal(
+            proposal_id=pid, sender="alpha", recipient=None,
+            kind=ProposalKind.INFO_SHARE, body={},
+        )
+
+    def alpha(obs: Observation) -> AgentResponse:
+        proposals = (make("p0"),) if obs.tick in (0, 2) else ()
+        return AgentResponse(agent_id="alpha", proposals=proposals)
+
+    engine, _, _ = make_engine(tmp_path, {"alpha": alpha})
+    records = await run_steps(engine, 4)
+    reuse = [r for r in records[2].rulings if r.proposal_id == "p0"]
+    assert [(r.accepted, r.decided_by) for r in reuse] == [(False, "kernel:addressing")]
+    assert "already used at tick 0" in reuse[0].reason
+
+
+@pytest.mark.asyncio
+async def test_legacy_allows_proposal_id_reuse(tmp_path: Path) -> None:
+    """Published behaviour, kept reproducible: ids were never checked across ticks."""
+
+    def alpha(obs: Observation) -> AgentResponse:
+        proposals = (handoff("p0"),) if obs.tick in (0, 2) else ()
+        return AgentResponse(agent_id="alpha", proposals=proposals)
+
+    engine, _, _ = make_engine(
+        tmp_path, {"alpha": alpha, "beta": reply_at(3, "beta", ("p0", True))}, protocol=LEGACY
+    )
+    records = await run_steps(engine, 5)
+    assert [r.accepted for r in records[3].rulings if r.proposal_id == "p0"] == [True]

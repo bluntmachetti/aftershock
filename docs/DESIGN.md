@@ -223,13 +223,16 @@ are validated against the pre-apply world, then all accepted ones are applied.
 | task_handoff | rejected: recipient required | BILATERAL |
 
 Also rejected: an unknown recipient, a self-addressed proposal, and a `proposal_id` that
-duplicates another proposal in the same tick or a still-pending bilateral. Each rejection is
+was already used by any routed proposal earlier in the run (same tick, still pending, or
+long closed) — an id names one proposal for the whole run, so a delayed reply to an expired
+proposal can never be counted for a later one that reuses its id. Each rejection is
 `ProposalRuling(accepted=False, decided_by="kernel:addressing", reason=...)`, recorded in
 the tick it was sent and delivered to the sender next tick. Reasons name the valid
 recipients (sorted, sender excluded), e.g. `escalation requires a recipient; valid
 recipients: commander, comms, fire`; `unknown recipient 'x'; valid recipients: ...`;
 `cannot address a proposal to yourself; valid recipients: ...`; `resource_request is
-arbitrated; omit the recipient`; `duplicate proposal_id 'p'`.
+arbitrated; omit the recipient`; `duplicate proposal_id 'p'` (same tick) or `duplicate
+proposal_id 'p' (already used at tick N)`.
 
 **CURRENT bilateral lifecycle.** Sent at t ⇒ pending `{proposal, sent_tick,
 deliver_tick=t+1, last_response_tick=t+ttl}`, in the recipient's inbox at t+1 and again on
