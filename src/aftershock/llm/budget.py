@@ -204,8 +204,8 @@ _MOST_TOKENS_A_REPLY_CAN_REPORT = 1_000_000_000
 
 
 def _positive_int(value: Any) -> bool:
-    return (not isinstance(value, bool) and isinstance(value, int)
-            and 0 < value <= _MOST_TOKENS_A_REPLY_CAN_REPORT)
+    # Exactly an int: not a boolean, and not a subclass whose arithmetic is its own.
+    return type(value) is int and 0 < value <= _MOST_TOKENS_A_REPLY_CAN_REPORT
 
 
 def reported_usage(result: Any) -> tuple[int, int] | None:
@@ -216,7 +216,9 @@ def reported_usage(result: Any) -> tuple[int, int] | None:
     too large to be a token count or anything that is not an integer has not told us
     its cost: a provider fills a missing figure with zero, and a call that was
     answered used at least one token each way. Such a call is charged as unknown.
-    Reading the figures never raises, whatever the reply object does.
+    An error raised by the reply object while it is read means the same. (Something
+    that is not an error, such as a cancellation, passes through; the caller charges
+    the call before letting it go on.)
     """
     try:
         usage = getattr(result, "usage", None)
@@ -226,6 +228,21 @@ def reported_usage(result: Any) -> tuple[int, int] | None:
             return None
         return prompt, completion
     except Exception:  # noqa: BLE001 — a reply that cannot be read has stated no cost
+        return None
+
+
+def _stated_cost(result: Any, prices: tuple[float, float]) -> tuple[float, int, int] | None:
+    """(USD, prompt tokens, completion tokens) a reply states, or None when it states
+    no cost that can be booked. No error raised on the way gets out of here."""
+    try:
+        usage = reported_usage(result)
+        if usage is None:
+            return None
+        cost = _price(prices, *usage)
+        if type(cost) is not float or not math.isfinite(cost) or cost < 0:
+            return None
+        return cost, usage[0], usage[1]
+    except Exception:  # noqa: BLE001 — a reply that cannot be priced has stated no cost
         return None
 
 
@@ -350,28 +367,24 @@ class BudgetedProvider:
                 prices, input_bound, output_cap, reservation = self._admit(
                     model, system, user, tools)
                 self.calls += 1
+                # Once the call is sent it must be charged, whatever happens next: the
+                # provider raising, a cancellation, or a reply that cannot be read or
+                # priced. Everything up to the booking is inside this one guard, and
+                # what it does not turn into a stated cost is charged as unknown.
                 try:
                     result = await self._inner.chat(
                         model=model, system=system, user=user, temperature=temperature,
                         json_mode=json_mode, tools=tools, tool_choice=tool_choice, seed=seed,
                         max_output_tokens=output_cap,
                     )
+                    stated = _stated_cost(result, prices)
                 except BaseException:
                     self._book_unknown(model, reservation)
                     raise
-                # From here the call has been sent and must be charged, whatever the
-                # reply holds: nothing below may leave it unbooked.
-                usage = reported_usage(result)
-                cost = None
-                if usage is not None:
-                    try:
-                        cost = _price(prices, *usage)
-                    except (ArithmeticError, TypeError, ValueError):
-                        cost = None
-                if usage is None or cost is None or not math.isfinite(cost) or cost < 0:
+                if stated is None:
                     self._book_unknown(model, reservation)
                 else:
-                    prompt, completion = usage
+                    cost, prompt, completion = stated
                     self._book(model, cost, prompt, completion)
                     if (prompt > input_bound or completion > output_cap
                             or prompt + completion > self.max_tokens_per_call):

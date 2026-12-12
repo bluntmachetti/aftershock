@@ -81,8 +81,9 @@ message.
   `--max-usd`.
 - **Unknown usage is charged in full.** A call that fails, times out or is cancelled, or whose
   reply does not state both its prompt and its reply token count as positive whole numbers
-  (missing, only one of the two, zero, negative, malformed, larger than a billion tokens, or
-  in a reply that cannot be read or priced at all), is charged its full reservation.
+  (missing, only one of the two, zero, negative, malformed, not a plain integer, larger than
+  a billion tokens, or in a reply that cannot be read or priced at all), is charged its full
+  reservation. So is a call whose reply was being read when the run was cancelled.
   The report counts such calls and the dollars assumed for them separately
   (`calls_without_usage`, `usd_assumed_for_unknown_usage`), and spending stops. Once a call
   has been sent, nothing in its reply can leave it unbooked.

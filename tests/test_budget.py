@@ -486,6 +486,102 @@ def test_a_reply_that_cannot_be_read_or_priced_is_still_charged_and_stops() -> N
         assert inner.calls == 1
 
 
+class _Returns:
+    calls = 0
+
+    def __init__(self, reply: object) -> None:
+        self.reply = reply
+
+    async def chat(self, **_: object) -> object:
+        self.calls += 1
+        return self.reply
+
+
+@pytest.mark.parametrize("raised", [asyncio.CancelledError, KeyboardInterrupt, SystemExit])
+def test_a_reply_whose_reading_is_cancelled_is_charged_before_the_cancellation_goes_on(
+    raised: type[BaseException],
+) -> None:
+    """A cancellation is not an error and is not swallowed. The call was still sent."""
+
+    class Cancels:
+        text = "{}"
+        tool_calls = None
+
+        @property
+        def usage(self) -> object:
+            raise raised()
+
+    inner = _Returns(Cancels())
+    p = wrapped(inner, Budget(50, 1.0, None), max_output_tokens=300)  # type: ignore[arg-type]
+    with pytest.raises(raised):
+        call(p)
+    report = p.report()
+    assert report["usd"] == pytest.approx((SMALL_BOUND * 1.0 + 300 * 2.0) / 1_000_000)
+    assert report["calls_without_usage"] == 1 and report["stopped"] == STOP_UNKNOWN_USAGE
+    with pytest.raises(BudgetExceeded):
+        call(p)
+    assert inner.calls == 1
+
+
+def test_a_count_that_is_not_exactly_an_integer_is_not_usage() -> None:
+    """A subclass of int brings its own arithmetic; one whose multiplication raised
+    once left a sent call unbooked. Only a plain int is a token count."""
+
+    class Hostile(int):
+        def __mul__(self, other: object) -> int:
+            raise RuntimeError("no arithmetic for you")
+
+        __rmul__ = __mul__
+
+    class Polite(int):
+        pass
+
+    for prompt, completion in ((Hostile(40), 12), (40, Hostile(12)), (Polite(40), 12)):
+        reply = SimpleNamespace(text="{}", tool_calls=None, usage=SimpleNamespace(
+            prompt_tokens=prompt, completion_tokens=completion))
+        assert reported_usage(reply) is None
+        inner = _Returns(reply)
+        p = wrapped(inner, Budget(50, 1.0, None), max_output_tokens=300)  # type: ignore[arg-type]
+        call(p)
+        report = p.report()
+        assert report["usd"] == pytest.approx((SMALL_BOUND * 1.0 + 300 * 2.0) / 1_000_000)
+        assert report["stopped"] == STOP_UNKNOWN_USAGE
+        with pytest.raises(BudgetExceeded):
+            call(p)
+        assert inner.calls == 1
+
+
+def test_no_failure_while_pricing_leaves_a_sent_call_unbooked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whatever goes wrong between the reply and the booking, the call is charged."""
+    import aftershock.llm.budget as budget
+
+    real = budget._price
+    for failure in (RuntimeError("pricing failed"), MemoryError(), asyncio.CancelledError()):
+        def broken(prices: tuple[float, float], prompt: int, completion: int,
+                   failure: BaseException = failure) -> float:
+            if (prompt, completion) == (40, 12):   # the reply's usage, after the call was sent
+                raise failure
+            return real(prices, prompt, completion)
+
+        inner = StatedUsage(40, 12)
+        p = wrapped(inner, Budget(50, 1.0, None), max_output_tokens=300)  # type: ignore[arg-type]
+        with monkeypatch.context() as patch:
+            patch.setattr(budget, "_price", broken)
+            if isinstance(failure, Exception):
+                call(p)
+            else:
+                with pytest.raises(type(failure)):
+                    call(p)
+        report = p.report()
+        assert report["calls_without_usage"] == 1, failure
+        assert report["usd"] > 0 and report["stopped"] == STOP_UNKNOWN_USAGE
+        with pytest.raises(BudgetExceeded):
+            call(p)
+        assert inner.calls == 1
+
+
 def test_usage_far_over_the_bound_is_booked_as_stated_and_stops() -> None:
     """A believable count that breaks the bound is booked at what it says."""
     inner = StatedUsage(10**9, 10**9)
