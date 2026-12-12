@@ -35,6 +35,9 @@ def decision_contract(
     trim: bool = True,
     protocol: str = PROTOCOL_CURRENT,
     recipients: tuple[str, ...] = (),
+    *,
+    id_hint: str = "",
+    extra_rules: tuple[str, ...] = (),
 ) -> str:
     """Render the shared output contract for an LLM agent system prompt.
 
@@ -60,9 +63,19 @@ def decision_contract(
     id) and Section 4 gains the rule that a missing or unknown recipient is rejected
     and reported back. Decisions-only contracts (swarm/solo) are identical under
     both protocols.
+
+    ``id_hint`` and ``extra_rules`` carry the caller's domain wording, so this module
+    names no domain: ``id_hint`` is an example of the ids found in an observation
+    (Town passes ``mission ids like "m3", resource names``) and ``extra_rules`` are
+    further hard rules shown when the contract documents proposals (Town passes its
+    "resources are granted only through resource_request" rule).
     """
     addressing = protocol != PROTOCOL_LEGACY and bool(proposal_docs)
     lines: list[str] = []
+    id_examples = ", ".join(
+        part for part in (id_hint, "proposal ids" if proposal_docs else "") if part
+    )
+    ids_clause = f" ({id_examples})" if id_examples else ""
 
     if trim:
         # --- Section 1: JSON schema (compact single-line forms keep the same field
@@ -155,45 +168,26 @@ def decision_contract(
         # 25-word cap in the schema; FIELD-NOTES §21) ---
         lines.append("## Hard Rules")
         lines.append("")
+        lines.append(f"- Use exact ids from the observation{ids_clause} — never invent ids.")
         if proposal_docs:
-            lines.append(
-                "- Use exact ids from the observation"
-                " (mission ids like \"m3\", resource names, proposal ids) — never invent ids."
-            )
             lines.append(_ANSWER_RULE_CURRENT if addressing else _ANSWER_RULE_LEGACY)
-            lines.append(
-                "- Resources are granted only through resource_request proposals,"
-                " not dispatch decisions."
-            )
+            lines.extend(f"- {rule}" for rule in extra_rules)
             if addressing:
                 lines.append(_ADDRESSING_RULE)
         else:
-            lines.append(
-                "- Use exact ids from the observation"
-                " (mission ids like \"m3\", resource names) — never invent ids."
-            )
             lines.append("- Do not emit proposals or responses.")
     else:
         # --- Section 4: Hard rules (pre-§21 verbose form, before the dedup) ---
         lines.append("## Hard Rules")
         lines.append("")
         lines.append("- Output ONLY a JSON object; no markdown fences, no explanation.")
-        if proposal_docs:
-            lines.append(
-                "- Use exact ids exactly as they appear in the observation"
-                " (mission ids like \"m3\", resource names, proposal ids) — never invent ids."
-            )
-        else:
-            lines.append(
-                "- Use exact ids exactly as they appear in the observation"
-                " (mission ids like \"m3\", resource names) — never invent ids."
-            )
+        lines.append(
+            f"- Use exact ids exactly as they appear in the observation{ids_clause}"
+            " — never invent ids."
+        )
         if proposal_docs:
             lines.append(_ANSWER_RULE_CURRENT if addressing else _ANSWER_RULE_LEGACY)
-            lines.append(
-                "- Resources are granted only through resource_request proposals,"
-                " not dispatch decisions."
-            )
+            lines.extend(f"- {rule}" for rule in extra_rules)
             if addressing:
                 lines.append(_ADDRESSING_RULE)
         else:

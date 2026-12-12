@@ -17,6 +17,7 @@ from aftershock.kernel.roles import RoleSpec
 from aftershock.kernel.versions import PROTOCOL_CURRENT, PROTOCOL_LEGACY
 from aftershock.llm.agent import LLMAgent
 from aftershock.llm.contract import decision_contract
+from aftershock.llm.digest import render_observation
 from aftershock.llm.provider import Provider
 from aftershock.town.decisions import (
     BroadcastParams,
@@ -215,6 +216,13 @@ def proposal_docs_for(protocol: str, trim: bool = True) -> dict[str, str]:
 _TOWN_AGENT_IDS = ("commander", "comms", "fire", "infrastructure", "medical", "rescue")
 
 
+# Town's wording for the shared output contract (llm.contract names no domain).
+TOWN_ID_HINT = 'mission ids like "m3", resource names'
+TOWN_CONTRACT_RULES: tuple[str, ...] = (
+    "Resources are granted only through resource_request proposals, not dispatch decisions.",
+)
+
+
 def build_llm_agents(
     roles: dict[str, RoleSpec],
     provider: Provider,
@@ -368,6 +376,7 @@ def build_llm_agents(
                 tool_mapper=map_tool_calls,
                 engine_seed=engine_seed,
                 protocol=protocol,
+                renderer=render_observation,
             )
         else:
             contract = decision_contract(
@@ -377,6 +386,8 @@ def build_llm_agents(
                 trim=contract_trim,
                 protocol=protocol,
                 recipients=recipients,
+                id_hint=TOWN_ID_HINT,
+                extra_rules=TOWN_CONTRACT_RULES,
             )
             agents[agent_id] = LLMAgent(
                 agent_id=agent_id,
@@ -385,5 +396,6 @@ def build_llm_agents(
                 contract=contract,
                 engine_seed=engine_seed,
                 protocol=protocol,
+                renderer=render_observation,
             )
     return agents

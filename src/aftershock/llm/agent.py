@@ -1,7 +1,8 @@
 """LLM-backed agent: calls a Provider, parses the output, maps it to protocol types.
 
 System prompt = role.system_prompt + "\\n\\n" + contract
-User prompt   = render_observation(obs)
+User prompt   = renderer(obs) — supplied by the domain; the default is the
+                domain-neutral llm.render.render_generic (Town passes its digest)
 IDs           = f"{agent_id}-t{tick}-{i}" (decisions) / f"{agent_id}-t{tick}-p{i}" (proposals)
 Identity      = forced on every decision/proposal/response produced
 Inbox filter  = PROTOCOL_LEGACY only: responses whose proposal_id is not in the inbox
@@ -35,9 +36,9 @@ from aftershock.kernel.protocol import (
 )
 from aftershock.kernel.roles import RoleSpec
 from aftershock.kernel.versions import PROTOCOL_CURRENT, PROTOCOL_LEGACY
-from aftershock.llm.digest import render_observation
 from aftershock.llm.parse import LLMParseError, normalise_recipient, parse_llm_output
 from aftershock.llm.provider import Provider
+from aftershock.llm.render import render_generic
 
 
 def sample_seed(engine_seed: int, agent_id: str, tick: int) -> int:
@@ -72,8 +73,13 @@ class LLMAgent(Agent):
         tool_mapper: Callable[..., AgentResponse] | None = None,
         engine_seed: int | None = None,
         protocol: str = PROTOCOL_CURRENT,
+        renderer: Callable[[Observation], str] | None = None,
     ) -> None:
         super().__init__(agent_id, role.name)
+        # How an Observation becomes the user prompt. A domain passes its own
+        # renderer; with none, the domain-neutral rendering is used so a seat is
+        # never shown another domain's vocabulary by accident.
+        self._renderer: Callable[[Observation], str] = renderer or render_generic
         self._role = role
         self._provider = provider
         self._system = role.system_prompt + "\n\n" + contract
@@ -98,6 +104,28 @@ class LLMAgent(Agent):
         call, so it is present even when that call fails.
         """
         return None if self._input_record is None else dict(self._input_record)
+
+    def controller_record(self) -> dict[str, Any]:
+        """The resolved controller behind this seat, for manifests and fingerprints.
+
+        Identifiers and hashes only — never prompt text, an endpoint or a key.
+        """
+        tools = self._tool_defs
+        renderer = self._renderer
+        return {
+            "kind": "llm",
+            "model": self._role.model,
+            "mode": "tools" if self._role.use_tools else "json",
+            "prompt_sha256": _sha256(self._system),
+            "tools_sha256": (
+                _sha256(json.dumps(tools, sort_keys=True, separators=(",", ":")))
+                if tools
+                else None
+            ),
+            "renderer": f"{renderer.__module__}.{getattr(renderer, '__qualname__', '?')}",
+            "engine_seeded": self._engine_seed is not None,
+            "protocol": self._protocol,
+        }
 
     def pop_adapter_rejections(self) -> list[Rejection]:
         """Model output the adapter could not turn into protocol objects, last act().
@@ -133,7 +161,7 @@ class LLMAgent(Agent):
         """
         tick = observation.tick
         self._adapter_rejections = []
-        user = render_observation(observation)
+        user = self._renderer(observation)
         inbox_ids: frozenset[str] = frozenset(p.proposal_id for p in observation.inbox)
         seed: int | None = (
             sample_seed(self._engine_seed, self.agent_id, tick)

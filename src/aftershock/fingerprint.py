@@ -156,7 +156,12 @@ def describe_agent(agent: Any) -> dict[str, Any]:
     }
     system = getattr(inner, "_system", None)
     provider = getattr(inner, "_provider", None)
-    if isinstance(system, str) or provider is not None:
+    record = getattr(inner, "controller_record", None)
+    if callable(record):
+        # The agent states its own resolved controller (identifiers and hashes only).
+        desc.update(record())
+        desc["provider"] = provider_label(provider)
+    elif isinstance(system, str) or provider is not None:
         role_spec = getattr(inner, "_role", None)
         tools = getattr(inner, "_tool_defs", None)
         desc.update({

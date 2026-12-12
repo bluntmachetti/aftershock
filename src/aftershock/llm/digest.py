@@ -1,45 +1,17 @@
-"""Observation digest: sanitize agent-authored text and render Observation -> bounded string.
+"""Town observation digest: render a Town Observation to a bounded string.
 
-sanitize:  strip control sequences, backticks, role prefixes, collapse whitespace, cap length.
-render_observation: deterministic compact text for small-context models.
+render_observation: deterministic compact text for small-context models, in Town's
+vocabulary (pools, blocked districts, missions). The protocol sections and
+``sanitize`` are domain-neutral and live in ``llm.render``; ``sanitize`` is
+re-exported here for existing callers.
 """
 
 from __future__ import annotations
 
-import re
-
 from aftershock.kernel.protocol import Observation
+from aftershock.llm.render import render_protocol_sections, sanitize
 
-# Regex patterns compiled once
-_CONTROL_SEQ = re.compile(r"<\|[^|>]*\|>")  # <|...|> tokens
-_BACKTICK = re.compile(r"`+")
-_ROLE_PREFIX = re.compile(r"^(system|assistant|user)\s*:\s*", re.IGNORECASE)
-_WHITESPACE = re.compile(r"\s+")
-
-
-def sanitize(text: str, cap: int = 200) -> str:
-    """Sanitize agent-authored text for safe inclusion in another agent's prompt.
-
-    Steps (in order):
-    1. Strip <|...|> control sequences.
-    2. Remove backticks.
-    3. Collapse all whitespace (newlines, tabs, multiple spaces) to a single space.
-    4. Strip leading "system:", "assistant:", "user:" prefixes (case-insensitive).
-    5. Strip surrounding whitespace.
-    6. Cap to `cap` characters.
-    """
-    text = _CONTROL_SEQ.sub("", text)
-    text = _BACKTICK.sub("", text)
-    text = _WHITESPACE.sub(" ", text)
-    text = text.strip()
-    while True:
-        new = _ROLE_PREFIX.sub("", text)
-        if new == text:
-            break
-        text = new.strip()
-    if len(text) > cap:
-        text = text[:cap]
-    return text
+__all__ = ["render_observation", "sanitize"]
 
 
 def render_observation(obs: Observation, max_missions: int = 12) -> str:
@@ -125,63 +97,7 @@ def render_observation(obs: Observation, max_missions: int = 12) -> str:
         lines.append("  (none)")
     lines.append("")
 
-    # --- Section 5: YOUR INBOX ---
-    lines.append("YOUR INBOX")
-    if obs.inbox:
-        for proposal in obs.inbox:
-            body_str = _render_dict(proposal.body)
-            sanitized_body = sanitize(body_str, cap=200)
-            recipient_str = proposal.recipient or "all"
-            # Sanitize kernel-controlled fields too (defense-in-depth: a future change
-            # making kind a free str or admitting custom recipient labels would otherwise
-            # silently open a prompt-injection hole — DESIGN.md:403).
-            safe_sender = sanitize(proposal.sender, cap=64)
-            safe_kind = sanitize(str(proposal.kind), cap=32)
-            safe_recipient = sanitize(recipient_str, cap=64)
-            lines.append(
-                f"  [{proposal.proposal_id}] from={safe_sender}"
-                f" kind={safe_kind} to={safe_recipient}"
-            )
-            lines.append(f"    body: {sanitized_body}")
-    else:
-        lines.append("  (empty)")
-    lines.append("")
-
-    # --- Section 6: RULINGS ---
-    lines.append("RULINGS")
-    if obs.rulings:
-        for ruling in obs.rulings:
-            outcome = "accepted" if ruling.accepted else "declined"
-            reason_str = sanitize(ruling.reason, cap=200) if ruling.reason else ""
-            if reason_str:
-                lines.append(f"  [{ruling.proposal_id}] {outcome}: {reason_str}")
-            else:
-                lines.append(f"  [{ruling.proposal_id}] {outcome}")
-    else:
-        lines.append("  (none)")
-    lines.append("")
-
-    # --- Section 7: RECENTLY REJECTED ---
-    lines.append("RECENTLY REJECTED (last 3 ticks)")
-    if obs.rejections:
-        lines.append("  do not repeat these")
-        for rej in obs.rejections:
-            reason_str = sanitize(rej.reason, cap=200)
-            lines.append(f"  [{rej.decision_id}] {rej.decision_type}: {reason_str}")
-    else:
-        lines.append("  (none)")
-    lines.append("")
-
-    # --- Section 8: ALLOWED DECISIONS ---
-    lines.append("ALLOWED DECISIONS")
-    if obs.allowed_decisions:
-        lines.append("  " + "  ".join(obs.allowed_decisions))
-    else:
-        lines.append("  (none)")
+    # --- Sections 5-8: inbox, rulings, recent rejections, allowed decisions ---
+    lines.extend(render_protocol_sections(obs))
 
     return "\n".join(lines)
-
-
-def _render_dict(d: dict) -> str:
-    """Render a dict to a compact key=value string for display."""
-    return " ".join(f"{k}={v}" for k, v in sorted(d.items()))

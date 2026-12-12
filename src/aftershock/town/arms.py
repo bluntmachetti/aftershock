@@ -22,6 +22,7 @@ from aftershock.kernel.roles import RoleSpec, load_roles
 from aftershock.kernel.versions import PROTOCOL_CURRENT
 from aftershock.llm.agent import LLMAgent
 from aftershock.llm.contract import decision_contract
+from aftershock.llm.digest import render_observation
 from aftershock.town.counterfactual import GatedAgent, Intervention, SwitchingResolver
 from aftershock.town.decisions import register_all
 from aftershock.town.doctrine import doctrine_blocks, load_doctrine
@@ -33,7 +34,11 @@ from aftershock.town.heuristics import (
     MedicalScripted,
     RescueScripted,
 )
-from aftershock.town.prompts import DECISION_DOCS_DIRECT, build_llm_agents  # noqa: E402
+from aftershock.town.prompts import (  # noqa: E402
+    DECISION_DOCS_DIRECT,
+    TOWN_ID_HINT,
+    build_llm_agents,
+)
 from aftershock.town.scenario import ScenarioPack, town_from_scenario
 from aftershock.town.society import TownResolver, TownSociety
 from aftershock.town.state import TownState, new_town
@@ -304,6 +309,7 @@ def _build_swarm(
             proposal_docs={},  # swarm has no proposals — decisions-only contract
             trim=contract_trim,
             protocol=protocol,
+            id_hint=TOWN_ID_HINT,
         )
         agents[agent_id] = LLMAgent(
             agent_id=agent_id,
@@ -312,6 +318,7 @@ def _build_swarm(
             contract=contract,
             engine_seed=engine_seed,
             protocol=protocol,
+            renderer=render_observation,
         )
     return ArmSetup(
         world=world,
@@ -356,6 +363,7 @@ def _build_solo(
         proposal_docs={},  # solo has no proposals — decisions-only contract
         trim=contract_trim,
         protocol=protocol,
+        id_hint=TOWN_ID_HINT,
     )
     agents: dict[str, Agent] = {
         "solo": LLMAgent(
@@ -365,6 +373,7 @@ def _build_solo(
             contract=contract,
             engine_seed=engine_seed,
             protocol=protocol,
+            renderer=render_observation,
         )
     }
     return ArmSetup(
