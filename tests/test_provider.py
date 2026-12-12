@@ -665,3 +665,67 @@ def test_extra_prices_malformed_is_safe(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("AFTERSHOCK_MODEL_PRICES", "not-json-and-not-a-path")
     assert known_models() == set(MODEL_PRICES_USD_PER_MTOK)
     assert _compute_cost("anything", 100, 100) == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Unpriced models: usage kept, cost marked incomplete (never "free")
+# ---------------------------------------------------------------------------
+
+
+def test_is_priced_table_extra_and_explicit_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    from aftershock.llm.provider import is_priced
+
+    monkeypatch.setenv("AFTERSHOCK_MODEL_PRICES", '{"local-free": [0, 0]}')
+    assert is_priced("qwen3.5-flash")
+    assert is_priced("local-free")  # an explicit price of 0 is priced
+    assert not is_priced("mystery-model")
+    assert not is_priced("")
+
+
+def test_cost_report_flags_unpriced_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    from aftershock.kernel.ledger import CostLedger
+    from aftershock.llm.provider import cost_report
+
+    monkeypatch.delenv("AFTERSHOCK_MODEL_PRICES", raising=False)
+    ledger = CostLedger()
+    ledger.record(0, "a", TokenUsage(prompt_tokens=1000, completion_tokens=100,
+                                     cost_usd=0.00014, model="qwen3.5-flash"))
+    ledger.record(0, "b", TokenUsage(prompt_tokens=500, completion_tokens=50,
+                                     cost_usd=0.0, model="mystery-model"))
+    ledger.record(1, "b", TokenUsage(prompt_tokens=300, completion_tokens=30,
+                                     cost_usd=0.0, model="mystery-model"))
+    rep = cost_report(ledger.totals())
+    assert rep["cost_complete"] is False
+    assert rep["unpriced"] == {
+        "mystery-model": {"calls": 2, "prompt_tokens": 800, "completion_tokens": 80},
+    }
+    assert rep["priced_cost_usd"] == pytest.approx(0.00014)
+    assert rep["prompt_tokens"] == 1800  # usage preserved
+    assert rep["by_model"]["mystery-model"]["calls"] == 2
+
+
+def test_cost_report_fully_priced_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    from aftershock.kernel.ledger import CostLedger
+    from aftershock.llm.provider import cost_report
+
+    monkeypatch.delenv("AFTERSHOCK_MODEL_PRICES", raising=False)
+    ledger = CostLedger()
+    ledger.record(0, "a", TokenUsage(prompt_tokens=10, completion_tokens=1,
+                                     cost_usd=0.5, model="qwen3-max"))
+    totals = ledger.totals()
+    rep = cost_report(totals)
+    assert rep["cost_complete"] is True
+    assert rep["unpriced"] == {}
+    assert rep["priced_cost_usd"] == pytest.approx(0.5)
+    for k, v in totals.items():
+        assert rep[k] == v
+
+
+def test_cost_report_tokens_without_model_are_unpriced() -> None:
+    from aftershock.llm.provider import cost_report
+
+    totals = {"prompt_tokens": 10, "completion_tokens": 2, "cost_usd": 0.0,
+              "by_agent": {}, "by_model": {}}
+    rep = cost_report(totals)
+    assert rep["cost_complete"] is False
+    assert rep["unpriced"]["<unlabelled>"]["prompt_tokens"] == 10

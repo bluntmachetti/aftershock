@@ -22,6 +22,7 @@ from aftershock import stats
 from aftershock.kernel.engine import Engine
 from aftershock.kernel.recorder import Recorder
 from aftershock.kernel.versions import TICK_ACCOUNTING_VERSION
+from aftershock.llm.provider import cost_report
 from aftershock.town.arms import build_arm
 
 # Provenance stamp schema; bump when the stamp's field set changes.
@@ -369,6 +370,10 @@ def aggregate(
 
     lives_per_dollar = mean_lives_saved / mean_cost_usd is included only for
     arms whose mean_cost_usd > 0 (zero-cost arms like 'scripted' are omitted).
+    Each arm also carries ``cost_complete``; when any cell used a model with no known
+    price (``llm.provider.cost_report``), lives_per_dollar is None and
+    ``unpriced_models`` lists the models — the cost omits that usage, so a ratio would
+    overstate efficiency.
 
     Also produces the per-seed paired table: arm x seed -> lives_saved.
 
@@ -441,8 +446,20 @@ def aggregate(
         stat["mean_wall_s"] = _mean(wall_vals)
         stat["sd_wall_s"] = _sample_sd(wall_vals)
 
-        # lives_per_dollar: only for arms with mean cost > 0
-        if stat["mean_cost_usd"] > 0:
+        # Cost completeness: a model with no known price books $0.0, so a mean cost
+        # that includes its usage understates the real cost. Withhold the per-dollar
+        # figure (None, rendered "unpriced") instead of dividing by a partial cost.
+        unpriced_models = sorted({
+            model
+            for c in arm_cells
+            for model in cost_report(c.get("cost") or {})["unpriced"]
+        })
+        stat["cost_complete"] = not unpriced_models
+        if unpriced_models:
+            stat["unpriced_models"] = unpriced_models
+            stat["lives_per_dollar"] = None
+        # lives_per_dollar: only for fully priced arms with mean cost > 0
+        elif stat["mean_cost_usd"] > 0:
             stat["lives_per_dollar"] = stat["mean_lives_saved"] / stat["mean_cost_usd"]
 
         # team_alignment: mean across cells that have the key; null when none do
@@ -604,7 +621,12 @@ def render_markdown(agg: dict[str, Any]) -> str:
 
     for arm in sorted_arms:
         s = arm_stats[arm]
-        lpd = f"{s['lives_per_dollar']:.4f}" if "lives_per_dollar" in s else "—"
+        if "lives_per_dollar" not in s:
+            lpd = "—"
+        elif s["lives_per_dollar"] is None:
+            lpd = "unpriced"
+        else:
+            lpd = f"{s['lives_per_dollar']:.4f}"
         ta = s.get("mean_team_alignment")
         ta_str = f"{ta:.3f}" if ta is not None else "—"
         row = (
@@ -622,6 +644,16 @@ def render_markdown(agg: dict[str, Any]) -> str:
             f"| {ta_str} |"
         )
         lines.append(row)
+
+    incomplete = [a for a in sorted_arms if arm_stats[a].get("cost_complete") is False]
+    if incomplete:
+        lines.append("")
+        for arm in incomplete:
+            models = ", ".join(arm_stats[arm].get("unpriced_models", []))
+            lines.append(
+                f"_{arm}: cost is incomplete — no known price for {models}; "
+                "mean_cost_usd covers priced usage only and lives_per_dollar is withheld._"
+            )
 
     lines.append("")
 

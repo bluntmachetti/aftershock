@@ -86,3 +86,17 @@ def test_multi_tick_same_agent_accumulates():
     assert t["by_agent"]["fire"]["completion_tokens"] == 10
     assert t["by_agent"]["fire"]["cost_usd"] == pytest.approx(0.005)
 
+
+
+def test_calls_counted_per_agent_and_model():
+    ledger = CostLedger()
+    ledger.record(0, "a1", _usage(100, 10, 0.01, "fast"))
+    ledger.record(1, "a1", _usage(50, 5, 0.0, "unpriced-x"))
+    ledger.record(1, "a2", _usage(20, 2, 0.002, "fast"))
+    t = ledger.totals()
+    assert t["by_agent"]["a1"]["calls"] == 2
+    assert t["by_agent"]["a2"]["calls"] == 1
+    assert t["by_model"]["fast"]["calls"] == 2
+    assert t["by_model"]["unpriced-x"] == {
+        "prompt_tokens": 50, "completion_tokens": 5, "cost_usd": 0.0, "calls": 1,
+    }

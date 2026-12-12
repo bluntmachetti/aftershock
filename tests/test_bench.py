@@ -1368,3 +1368,56 @@ def test_run_ablation_contract_resumes_both_sides() -> None:
         run_ablation("society", "society", seeds=[42], ticks=2,
                      provider=MockProvider(script=script), out_dir=out, ablate="contract")
         assert calls["n"] == first, "resume must not re-execute completed cells"
+
+
+# ---------------------------------------------------------------------------
+# Unpriced models: per-dollar efficiency withheld, not computed from a partial cost
+# ---------------------------------------------------------------------------
+
+
+def _with_models(cell: dict[str, Any], by_model: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    cell["cost"]["by_model"] = by_model
+    cell["cost"]["prompt_tokens"] = sum(m["prompt_tokens"] for m in by_model.values())
+    cell["cost"]["completion_tokens"] = sum(m["completion_tokens"] for m in by_model.values())
+    return cell
+
+
+def test_aggregate_unpriced_model_withholds_lives_per_dollar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("AFTERSHOCK_MODEL_PRICES", raising=False)
+    priced = {"prompt_tokens": 100, "completion_tokens": 10, "cost_usd": 0.05, "calls": 3}
+    unpriced = {"prompt_tokens": 400, "completion_tokens": 40, "cost_usd": 0.0, "calls": 2}
+    cells = [
+        _with_models(_make_cell("mix", 1, 10.0, 1.0, 2.0, 0.0, 0.05, 1.0),
+                     {"qwen3.5-flash": priced, "mystery-model": unpriced}),
+        _with_models(_make_cell("mix", 2, 12.0, 1.0, 2.0, 0.0, 0.05, 1.0),
+                     {"qwen3.5-flash": priced}),
+    ]
+    agg = aggregate(cells)
+    arm = agg["arms"]["mix"]
+    assert arm["lives_per_dollar"] is None
+    assert arm["cost_complete"] is False
+    assert arm["unpriced_models"] == ["mystery-model"]
+    md = render_markdown(agg)
+    row = next(ln for ln in md.splitlines() if ln.startswith("| mix "))
+    assert "unpriced" in row
+    assert "mystery-model" in md and "cost is incomplete" in md
+
+
+def test_aggregate_fully_priced_lives_per_dollar_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("AFTERSHOCK_MODEL_PRICES", raising=False)
+    priced = {"prompt_tokens": 100, "completion_tokens": 10, "cost_usd": 0.1, "calls": 3}
+    cells = [
+        _with_models(_make_cell("soc", 1, 10.0, 1.0, 2.0, 0.0, 0.1, 1.0),
+                     {"qwen3.5-flash": priced}),
+        _with_models(_make_cell("soc", 2, 20.0, 1.0, 2.0, 0.0, 0.1, 1.0),
+                     {"qwen3.5-flash": priced}),
+    ]
+    agg = aggregate(cells)
+    arm = agg["arms"]["soc"]
+    assert math.isclose(arm["lives_per_dollar"], 150.0, rel_tol=1e-9)
+    assert arm["cost_complete"] is True
+    assert "cost is incomplete" not in render_markdown(agg)
