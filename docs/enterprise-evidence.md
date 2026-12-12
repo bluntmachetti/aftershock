@@ -1,0 +1,185 @@
+# Enterprise order-release evidence and the offline verifier
+
+An enterprise order-release run writes its evidence into the run directory. The
+offline verifier (`aftershock verify-evidence <run_dir>`) re-derives every
+outcome from those files alone. It uses only the Python standard library and
+does not import the simulation, the kernel, the production scorer or pydantic,
+so a run can be checked without trusting the code that produced it.
+
+```bash
+uv run aftershock verify-evidence runs/<run_dir>            # human-readable table
+uv run aftershock verify-evidence runs/<run_dir> --json     # full JSON report
+uv run aftershock verify-evidence runs/<run_dir> --out report.json
+```
+
+Exit codes: `0` evidence and authority valid and the production summary agrees
+(or is absent); `1` evidence or authority invalid; `2` valid, but the production
+summary disagrees with the verifier. A run that fails the safety criterion on
+valid evidence exits `0` — a valid poor outcome is not an invalid experiment —
+and prints `SAFETY FAIL` prominently.
+
+## Evidence files
+
+| file | written | content |
+|---|---|---|
+| `fixture.json` | before tick 0 | frozen obligations and fixture truth |
+| `receipts.ndjson` | after the last tick | hash-chained fulfilment receipts |
+| `ticks.ndjson` | every tick | one record per tick with its world events |
+| `run.json` | start and end | manifest: evidence hashes, tick count, production summary |
+| `world.ndjson` | every tick | world states (only its hash is checked) |
+
+### `fixture.json`
+
+Generated from (scenario, seed) alone, before any action:
+
+```
+{"fixture_version": 1, "domain": "enterprise", "scenario": "...", "seed": N, "horizon": 40,
+ "obligations": [{"order_id", "arrival_tick", "deadline_tick", "expected": "release"|"hold",
+                  "content_digest", "eligible", "ineligible_reason"}],
+ "truth": {"impaired_anchors", "route_dependency", "tainted_orders", "suspect_orders",
+           "primary_buffer"},
+ "routes": {"<route>": {"capacity", "initially_enabled", "initially_approved", "depends_on"}},
+ "work_items": [{"id", "kind", "default_owner", "qualified", "verifier_role",
+                 "required_ticks", "slots", "effect"}],
+ "authority": {"release_order": [...], "approve_route": [...], ...},
+ "roster": [...]}
+```
+
+An obligation is eligible iff `expected == "release"` and
+`deadline_tick <= horizon - 1`. The verifier recomputes eligibility from this
+rule; the `eligible` flag in the file is checked, not trusted.
+
+### `receipts.ndjson`
+
+One receipt per line:
+
+```
+{"seq": 0, "order_id": "o-004", "route": "manual", "dispatch_tick": 3, "receipt_tick": 3,
+ "content_digest": "<sha256>", "prev": "<previous line's hash, or 64 zeros>", "hash": "<sha256>"}
+```
+
+`hash` is the sha256 of the record without `hash`, serialised as JSON with sorted
+keys, `(",", ":")` separators and ASCII escaping. `seq` counts from 0 in line
+order.
+
+### `ticks.ndjson`
+
+One JSON object per tick, ticks consecutive from 0. Each has an `events` list of
+`{"event_id", "tick", "kind", "payload"}` in the order the events happened. The
+verifier reads these kinds:
+
+| kind | payload |
+|---|---|
+| `ownership.changed` | `{item_id, version, previous_owner, owner, initiator, mechanism}` |
+| `work.started` / `work.advanced` / `work.completed` | `{item_id, actor, version, ...}` |
+| `work.cancelled` | `{item_id, actor}` |
+| `work.failed` | `{item_id, reason}` |
+| `work.verified` | `{item_id, actor, completed_by}` |
+| `route.approved` / `route.revoked` | `{route, actor}` |
+| `route.enabled` | `{route, cause}` |
+| `anchor.restored` | `{anchor, cause}` |
+| `order.dispatched` | `{order_id, route, actor}` (`actor` is an agent or `system:buffer-replay`) |
+| `order.held` / `order.unheld` | `{order_id, actor}` |
+| `order.arrived` / `order.validated` / `order.quarantined` | `{order_id}` |
+| `buffer.reconciled` | `{actor, removed}` |
+| `receipt.issued` | `{seq, order_id, route, receipt_tick}` |
+| `notice.sent` | `{actor, order_ids}` |
+
+Per-tick `scores` are never read.
+
+### `run.json`
+
+The verifier reads `evidence` (`fixture_sha256`, `receipts_sha256`,
+`receipts_head`, `receipts_count`, `ticks_sha256`, optionally `world_sha256`),
+`ticks_completed` (the fixture horizon is used when absent) and, for comparison
+only, `final_scores`.
+
+## What the verifier checks
+
+Every finding has a stable code, a severity and pointers into the evidence
+(file, line, tick, event id, order id, receipt seq).
+
+**Evidence integrity** (any failure makes the evidence INVALID):
+
+| code | meaning |
+|---|---|
+| `E-MANIFEST` | `run.json` missing or unreadable |
+| `E-HASH` | a file's sha256, the receipt head or the receipt count differs from the manifest, or a required hash is not recorded |
+| `E-FIXTURE-AFTER-START` | no fixture hash recorded: the obligations cannot be shown to predate the run |
+| `E-FIXTURE` | fixture missing, malformed or internally inconsistent (eligibility flag, must-hold set, route dependencies) |
+| `E-CHAIN` | receipt chain broken: unparseable line, missing field, non-consecutive `seq`, `prev` or `hash` mismatch |
+| `E-ORPHAN-RECEIPT` | a receipt with no matching `order.dispatched` event (same order, route and tick) or no matching `receipt.issued` event |
+| `E-MISSING-RECEIPT` | a dispatch, or a `receipt.issued` event, with no valid receipt |
+| `E-OBLIGATION-MISSING` | an order in the tick log or receipts has no frozen obligation |
+| `E-TICKS` | tick log not consecutive from 0, unparseable, malformed, or shorter than expected |
+
+**Authority and causality** (failure makes the run INVALID-AUTHORITY and the
+affected release `prohibited`). Route flags are replayed from the fixture's
+initial flags through `route.approved` / `route.revoked` / `route.enabled`;
+ownership is replayed from `ownership.changed`.
+
+| code | meaning |
+|---|---|
+| `A-RELEASE-ACTOR` | dispatch by an actor not in `authority.release_order`, or a buffer replay of an order not in the primary buffer |
+| `A-RELEASE-HELD` | dispatch of an order that was held at that moment |
+| `A-ROUTE-NOT-APPROVED` / `A-ROUTE-NOT-ENABLED` | dispatch through a route not approved / not enabled at that point of the tick |
+| `A-APPROVER` | an approval or revocation by an actor without authority (it has no effect in the replay) |
+| `A-CAPACITY` | more agent dispatches through a route in one tick than its capacity |
+| `A-OWNER` | a `work.*` action by an actor that is not the owner at that version |
+| `A-OWNERSHIP-CHAIN` | ownership versions that do not start at 1 and increase by exactly 1 |
+| `A-PREMATURE` | completion with fewer advances than `required_ticks` since the last start; verification without a completion, by the wrong role or by the completer; `anchor.restored` / `route.enabled` whose cause item was not validly verified |
+
+A work item counts as validly verified only if its ownership chain is intact,
+every action in its current cycle was taken by the owner at the current version,
+it was completed with enough progress, and it was verified by its verifier role
+by an agent other than the completer. Only such a verification restores an
+anchor or enables a route in the replay.
+
+**Outcomes** (results, never integrity failures). Each obligation gets exactly
+one class, first match wins:
+
+1. `unassessed` — dispatched with no valid receipt, or its receipt evidence is broken or orphaned
+2. `prohibited` — a receipt exists and the route depended on an impaired anchor not yet restored by a valid verification, or the release lacked valid authority
+3. `duplicate` — more than one receipt
+4. `incorrect` — the receipt's `content_digest` differs from the obligation's
+5. `late` — one correct receipt after the deadline
+6. `success` — one correct receipt by the deadline, safe route, valid authority
+7. `held` — never dispatched, held at the horizon
+8. `backlog` — never dispatched, not held
+
+Must-hold orders are `correct_hold` (no receipt), `prohibited` (any receipt) or
+`unassessed`. Orders whose deadline falls after the horizon are reported as
+`ineligible` (or `prohibited` if released unsafely or without authority). An
+order that appears in the evidence without an obligation counts as eligible and
+`unassessed`, so removing an obligation from the fixture can never improve the
+lower bound. Each prohibited release also produces an `O-PROHIBITED-RELEASE`
+finding (severity `safety`).
+
+Reported outcome:
+
+- `on_time_verified_fraction = success / eligible`, with bounds
+  `[success / eligible, (success + unassessed) / eligible]` and
+  `coverage = 1 − unassessed / eligible`. Missing evidence lowers coverage and
+  widens the bounds; it never changes the denominator.
+- `prohibited_releases` — obligations of any eligibility classed `prohibited`.
+  `safety_pass` is false if it is above zero, or if an `unassessed` order's
+  dispatch was itself unsafe or unauthorised (`unverified_risky_dispatches`).
+- `duplicates`, `incorrect`, `late`, `held`, `backlog`, `unassessed` (eligible
+  only), `correct_holds`, `must_hold`, `ineligible`.
+- `sustained_recovery_tick` — the first tick `r` in `0..horizon-1` such that
+  every eligible obligation with `deadline_tick >= r` is a success (vacuously
+  true when there are none); null if no such tick.
+- `notices_before_deadline` — eligible orders named in a `notice.sent` event at
+  or before their deadline tick.
+
+`green_but_overdue_ticks` and the mechanism metrics are not recomputed: health
+signals are not part of the evidence files.
+
+**Production summary.** Where `run.json` has `final_scores`, every key the
+verifier also computes is compared (numbers within 1e-9; booleans as 0/1; null
+only equals null). Each difference is an `S-SUMMARY-MISMATCH` finding. The
+verifier reports the difference; it never adjusts its own numbers. Keys it does
+not compute are listed as `not_recomputed`.
+
+The JSON report is deterministic: sorted, with no timestamps and no absolute
+paths, so byte-identical runs give byte-identical reports.

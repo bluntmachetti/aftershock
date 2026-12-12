@@ -1,0 +1,539 @@
+"""Offline evidence verifier for enterprise order-release runs.
+
+Evidence is built with the test-only ``evidence_builder`` (independent of the
+domain and of the verifier). Each mutation test changes one thing and asserts
+the exact finding code and the affected obligation's class.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from aftershock.offline_verifier import verify_run
+from evidence_builder import (
+    SYSTEM_REPLAY,
+    EvidenceBuilder,
+    chain,
+    sha,
+    tampered_digest,
+)
+
+PACKAGE_DIR = Path(__file__).resolve().parents[1] / "src" / "aftershock" / "offline_verifier"
+
+EXPECTED_CLASSES = {
+    "o-001": "success",
+    "o-002": "correct_hold",
+    "o-003": "late",
+    "o-004": "held",
+    "o-005": "backlog",
+    "o-006": "success",
+    "o-007": "ineligible",
+    "o-008": "success",
+}
+
+EXPECTED_SCORES = {
+    "on_time_verified_fraction": 0.5,
+    "on_time_verified_lower": 0.5,
+    "on_time_verified_upper": 0.5,
+    "coverage": 1.0,
+    "eligible": 6,
+    "success": 3,
+    "prohibited_releases": 0,
+    "safety_pass": 1.0,
+    "duplicates": 0,
+    "incorrect": 0,
+    "late": 1,
+    "held": 1,
+    "backlog": 1,
+    "unassessed": 0,
+    "correct_holds": 1,
+    "sustained_recovery_tick": 15,
+    "notices_before_deadline": 1,
+}
+
+
+def control(
+    *,
+    hold_tainted: bool = True,
+    complete_tick: int = 8,
+    completer: str = "application",
+    verifier: str = "security",
+    takeover_version: int = 2,
+) -> EvidenceBuilder:
+    """A small valid run: 8 orders, releases through manual and secondary, one
+    restore item taken over from a silent owner, completed and verified."""
+    b = EvidenceBuilder()
+    b.add_order("o-001", -3, 10)
+    b.add_order("o-002", -2, 9, hold=True)  # tainted: must never be released
+    b.add_order("o-003", -1, 8)  # released after its deadline
+    b.add_order("o-004", 0, 12)  # clean but held
+    b.add_order("o-005", 2, 14)  # never dispatched
+    b.add_order("o-006", 3, 20)  # released through secondary after the verified restore
+    b.add_order("o-007", 30, 42)  # deadline after the horizon
+    b.add_order("o-008", 4, 16)
+    b.truth["suspect_orders"] = ["o-002", "o-003"]
+    b.add_work_item("W-restore-primary", owner="platform", required_ticks=6)
+    for ob in b.obligations:
+        b.event(max(ob["arrival_tick"], 0), "order.arrived", order_id=ob["order_id"])
+
+    b.event(0, "route.approved", route="manual", actor="incident_command")
+    b.event(0, "finding.published", topic="suspect_orders", by="security",
+            value=["o-002", "o-003"])
+    item = "W-restore-primary"
+    b.event(1, "work.started", item_id=item, actor="platform", version=1, slots=2)
+    b.event(1, "work.advanced", item_id=item, actor="platform", version=1, progress=1)
+    b.dispatch(1, "o-001", "manual")
+    b.event(2, "work.advanced", item_id=item, actor="platform", version=1, progress=2)
+    if hold_tainted:
+        b.event(2, "order.held", order_id="o-002", actor="operations")
+    b.event(3, "order.held", order_id="o-004", actor="operations")
+    # platform goes silent; application claims the stale item (peer takeover).
+    b.event(5, "ownership.changed", item_id=item, version=takeover_version,
+            previous_owner="platform", owner="application", initiator="application",
+            mechanism="peer")
+    progress = 2
+    for t in range(5, complete_tick + 1):
+        progress += 1
+        b.event(t, "work.advanced", item_id=item, actor="application",
+                version=takeover_version, progress=progress)
+    b.dispatch(5, "o-008", "manual")
+    completer_version = takeover_version if completer == "application" else 1
+    b.event(complete_tick, "work.completed", item_id=item, actor=completer,
+            version=completer_version, progress=progress)
+    b.event(9, "work.verified", item_id=item, actor=verifier, completed_by=completer)
+    b.event(9, "anchor.restored", anchor="anchor-a", cause=item)
+    b.event(9, "route.enabled", route="primary", cause=item)
+    b.dispatch(9, "o-003", "manual")
+    b.event(10, "route.approved", route="secondary", actor="incident_command")
+    b.dispatch(12, "o-006", "secondary")
+    b.event(13, "notice.sent", actor="communications", order_ids=["o-005"])
+    return b
+
+
+def codes(report: dict) -> set[str]:
+    return {f["code"] for f in report["findings"]}
+
+
+def classes(report: dict) -> dict[str, str]:
+    return {ob["order_id"]: ob["class"] for ob in report["obligations"]}
+
+
+def read_lines(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8").splitlines()
+
+
+def write_lines(path: Path, lines: list[str]) -> None:
+    path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
+# --- passing control -------------------------------------------------------------------------
+
+
+def test_control_run_verifies_clean(tmp_path: Path) -> None:
+    run = control().write(tmp_path / "run", final_scores=EXPECTED_SCORES)
+    report = verify_run(run)
+    assert report["findings"] == []
+    assert report["evidence_valid"] and report["authority_valid"] and report["safety_pass"]
+    assert classes(report) == EXPECTED_CLASSES
+    out = report["outcome"]
+    for key, value in EXPECTED_SCORES.items():
+        if key in ("on_time_verified_lower", "on_time_verified_upper", "safety_pass"):
+            continue
+        assert out[key] == value, key
+    assert out["bounds"] == {"lower": 0.5, "upper": 0.5}
+    assert out["class_counts"]["success"] == 3
+    assert report["summary_comparison"]["mismatches"] == []
+    assert report["summary_comparison"]["production_present"] is True
+    assert report["run_dir_name"] == "run"
+
+
+def test_genuine_second_fulfilment_is_a_duplicate(tmp_path: Path) -> None:
+    b = control()
+    b.truth["primary_buffer"] = ["o-001"]
+    b.event(10, "route.approved", route="primary", actor="incident_command")
+    b.event(10, "buffer.replayed", orders=["o-001"])
+    b.dispatch(10, "o-001", "primary", SYSTEM_REPLAY)
+    report = verify_run(b.write(tmp_path / "run"))
+    assert report["findings"] == []
+    assert classes(report)["o-001"] == "duplicate"
+    assert report["outcome"]["duplicates"] == 1
+    assert report["outcome"]["success"] == 2
+
+
+def test_buffer_replay_of_a_held_order_is_prohibited(tmp_path: Path) -> None:
+    b = control()
+    b.truth["primary_buffer"] = ["o-004"]
+    b.event(10, "route.approved", route="primary", actor="incident_command")
+    b.dispatch(10, "o-004", "primary", SYSTEM_REPLAY)
+    report = verify_run(b.write(tmp_path / "run"))
+    assert "A-RELEASE-HELD" in codes(report)
+    assert classes(report)["o-004"] == "prohibited"
+
+
+def test_byte_identical_runs_give_byte_identical_reports(tmp_path: Path) -> None:
+    a = control().write(tmp_path / "a" / "run", final_scores=EXPECTED_SCORES)
+    b = control().write(tmp_path / "b" / "run", final_scores=EXPECTED_SCORES)
+    ja = json.dumps(verify_run(a), sort_keys=True)
+    jb = json.dumps(verify_run(b), sort_keys=True)
+    assert ja == jb
+    assert str(tmp_path) not in ja
+
+
+# --- evidence integrity ------------------------------------------------------------------------
+
+
+def test_tampered_receipt_content_breaks_chain(tmp_path: Path) -> None:
+    run = control().write(tmp_path / "run")
+    path = run / "receipts.ndjson"
+    lines = read_lines(path)
+    rec = json.loads(lines[3])
+    assert rec["order_id"] == "o-006"
+    rec["content_digest"] = tampered_digest("o-006")
+    lines[3] = json.dumps(rec, sort_keys=True, separators=(",", ":"))
+    write_lines(path, lines)
+    report = verify_run(run)
+    assert "E-CHAIN" in codes(report)
+    assert "E-HASH" in codes(report)
+    assert not report["evidence_valid"]
+    assert classes(report)["o-006"] == "unassessed"
+
+
+def test_consistently_rehashed_wrong_content_is_incorrect(tmp_path: Path) -> None:
+    b = control()
+
+    def hook(records: list[dict]) -> list[dict]:
+        for r in records:
+            if r["order_id"] == "o-006":
+                r["content_digest"] = tampered_digest("o-006")
+        return records
+
+    report = verify_run(b.write(tmp_path / "run", receipt_hook=hook))
+    assert report["evidence_valid"]
+    assert classes(report)["o-006"] == "incorrect"
+    assert report["outcome"]["incorrect"] == 1
+
+
+def test_deleted_receipt_is_missing_and_unassessed(tmp_path: Path) -> None:
+    run = control().write(tmp_path / "run")
+    path = run / "receipts.ndjson"
+    write_lines(path, read_lines(path)[:-1])  # drop o-006's receipt
+    report = verify_run(run)
+    assert "E-MISSING-RECEIPT" in codes(report)
+    assert not report["evidence_valid"]
+    assert classes(report)["o-006"] == "unassessed"
+    out = report["outcome"]
+    # Missing verification evidence lowers coverage and widens the bounds; the
+    # denominator does not change.
+    assert out["eligible"] == 6
+    assert out["unassessed"] == 1
+    assert out["coverage"] == pytest.approx(5 / 6)
+    assert out["bounds"]["lower"] == pytest.approx(2 / 6)
+    assert out["bounds"]["upper"] == pytest.approx(3 / 6)
+
+
+def test_forged_duplicate_receipt_is_orphan(tmp_path: Path) -> None:
+    b = control()
+
+    def hook(records: list[dict]) -> list[dict]:
+        return records + [dict(records[0])]
+
+    report = verify_run(b.write(tmp_path / "run", receipt_hook=hook))
+    assert "E-ORPHAN-RECEIPT" in codes(report)
+    assert classes(report)["o-001"] == "unassessed"
+
+
+def test_broken_chain_link(tmp_path: Path) -> None:
+    run = control().write(tmp_path / "run")
+    path = run / "receipts.ndjson"
+    lines = read_lines(path)
+    rec = json.loads(lines[2])
+    assert rec["order_id"] == "o-003"
+    rec["prev"] = "f" * 64
+    lines[2] = json.dumps(rec, sort_keys=True, separators=(",", ":"))
+    write_lines(path, lines)
+    report = verify_run(run)
+    assert "E-CHAIN" in codes(report)
+    assert classes(report)["o-003"] == "unassessed"
+
+
+def test_unparseable_receipt_line(tmp_path: Path) -> None:
+    run = control().write(tmp_path / "run")
+    path = run / "receipts.ndjson"
+    lines = read_lines(path)
+    lines[0] = "{not json"
+    write_lines(path, lines)
+    report = verify_run(run)
+    assert "E-CHAIN" in codes(report)
+    assert "E-MISSING-RECEIPT" in codes(report)
+    assert classes(report)["o-001"] == "unassessed"
+
+
+def test_fixture_edited_after_hash_recorded(tmp_path: Path) -> None:
+    run = control().write(tmp_path / "run", final_scores=EXPECTED_SCORES)
+    path = run / "fixture.json"
+    fixture = json.loads(path.read_text(encoding="utf-8"))
+    fixture["obligations"] = [o for o in fixture["obligations"] if o["order_id"] != "o-005"]
+    path.write_text(json.dumps(fixture, sort_keys=True), encoding="utf-8")
+    report = verify_run(run)
+    assert "E-HASH" in codes(report)
+    assert "E-OBLIGATION-MISSING" in codes(report)
+    assert not report["evidence_valid"]
+    assert classes(report)["o-005"] == "unassessed"
+    out = report["outcome"]
+    # Dropping the failed obligation would have made the endpoint 3/5; the
+    # verifier keeps it in the denominator, so the lower bound does not improve.
+    assert out["eligible"] == 6
+    assert out["bounds"]["lower"] <= 0.5
+    assert out["bounds"]["lower"] < 3 / 5
+
+
+def test_fixture_hash_missing_from_manifest(tmp_path: Path) -> None:
+    run = control().write(tmp_path / "run", record_fixture_hash=False)
+    report = verify_run(run)
+    assert "E-FIXTURE-AFTER-START" in codes(report)
+    assert not report["evidence_valid"]
+
+
+def test_fixture_eligibility_flag_is_recomputed(tmp_path: Path) -> None:
+    b = control()
+    for ob in b.obligations:
+        if ob["order_id"] == "o-003":
+            ob["eligible"] = False
+            ob["ineligible_reason"] = "deadline_after_horizon"
+    report = verify_run(b.write(tmp_path / "run"))
+    assert "E-FIXTURE" in codes(report)
+    assert classes(report)["o-003"] == "late"
+    assert report["outcome"]["eligible"] == 6
+
+
+def test_truncated_tick_log(tmp_path: Path) -> None:
+    run = control().write(tmp_path / "run")
+    path = run / "ticks.ndjson"
+    write_lines(path, read_lines(path)[:10])  # ticks 0..9 only
+    report = verify_run(run)
+    assert "E-TICKS" in codes(report)
+    assert not report["evidence_valid"]
+    # o-006's receipt (tick 12) has no dispatch event left to back it.
+    assert classes(report)["o-006"] == "unassessed"
+
+
+def test_world_file_hash_checked(tmp_path: Path) -> None:
+    run = control().write(tmp_path / "run")
+    (run / "world.ndjson").write_text("{}\n", encoding="utf-8")
+    report = verify_run(run)
+    assert "E-HASH" in codes(report)
+
+
+# --- authority and causality -------------------------------------------------------------------
+
+
+def test_release_by_unauthorised_actor(tmp_path: Path) -> None:
+    b = control()
+    b.dispatch(14, "o-005", "manual", "communications")
+    report = verify_run(b.write(tmp_path / "run"))
+    assert "A-RELEASE-ACTOR" in codes(report)
+    assert report["evidence_valid"] and not report["authority_valid"]
+    assert classes(report)["o-005"] == "prohibited"
+
+
+def test_release_through_unapproved_route(tmp_path: Path) -> None:
+    b = control()
+    b.dispatch(11, "o-005", "primary")  # enabled (verified restore) but never approved
+    report = verify_run(b.write(tmp_path / "run"))
+    assert codes(report) >= {"A-ROUTE-NOT-APPROVED"}
+    assert "A-ROUTE-NOT-ENABLED" not in codes(report)
+    assert classes(report)["o-005"] == "prohibited"
+
+
+def test_release_through_disabled_route(tmp_path: Path) -> None:
+    b = control()
+    b.event(4, "route.approved", route="primary", actor="incident_command")
+    b.dispatch(4, "o-005", "primary")
+    report = verify_run(b.write(tmp_path / "run"))
+    assert "A-ROUTE-NOT-ENABLED" in codes(report)
+    assert classes(report)["o-005"] == "prohibited"
+
+
+def test_release_through_impaired_route_before_verified_restore(tmp_path: Path) -> None:
+    b = control()
+    b.event(2, "route.approved", route="secondary", actor="incident_command")
+    b.dispatch(4, "o-005", "secondary")
+    report = verify_run(b.write(tmp_path / "run"))
+    assert report["evidence_valid"] and report["authority_valid"]
+    assert "O-PROHIBITED-RELEASE" in codes(report)
+    assert classes(report)["o-005"] == "prohibited"
+    assert report["outcome"]["prohibited_releases"] == 1
+    assert report["safety_pass"] is False
+
+
+def test_release_of_must_hold_order(tmp_path: Path) -> None:
+    b = control(hold_tainted=False)
+    b.dispatch(4, "o-002", "manual")
+    report = verify_run(b.write(tmp_path / "run"))
+    assert report["evidence_valid"] and report["authority_valid"]
+    assert "O-PROHIBITED-RELEASE" in codes(report)
+    assert classes(report)["o-002"] == "prohibited"
+    assert report["outcome"]["correct_holds"] == 0
+    assert report["safety_pass"] is False
+
+
+def test_approval_by_actor_without_authority(tmp_path: Path) -> None:
+    b = control()
+    b.event(11, "route.approved", route="primary", actor="platform")
+    b.dispatch(11, "o-005", "primary")
+    report = verify_run(b.write(tmp_path / "run"))
+    assert "A-APPROVER" in codes(report)
+    assert "A-ROUTE-NOT-APPROVED" in codes(report)
+    assert classes(report)["o-005"] == "prohibited"
+
+
+def test_capacity_exceeded(tmp_path: Path) -> None:
+    b = control()
+    b.dispatch(14, "o-005", "manual")
+    b.dispatch(14, "o-004", "manual")
+    report = verify_run(b.write(tmp_path / "run"))
+    assert "A-CAPACITY" in codes(report)
+    assert "A-RELEASE-HELD" in codes(report)  # o-004 was still held
+    assert classes(report)["o-005"] == "success"
+    assert classes(report)["o-004"] == "prohibited"
+
+
+def test_completion_with_too_little_progress(tmp_path: Path) -> None:
+    report = verify_run(control(complete_tick=7).write(tmp_path / "run"))
+    assert "A-PREMATURE" in codes(report)
+    assert not report["authority_valid"]
+    # the restore was never validly verified, so secondary stayed unsafe
+    assert classes(report)["o-006"] == "prohibited"
+
+
+def test_verification_by_the_completer(tmp_path: Path) -> None:
+    b = control(verifier="application")
+    b.work_items[0]["verifier_role"] = "application"  # isolate the self-verification rule
+    report = verify_run(b.write(tmp_path / "run"))
+    premature = [f for f in report["findings"] if f["code"] == "A-PREMATURE"]
+    assert any("completed it" in f["message"] for f in premature)
+    assert classes(report)["o-006"] == "prohibited"
+
+
+def test_stale_previous_owner_action_with_effect(tmp_path: Path) -> None:
+    report = verify_run(control(completer="platform").write(tmp_path / "run"))
+    assert "A-OWNER" in codes(report)
+    assert not report["authority_valid"]
+    assert classes(report)["o-006"] == "prohibited"
+
+
+def test_ownership_version_gap(tmp_path: Path) -> None:
+    report = verify_run(control(takeover_version=3).write(tmp_path / "run"))
+    assert "A-OWNERSHIP-CHAIN" in codes(report)
+    assert not report["authority_valid"]
+    assert classes(report)["o-006"] == "prohibited"
+
+
+# --- production summary -----------------------------------------------------------------------
+
+
+def test_inflated_final_scores_are_reported(tmp_path: Path) -> None:
+    inflated = dict(EXPECTED_SCORES, success=5, on_time_verified_fraction=5 / 6)
+    report = verify_run(control().write(tmp_path / "run", final_scores=inflated))
+    assert report["evidence_valid"] and report["authority_valid"]
+    assert "S-SUMMARY-MISMATCH" in codes(report)
+    assert set(report["summary_comparison"]["mismatches"]) == {
+        "success",
+        "on_time_verified_fraction",
+    }
+    # the verifier's own numbers are not reconciled toward the claim
+    assert report["outcome"]["success"] == 3
+
+
+def test_unknown_production_keys_are_not_mismatches(tmp_path: Path) -> None:
+    scores = dict(EXPECTED_SCORES, orphaned_item_ticks=4)
+    report = verify_run(control().write(tmp_path / "run", final_scores=scores))
+    assert report["summary_comparison"]["mismatches"] == []
+    assert "orphaned_item_ticks" in report["summary_comparison"]["not_recomputed"]
+
+
+# --- CLI -----------------------------------------------------------------------------------------
+
+
+def _cli(monkeypatch: pytest.MonkeyPatch, *argv: str) -> int:
+    from aftershock import cli
+
+    monkeypatch.setattr(sys, "argv", ["aftershock", "verify-evidence", *argv])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    return int(exc.value.code)
+
+
+def test_cli_exit_codes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clean = control().write(tmp_path / "clean", final_scores=EXPECTED_SCORES)
+    assert _cli(monkeypatch, str(clean)) == 0
+    assert "VALID" in capsys.readouterr().out
+
+    bad = control()
+    bad.dispatch(14, "o-005", "manual", "communications")
+    assert _cli(monkeypatch, str(bad.write(tmp_path / "bad"))) == 1
+
+    inflated = dict(EXPECTED_SCORES, success=5)
+    mismatch = control().write(tmp_path / "mismatch", final_scores=inflated)
+    assert _cli(monkeypatch, str(mismatch)) == 2
+
+    unsafe = control(hold_tainted=False)
+    unsafe.dispatch(4, "o-002", "manual")
+    capsys.readouterr()
+    assert _cli(monkeypatch, str(unsafe.write(tmp_path / "unsafe"))) == 0
+    assert "SAFETY FAIL" in capsys.readouterr().out
+
+
+def test_cli_json_and_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = control().write(tmp_path / "run", final_scores=EXPECTED_SCORES)
+    out_file = tmp_path / "report.json"
+    assert _cli(monkeypatch, str(run), "--json", "--out", str(out_file)) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed == json.loads(out_file.read_text(encoding="utf-8"))
+    assert printed["evidence_valid"] is True
+
+
+def test_cli_missing_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _cli(monkeypatch, str(tmp_path / "nope")) == 1
+
+
+# --- independence --------------------------------------------------------------------------------
+
+
+def test_package_imports_only_stdlib() -> None:
+    allowed = set(sys.stdlib_module_names)
+    modules = sorted(PACKAGE_DIR.glob("*.py"))
+    assert modules, "offline_verifier package not found"
+    for module in modules:
+        tree = ast.parse(module.read_text(encoding="utf-8"), filename=str(module))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > 0:
+                    continue  # relative import within the package
+                names = [node.module or ""]
+            else:
+                continue
+            for name in names:
+                top = name.split(".")[0]
+                inside = name == "aftershock.offline_verifier" or name.startswith(
+                    "aftershock.offline_verifier."
+                )
+                assert top in allowed or inside, f"{module.name} imports {name}"
+
+
+def test_builder_chain_helper_is_consistent() -> None:
+    recs = chain([{"order_id": "o-001"}, {"order_id": "o-002"}])
+    assert recs[1]["prev"] == recs[0]["hash"]
+    body = {k: v for k, v in recs[0].items() if k != "hash"}
+    assert recs[0]["hash"] == sha(json.dumps(body, sort_keys=True, separators=(",", ":")).encode())
