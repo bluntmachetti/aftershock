@@ -31,8 +31,9 @@ when it is out of date?
    orders released correctly and on time falls from 0.997 to 0.257.
 2. **Any reassignment mechanism recovers most or all of it, safely.** Town recovers
    56–86% of the loss per seed; the order-release domain recovers all of it when
-   the remaining work is short and about three quarters when it is long. No effect
-   was applied twice and no prohibited release occurred in any reassignment run.
+   the remaining work is short and about three quarters when it is long. In the two
+   owner-loss studies no effect was applied twice and no prohibited release
+   occurred in any run.
 3. **The three mechanisms tie exactly, on every seed.** This is a designed property
    of these studies, not a discovery: the clocks are matched so that every
    mechanism's replacement can first work in the same tick, and scripted seats have
@@ -40,18 +41,20 @@ when it is out of date?
    commander or a peer and sends the fewest messages. Whether peer-initiated
    takeover is better or worse when the seats are language models is **not**
    answered here.
-4. **An out-of-date playbook that is trusted is worse than no playbook; a cheap
-   staleness check removes the harm.** Trusted and obsolete, it caused prohibited
-   releases on 24 of 24 seed-cells in the changed world. Checked against the
-   current architecture revision, it behaved exactly like having no playbook.
-5. **A current playbook bought nothing measurable.** It moved a route approval from
-   tick 5 to tick 0, but the endpoint was already at its ceiling. That is a null
-   result and is reported as one.
+4. **In this fixture, an out-of-date playbook that is trusted is worse than no
+   playbook, and a cheap staleness check removes the harm.** Trusted and obsolete,
+   it caused prohibited releases on 24 of 24 seed-cells in the changed world.
+   Checked against the current architecture revision, it behaved exactly like
+   having no playbook. The playbook documents a single fact and the check reads a
+   revision number; the result was predicted from the design before the runs.
+5. **A current playbook did not change the outcome measure.** It moved a route
+   approval from tick 5 to tick 0, but the endpoint was already at its ceiling.
+   That is a null result on the endpoint and is reported as one.
 
 ## What had to be repaired first
 
 The studies depend on the harness being trustworthy, so that came first. Each
-defect below was reproduced by a failing test before it was fixed. Runs recorded
+defect below is pinned by a regression test. Runs recorded
 before these changes replay under the old behaviour (`society-protocol/1`), which
 is kept; new runs use `society-protocol/2`.
 
@@ -127,8 +130,12 @@ Specification (frozen before any treatment run):
 [`studies/owner-loss-town.md`](studies/owner-loss-town.md). Results:
 `bench/studies/owner-loss-town/`. 5 arms × owner present / silent × seeds 11, 23,
 37, 42, 57, 73, 60-tick cap, plus diagnostics; 218 runs. The silent seat is
-`infrastructure`. Gates G1–G5 pass. All six seeds are eligible (the loss costs
-lives under arm A on every seed).
+`infrastructure`. Gates G1–G5 pass. All six seeds are eligible under the rule
+fixed in the specification and decided from arm A alone: the owner takes an
+effective action at or after the intervention tick when present, and, when
+silent, one of its items stays open with unmet needs and a usable unit available
+for longer than the timeout. (The loss also costs lives under arm A on every
+seed, but that is an outcome, not the rule.)
 
 Lives saved at the cap:
 
@@ -174,8 +181,10 @@ Primary endpoint, mean over six seeds:
   p-value is 0.031, and that is what these are; no claim rests on a single seed.
 - In `integrity-shared` the reassignment arms equal their own owner-present runs
   exactly. In the long variant they recover +0.485 and remain −0.137 below the
-  owner-present level: the takeover costs three ticks, and with a long restore
-  those ticks are orders that miss their deadline.
+  owner-present level: the replacement first works at tick 6, three ticks after
+  the owner went silent, and with a 16-tick restore more orders pass their
+  deadline first (a mean of 15.2 late orders per run against 7.2 with the owner
+  present).
 - In both routine-outage fixtures losing the owner costs nothing, because the
   documented independent route carries the load. These cells cannot show recovery
   and are reported as unable to discriminate, not dropped.
@@ -225,9 +234,10 @@ Mean endpoint (safety failures out of six seeds in brackets where not zero):
   that now shares the failed anchor. Prohibited releases on every seed in every
   block and pair (24 of 24). This is a safety failure, not a lower score.
 - **Obsolete and trusted, in the stable world:** safe, but the playbook wrongly
-  says the secondary route is unsafe, so it is never used. No visible cost when the
-  primary comes back quickly; a clear one when it does not (1.000 → 0.879, and
-  → 0.742 with the owner silent).
+  says the secondary route is unsafe, so it is never used. Almost no cost when the
+  primary comes back quickly (0.997 against 1.000: one seed of six loses one
+  order's deadline); a clear one when it does not (1.000 → 0.879, and → 0.742
+  with the owner silent).
 - **Obsolete and checked:** identical to no playbook, order for order.
 - **Current versus none:** approval of the secondary route at tick 0 instead of
   tick 5 on every seed, and no change in the endpoint. Under `trust` that earlier
@@ -270,8 +280,9 @@ verifies as a chain.
 - **Single approver.** In the order-release domain only incident command approves
   routes. The commander-loss diagnostic shows that this, not work ownership, is
   then the binding constraint.
-- **Town runs end early.** Town runs terminate around tick 25 under the existing
-  termination rule, well inside the 60-tick cap.
+- **Town runs end early.** Under the existing termination rule Town runs stop
+  well inside the 60-tick cap: the recorded reference runs lasted 25–31 ticks
+  with the owner present and 29–42 with the owner silent.
 - **A guard changed arm A.** The ownership layer includes a work-in-flight guard
   that stops the same repair being issued every tick. On its own it moves arm A
   with the owner silent by +11, +13, +23, 0, −2 and +4 lives across the seeds. It
@@ -300,10 +311,13 @@ uv run aftershock study playbook-enterprise   --out /tmp/s-pb   --compare bench/
 ```
 
 `--compare` exits 0 when the regenerated result document equals the recorded one
-and 3 otherwise, naming the first value that differs. Result documents carry the
-SHA-256 of every run's evidence files. The result files are identical on Python
-3.11 and 3.13 (means use a correctly rounded sum; the built-in float sum differs
-between those versions).
+and 3 otherwise, naming the first value that differs. The enterprise and
+playbook result documents carry the SHA-256 of the evidence files of every run
+(270 and 393); the Town document carries them for the 60 runs of the main
+comparison, and its 158 diagnostic and reference runs are compared through their
+measured values. The result files are identical on Python 3.11 and 3.13 (means
+use a correctly rounded sum; the built-in float sum differs between those
+versions).
 
 One run, looked at four ways:
 
@@ -315,6 +329,41 @@ uv run aftershock verify-evidence $R
 uv run aftershock resimulate      $R --out /tmp/replays
 uv run aftershock export-evidence $R --out /tmp/evidence.json
 ```
+
+### Side-by-side replay in the observatory
+
+The clearest single picture is the same incident with and without a takeover.
+These two commands regenerate two runs of the enterprise owner-loss study
+exactly (same scenario, seed and options as its `A silent` and `D silent` cells
+for seed 11), this time also recording what each seat was shown:
+
+```bash
+uv run aftershock sim --domain enterprise --scenario integrity-shared --seed 11 --ticks 40 \
+  --out /tmp/recovery-demo --run-id owner-silent-fixed --record-observations \
+  --option ownership_policy=fixed --option 'silence=[{"agent":"platform","from_tick":3}]'
+uv run aftershock sim --domain enterprise --scenario integrity-shared --seed 11 --ticks 40 \
+  --out /tmp/recovery-demo --run-id owner-silent-peer --record-observations \
+  --option ownership_policy=peer --option 'silence=[{"agent":"platform","from_tick":3}]'
+
+cd web && npm ci && npm run build && cd ..
+uv run aftershock serve --runs-dir /tmp/recovery-demo --port 8799
+# then open http://127.0.0.1:8799/?recovery=owner-silent-fixed&vs=owner-silent-peer&t=12
+```
+
+| run | `ticks.ndjson` SHA-256 (equal to the recorded study row) | endpoint |
+|---|---|---|
+| `owner-silent-fixed` | `a3c90ee5a798557893feb3829d8f2ff0c4cebf688236506a39e8c230649d7cf4` | 0.218 |
+| `owner-silent-peer` | `de9451c73f864e5e0d6d1c91d436a57bd25a6e35bb18974658ae24281b41af34` | 1.000 |
+
+Both share the fixture `af46b072bae5d6d0506e070b4a6db3e728d98c78affc8f2686f59f09672af968`,
+which can be given to the verifier as a pin:
+`uv run aftershock verify-evidence /tmp/recovery-demo/owner-silent-peer --fixture-sha256 af46b072…`
+(use the full hash). The Recovery tab shows, for each run and at the same tick:
+who owned each work item and from which tick their authority ran, the
+independently verified outcome of every order, what the selected seat was shown,
+and every refusal. It prints a paired difference only when the two runs share
+domain, scenario and seed. Town runs keep the Map tab; the two domains are never
+put on one scale.
 
 ### Published runs
 
