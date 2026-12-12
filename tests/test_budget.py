@@ -304,7 +304,7 @@ def test_concurrent_oversized_calls_send_exactly_one_and_stop() -> None:
     assert report["calls"] == 1 and report["refused_calls"] == 2
 
 
-def test_reviewer_probe_two_concurrent_calls_at_a_tiny_budget_send_at_most_one() -> None:
+def test_two_concurrent_calls_at_a_tiny_budget_send_at_most_one() -> None:
     # Budget $0.002; two concurrent calls each reporting usage worth $0.010.
     inner = Recording(prompt=2000, completion=4000)
     p = wrapped(inner, Budget(10, 0.002, None), max_tokens_per_call=500)
