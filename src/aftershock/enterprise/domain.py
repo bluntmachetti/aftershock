@@ -33,6 +33,7 @@ from aftershock.kernel.agents import Agent
 from aftershock.kernel.protocol import Observation
 from aftershock.kernel.recorder import canonical_json
 from aftershock.kernel.roles import RoleSpec
+from aftershock.kernel.versions import PROTOCOL_CURRENT
 from aftershock.ownership import REASSIGNMENT_POLICIES
 
 _ROLE_DESCRIPTIONS: dict[str, str] = {
@@ -106,8 +107,9 @@ class EnterpriseDomain:
 
     def build(
         self, *, scenario: str, controller: str, seed: int, provider: Any | None = None,
-        options: dict[str, Any] | None = None,
+        options: dict[str, Any] | None = None, protocol: str = PROTOCOL_CURRENT,
     ) -> DomainSetup:
+        # Scripted seats render nothing, so the protocol version does not change them.
         options = dict(options or {})
         self.validate(scenario=scenario, controller=controller, options=options)
         policy = options.get("ownership_policy", "fixed")
