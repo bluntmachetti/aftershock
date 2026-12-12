@@ -131,6 +131,35 @@ def test_controllers_cover_model_prompt_tools_and_gating() -> None:
     assert "prompt_sha256" not in scripted
 
 
+def test_sampling_temperature_is_part_of_the_controller_identity() -> None:
+    """Two seats with the same model and prompt that sample differently are different
+    controllers: a cached run made at one temperature must not be reused for another."""
+    from aftershock.kernel.roles import RoleSpec
+    from aftershock.llm.agent import LLMAgent
+
+    prov = MockProvider(script=lambda m, s, u: '{"decisions": []}')
+
+    def seat(temperature: float) -> LLMAgent:
+        role = RoleSpec(name="seat", system_prompt="same prompt", model="same-model",
+                        temperature=temperature)
+        return LLMAgent("seat", role, prov, "same contract")
+
+    cold, warm = describe_agent(seat(0.0)), describe_agent(seat(1.0))
+    assert cold["temperature"] == 0.0 and warm["temperature"] == 1.0
+    assert {k: v for k, v in cold.items() if k != "temperature"} == {
+        k: v for k, v in warm.items() if k != "temperature"}
+
+    def config(agent: LLMAgent) -> dict[str, Any]:
+        return effective_config(
+            domain="test", domain_version=1, scenario={"id": "s"}, arm="a",
+            agents={"seat": agent}, protocol="society-protocol/2", ticks=3, seed=1,
+            provider=prov,
+        )
+
+    assert fingerprint(config(seat(0.0))) != fingerprint(config(seat(1.0)))
+    assert fingerprint(config(seat(0.3))) == fingerprint(config(seat(0.3)))
+
+
 def test_irrelevant_changes_do_not_change_the_fingerprint(tmp_path: Path) -> None:
     """Output directory, wall-clock and run order do not enter the fingerprint."""
     manifest = {"ticks": 6, "seeds": [42, 57], "arms": ["scripted"]}

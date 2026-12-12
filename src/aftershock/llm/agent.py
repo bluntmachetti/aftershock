@@ -123,6 +123,9 @@ class LLMAgent(Agent):
                 else None
             ),
             "renderer": f"{renderer.__module__}.{getattr(renderer, '__qualname__', '?')}",
+            # Every sampling parameter this seat passes to the provider, so two seats
+            # that differ only in how they sample never share a fingerprint.
+            "temperature": self._role.temperature,
             "engine_seeded": self._engine_seed is not None,
             "protocol": self._protocol,
         }

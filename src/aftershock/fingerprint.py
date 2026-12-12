@@ -173,6 +173,7 @@ def describe_agent(agent: Any) -> dict[str, Any]:
                 if tools else None
             ),
             "provider": provider_label(provider),
+            "temperature": getattr(role_spec, "temperature", None),
             "engine_seeded": getattr(inner, "_engine_seed", None) is not None,
             "protocol": getattr(inner, "_protocol", None),
         })
