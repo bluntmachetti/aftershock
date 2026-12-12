@@ -74,6 +74,41 @@ class RefusingProvider:
         raise ReplayError("a model was called while re-simulating recorded decisions")
 
 
+class _CallCounter:
+    """A provider seen through a counter.
+
+    Every call made through it is counted and passed on unchanged; every other
+    attribute is the wrapped provider's own.
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self._counted = inner
+        self.calls_made = 0
+
+    async def chat(self, **kwargs: Any) -> Any:
+        self.calls_made += 1
+        return await self._counted.chat(**kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._counted, name)
+
+
+def _counting(provider: Any) -> _CallCounter:
+    # Named after the provider it wraps: a run labels its provider by host or, with
+    # no host, by class name, and counting calls must not change what a run records.
+    return type(type(provider).__name__, (_CallCounter,), {})(provider)
+
+
+def _answers_with_model_usage(manifest: dict[str, Any]) -> int:
+    """How many seat answers of a finished run carry model usage (its cost ledger)."""
+    cost = manifest.get("cost")
+    by_agent = cost.get("by_agent") if isinstance(cost, dict) else None
+    if not isinstance(by_agent, dict):
+        return 0
+    return sum(int(row.get("calls", 0) or 0) for row in by_agent.values()
+               if isinstance(row, dict))
+
+
 @dataclass(frozen=True)
 class RunSpec:
     """What is needed to rebuild a run's world and rules."""
@@ -505,6 +540,8 @@ class ReplayResult:
     source: SourceRun
     run: DomainRun
     comparison: Comparison
+    # Model calls made by the replay itself: always 0 for a re-simulation (a call
+    # raises), and for a resample the calls it made, never the source run's.
     model_calls: int = 0
     notes: list[str] = field(default_factory=list)
 
@@ -658,6 +695,13 @@ def resample(
     model called). ``rebuild_seats(setup, provider)`` lets a caller that knows how
     put the recorded seats back; what it returns is held to the record in the same
     way. A source that records no seats cannot be checked, and a note says so.
+
+    ``model_calls`` of the result is the number of calls this invocation made. They
+    are counted where they leave: the domain, and ``rebuild_seats``, are handed the
+    provider through a counter. If the run this resample recorded shows more answers
+    with model usage than calls were counted, a seat was built around some other
+    provider; the larger number is reported and a note says so, so calls are never
+    reported as none because they went another way.
     """
     source = load_run(run_dir, overrides)
     run_id = run_id or (
@@ -675,8 +719,10 @@ def resample(
             "rebuilt for this resample could not be checked against it"
         )
 
+    counted = _counting(provider) if provider is not None else None
+
     def seats(setup: DomainSetup) -> dict[str, Agent]:
-        agents = rebuild_seats(setup, provider) if rebuild_seats is not None else setup.agents
+        agents = rebuild_seats(setup, counted) if rebuild_seats is not None else setup.agents
         differing = seat_differences(recorded, agents) if recorded is not None else []
         if differing:
             how = (
@@ -698,12 +744,20 @@ def resample(
         domain=spec.domain, scenario=spec.scenario, controller=spec.controller,
         seed=spec.seed, ticks=spec.ticks, options=spec.options, protocol=_protocol_arg(spec),
         out_dir=out_dir, run_id=run_id,
-        provider=provider, overwrite=overwrite, replicate=replicate,
+        provider=counted, overwrite=overwrite, replicate=replicate,
         tick_listener=tick_listener, agent_factory=seats,
         manifest_extra={"replay": _source_block(source, "resample")},
     )
+    calls = counted.calls_made if counted is not None else 0
+    answered = _answers_with_model_usage(run.manifest)
+    if answered > calls:
+        notes.append(
+            f"the resampled run records {answered} answers with model usage, but "
+            f"{calls} calls went through the provider this resample was given: a seat "
+            "was built around another provider. model_calls reports the larger number"
+        )
     return ReplayResult("resample", source, run, compare_runs(source.run_dir, run.run_dir),
-                        notes=notes)
+                        model_calls=max(calls, answered), notes=notes)
 
 
 def _protocol_arg(spec: RunSpec) -> str:

@@ -469,6 +469,54 @@ def test_resample_of_a_run_that_records_no_seats_says_they_were_not_checked(
     assert any("does not record" in note for note in result.notes)
 
 
+# --- the model calls a resample made ------------------------------------------------------
+
+
+def test_resample_reports_the_model_calls_it_made(tmp_path: Path) -> None:
+    quiet = MockProvider(['{"decisions": []}'])
+    result = resample(PUBLISHED / "seed11-society", tmp_path, provider=quiet)
+    assert len(quiet.calls) > 0
+    assert result.model_calls == len(quiet.calls)
+    assert result.to_dict()["model_calls"] == len(quiet.calls)
+    # Counting the calls does not change how the run labels its provider.
+    assert result.run.manifest["effective_config"]["provider"]["host"] == "mock"
+
+
+def test_resample_counts_the_calls_of_seats_it_was_told_how_to_rebuild(tmp_path: Path) -> None:
+    from aftershock.enterprise_llm import recorded_seat_factory
+
+    source = _model_seat_run(tmp_path, "application", "platform")
+    manifest = json.loads((source / "run.json").read_text(encoding="utf-8"))
+    provider = _stand_in()
+    result = resample(source, tmp_path / "again", provider=provider,
+                      rebuild_seats=recorded_seat_factory(manifest))
+    # application answers all 8 ticks; platform is silenced from tick 3.
+    assert result.model_calls == len(provider.calls) == 11
+    assert result.notes == []
+
+
+def test_resample_without_a_provider_made_no_model_call(tmp_path: Path) -> None:
+    result = resample(_scripted(tmp_path), tmp_path / "again")
+    assert result.model_calls == 0 and result.notes == []
+
+
+def test_calls_that_went_around_the_given_provider_are_still_reported(tmp_path: Path) -> None:
+    """Seats rebuilt around another provider object: its calls are this resample's too."""
+    from aftershock.enterprise_llm import seat_factory
+
+    source = _model_seat_run(tmp_path, "application")
+    given, other = _stand_in(), _stand_in()
+
+    def around(setup, _counted):
+        return seat_factory(("application",), {"application": FLASH}, other)(setup)
+
+    result = resample(source, tmp_path / "again", provider=given, rebuild_seats=around)
+    assert given.calls == [] and len(other.calls) == 8
+    assert result.model_calls == 8  # never reported as none
+    assert any("8 answers with model usage" in note and "0 calls" in note
+               for note in result.notes)
+
+
 # --- inspect ------------------------------------------------------------------------------
 
 
