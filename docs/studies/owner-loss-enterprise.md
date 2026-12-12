@@ -158,4 +158,48 @@ are reported as they are.
 
 ## Amendment log
 
-(none)
+### Amendment 1 — 2026-12-12, after an external review of the recorded results
+
+**What was known when this was written:** every result of this study as first
+recorded (252 runs: the main comparison and the three diagnostics), and one probe
+by the reviewer (seed 11, arm D, owner returning at tick 7) in which the returning
+owner was refused as no longer the owner.
+
+Nothing in the main comparison, the eligibility rule, the seeds, the scenarios or
+the fixture changed. The changes are:
+
+1. **Diagnostic added: returning stale owner while the item is still open.**
+   `platform` silent for ticks 3–6, returns at tick 7 acting on what it last knew.
+   Arms B, C, D on `integrity-shared`, six seeds (18 runs). *Reason:* in the
+   diagnostic as first specified the owner returns at tick 12, after the
+   reassigned item has been completed and closed in every seed, so those runs show
+   work on a closed item being refused. They do not show a former owner being
+   refused *because it is no longer the owner*, which is what the diagnostic was
+   meant to exercise. Tick 7 was fixed by construction, not from outcomes: the
+   restore needs 6 advances, at most 3 can exist before the silence starts at
+   tick 3, and the replacement first works at tick 6, so the item cannot be
+   complete at tick 7 in any seed. The original diagnostic is kept and reported
+   unchanged next to the new one.
+2. **Gate G4 tightened.** As implemented, G4 passed a run whose production summary
+   stated no values (nothing compared, so nothing disagreed), and the offline
+   verifier accepted work by a new owner in the tick of the takeover although
+   authority starts the tick after. G4 now also requires that (a) the structured
+   production summary is present and states all 17 values the verifier
+   recomputes; (b) the verifier, which now enforces the authority start tick
+   itself (`A-OWNER-EARLY`), reports no finding; and (c) the run's `fixture.json`
+   equals the fixture regenerated from the scenario and seed by the study runner,
+   not merely the hash recorded beside it in the same run directory.
+3. **Gate G6 tightened.** G6 compared takeover ticks for equality, so three arms
+   with no takeover at all would have passed. It now requires a recorded takeover
+   tick and a recorded first work tick by the replacement in each of B, C and D
+   before comparing them.
+4. **Clarification of "checked before any outcome is read".** The runner measures
+   each run in one pass, which reads its outcome fields along with everything
+   else, and then evaluates the gates. No outcome table, comparison or
+   eligibility decision is computed or written unless every gate passes.
+
+**Effect on the recorded results.** All 252 original runs were re-run and
+re-verified under the stricter checks: every gate passes, and every recorded
+value of every original run is unchanged (only the two new verification fields
+were added to each row). The new diagnostic is reported in the results file. The
+recorded bundle was regenerated and is marked study version 2.

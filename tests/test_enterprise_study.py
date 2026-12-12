@@ -13,6 +13,9 @@ import pytest
 
 from aftershock.cli import main
 from aftershock.commands.study import first_difference
+from aftershock.offline_verifier import verify_run
+from aftershock.offline_verifier.order_release import COMPARED_KEYS
+from aftershock.runner import run_domain
 from aftershock.studies import enterprise_owner_loss as study
 from aftershock.studies.owner_loss import INTERVENTION_TICK, TICKS, execute, main_spec
 
@@ -30,8 +33,9 @@ def subset(tmp_path_factory: pytest.TempPathFactory) -> dict:
 
 def test_plan_is_the_frozen_design() -> None:
     cells = study.plan()
-    assert len(cells) == 252
-    assert len({c["run_id"] for c in cells}) == 252
+    # 252 as first frozen, plus the 18 open-item stale-return runs added by amendment 1
+    assert len(cells) == 270
+    assert len({c["run_id"] for c in cells}) == 270
     main_cells = [c for c in cells if c["group"] == "main"]
     assert len(main_cells) == 4 * 2 * 6 * 4
     assert {c["seed"] for c in cells} == {11, 23, 37, 42, 57, 73}
@@ -41,8 +45,15 @@ def test_plan_is_the_frozen_design() -> None:
     assert all(c["silence"] == [{"agent": "platform", "from_tick": 3}] for c in silent)
     assert all(c["silence"] == [] for c in main_cells if c["condition"] == "present")
     groups = {c["group"] for c in cells}
-    assert groups == {"main", "stale_return", "commander_loss", "commander_only",
-                      "backup_loss"}
+    assert groups == {"main", "stale_return", "stale_return_open", "commander_loss",
+                      "commander_only", "backup_loss"}
+    late = [c for c in cells if c["group"] == "stale_return"]
+    early = [c for c in cells if c["group"] == "stale_return_open"]
+    assert len(late) == len(early) == 18
+    assert all(c["silence"] == [{"agent": "platform", "from_tick": 3, "until_tick": 12,
+                                 "stale_return": True}] for c in late)
+    assert all(c["silence"] == [{"agent": "platform", "from_tick": 3, "until_tick": 7,
+                                 "stale_return": True}] for c in early)
 
 
 def test_the_specification_is_tracked_and_names_this_design() -> None:
@@ -74,9 +85,13 @@ def test_recorded_enterprise_results_are_reproduced_run_for_run(subset: dict) ->
     history and the hashes of every evidence file). If this fails after an
     intended change, regenerate bench/studies/owner-loss-enterprise and say so."""
     recorded = json.loads((RECORDED / "owner-loss-enterprise" / "results.json").read_text())
-    assert recorded["gates_passed"] is True and recorded["design"]["runs"] == 252
+    assert recorded["gates_passed"] is True and recorded["design"]["runs"] == 270
+    assert recorded["study_version"] == study.STUDY_VERSION
     by_id = {row["run_id"]: row for row in recorded["runs"]}
-    assert len(subset["runs"]) == 2 * 4 * 2 + 2 * (3 * 3 + 1)
+    assert len(subset["runs"]) == 2 * 4 * 2 + 2 * (3 * 4 + 1)
+    for scenario, seeds in subset["fixtures"].items():
+        for seed, digest in seeds.items():
+            assert recorded["fixtures"][scenario][seed] == digest
     for row in subset["runs"]:
         assert row == by_id[row["run_id"]], row["run_id"]
 
@@ -156,6 +171,106 @@ def test_g4_catches_verifier_findings_and_summary_disagreement(subset: dict) -> 
         assert _failed(rows) == {"G4"}
 
 
+def test_g4_does_not_pass_when_nothing_was_compared(subset: dict) -> None:
+    """A summary that states nothing disagrees with nothing. That is not verification."""
+    assert len(COMPARED_KEYS) == study.SUMMARY_VALUES
+    for field_name, value in (("summary_values_compared", 0),
+                              ("summary_values_compared", study.SUMMARY_VALUES - 1),
+                              ("summary_source", "final_scores"),
+                              ("summary_source", None),
+                              ("fixture_pinned", None),
+                              ("fixture_pinned", False)):
+        rows = _rows(subset)
+        _row(rows, "integrity-shared-B-silent-seed11")["verifier"][field_name] = value
+        assert _failed(rows) == {"G4"}, (field_name, value)
+    rows = _rows(subset)
+    del _row(rows, "integrity-shared-A-present-seed23")["verifier"]["summary_values_compared"]
+    assert _failed(rows) == {"G4"}
+
+
+def test_g4_fails_on_a_real_run_whose_summary_was_emptied(tmp_path: Path) -> None:
+    run = _one_run(tmp_path, "D", silent=True)
+    manifest = json.loads((run / "run.json").read_text())
+    manifest["outcome_summary"]["metrics"] = {}
+    (run / "run.json").write_text(json.dumps(manifest, sort_keys=True))
+    row = study.measure(run, study.expected_fixture_sha256("integrity-shared", 11))
+    assert row["verifier"]["summary_values_compared"] == 0
+    assert len(row["verifier"]["summary_mismatches"]) == study.SUMMARY_VALUES
+    assert "S-SUMMARY-MISMATCH" in row["verifier"]["evidence_findings"]
+
+
+def test_g4_fails_on_a_real_run_whose_fixture_was_rewritten(tmp_path: Path) -> None:
+    """Deadlines moved out of reach of failure, fixture hash in the manifest repaired:
+    internally consistent, a perfect score — and not the fixture this scenario has."""
+    run = _one_run(tmp_path, "A", silent=True)
+    pin = study.expected_fixture_sha256("integrity-shared", 11)
+    honest = study.measure(run, pin)
+    assert honest["verifier"]["fixture_pinned"] is True and honest["endpoint"] < 0.5
+
+    fixture = json.loads((run / "fixture.json").read_text())
+    for obligation in fixture["obligations"]:
+        obligation["deadline_tick"] = fixture["horizon"] - 1
+    (run / "fixture.json").write_text(json.dumps(fixture, sort_keys=True))
+    manifest = json.loads((run / "run.json").read_text())
+    digest = hashlib.sha256((run / "fixture.json").read_bytes()).hexdigest()
+    manifest["evidence"]["fixture_sha256"] = digest
+    manifest["files"]["fixture.json"] = digest
+    (run / "run.json").write_text(json.dumps(manifest, sort_keys=True))
+
+    forged = study.measure(run, pin)
+    assert forged["endpoint"] > honest["endpoint"]  # the rewrite does buy a better score
+    assert forged["verifier"]["fixture_pinned"] is False
+    assert "E-FIXTURE-PIN" in forged["verifier"]["evidence_findings"]
+    unpinned = study.measure(run)
+    assert unpinned["verifier"]["fixture_pinned"] is None
+    assert "E-FIXTURE-PIN" not in unpinned["verifier"]["evidence_findings"]
+
+
+def _one_run(tmp_path: Path, arm: str, *, silent: bool) -> Path:
+    options: dict = {"ownership_policy": dict(study.ARMS)[arm]}
+    if silent:
+        options["silence"] = [{"agent": study.OWNER, "from_tick": study.SILENT_FROM}]
+    return run_domain(domain=study.DOMAIN, scenario="integrity-shared",
+                      controller=study.CONTROLLER, seed=11, ticks=study.HORIZON,
+                      out_dir=tmp_path, options=options).run_dir
+
+
+def test_verifier_refuses_work_in_the_tick_of_the_takeover_on_a_real_run(
+    tmp_path: Path,
+) -> None:
+    """In a genuine peer run the takeover is recorded at tick 5 and the replacement
+    first works at tick 6. Moving the recorded takeover into tick 6, in front of that
+    work, leaves every receipt and the summary untouched — and must not verify."""
+    run = _one_run(tmp_path, "D", silent=True)
+    pin = study.expected_fixture_sha256("integrity-shared", 11)
+    assert study.measure(run, pin)["verifier"]["evidence_findings"] == []
+
+    lines = (run / "ticks.ndjson").read_text().splitlines()
+    rows = [json.loads(line) for line in lines]
+    moved = [e for e in rows[5]["events"]
+             if e["kind"] == "ownership.changed" and e["payload"]["version"] == 2]
+    assert len(moved) == 1 and moved[0]["payload"]["owner"] == "application"
+    first_work = next(i for i, e in enumerate(rows[6]["events"])
+                      if e["kind"].startswith("work.") and e["payload"].get("actor") ==
+                      "application" and e["payload"]["item_id"] == study.ITEM)
+    rows[5]["events"] = [e for e in rows[5]["events"] if e is not moved[0]]
+    rows[6]["events"].insert(first_work, moved[0])
+    text = "".join(json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n" for r in rows)
+    (run / "ticks.ndjson").write_text(text)
+    manifest = json.loads((run / "run.json").read_text())
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    manifest["evidence"]["ticks_sha256"] = digest
+    manifest["files"]["ticks.ndjson"] = digest
+    (run / "run.json").write_text(json.dumps(manifest, sort_keys=True))
+
+    report = verify_run(run, expected_fixture_sha256=pin)
+    early = [f for f in report["findings"] if f["code"] == "A-OWNER-EARLY"]
+    assert early and early[0]["evidence"][0]["tick"] == 6
+    assert "E-HASH" not in {f["code"] for f in report["findings"]}
+    assert report["authority_valid"] is False
+    assert report["outcome"]["on_time_verified_fraction"] < 0.5  # the restore no longer counts
+
+
 def test_g5_catches_an_invalid_run(subset: dict) -> None:
     rows = _rows(subset)
     _row(rows, "integrity-shared-D-silent-seed23")["validity"] = {
@@ -167,6 +282,37 @@ def test_g6_catches_unequal_first_opportunity(subset: dict) -> None:
     rows = _rows(subset)
     _row(rows, "integrity-shared-D-silent-seed11")["replacement_first_work_tick"] += 1
     assert _failed(rows) == {"G6"}
+
+
+def test_g6_does_not_pass_when_no_takeover_was_recorded(subset: dict) -> None:
+    """Three missing takeovers are equal to each other; that is not equal opportunity."""
+    rows = _rows(subset)
+    for arm in study.REASSIGNING_ARMS:
+        row = _row(rows, f"integrity-shared-{arm}-silent-seed11")
+        row["takeover_tick"] = None
+        row["replacement_first_work_tick"] = None
+    assert "G6" in _failed(rows)
+    rows = _rows(subset)
+    for arm in study.REASSIGNING_ARMS:
+        _row(rows, f"integrity-shared-{arm}-silent-seed23")["replacement_first_work_tick"] = None
+    assert _failed(rows) == {"G6"}
+
+
+def test_open_item_stale_return_is_refused_for_ownership_not_for_closure(subset: dict) -> None:
+    """The returning owner finds its item still open and owned by someone else."""
+    late = subset["analysis"]["diagnostics"]["stale_return"]
+    early = subset["analysis"]["diagnostics"]["stale_return_open"]
+    assert set(early) == set(study.REASSIGNING_ARMS)
+    for arm in study.REASSIGNING_ARMS:
+        info = early[arm]
+        assert info["owner_rejected_after_silence"] > 0
+        assert info["owner_item_work_after_takeover"] == 0
+        assert info["duplicated_effects"] == 0 and info["safety_failures"] == 0
+        assert any(r.startswith(f"not the owner of '{study.ITEM}'")
+                   for r in info["owner_rejection_reasons"]), info["owner_rejection_reasons"]
+        # the original diagnostic meets a closed item instead
+        assert late[arm]["owner_rejection_reasons"] == [
+            f"work item '{study.ITEM}' is closed"]
 
 
 def test_a_failed_gate_suppresses_the_outcome_tables(subset: dict) -> None:

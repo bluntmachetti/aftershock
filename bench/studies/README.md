@@ -20,12 +20,26 @@ documents means the runs themselves were reproduced.
 
 A study whose validity gates fail writes no outcome tables and exits 1.
 
+The enterprise result document also carries a `fixtures` table: the SHA-256 of
+each scenario's fixture, regenerated from the scenario and seed. Every run in the
+study is pinned to it, and it can be given to `verify-evidence --fixture-sha256`
+to check that a single run directory was scored against the fixture its scenario
+defines and not one rewritten afterwards
+(see `docs/enterprise-evidence.md`, "What this does and does not establish").
+
+**Revision history.** `owner-loss-enterprise/` was regenerated on 2026-12-12 after
+an external review (study version 2; amendment 1 in its specification). The
+verification gates were tightened and 18 diagnostic runs were added. All 252
+original runs were re-run under the stricter checks and every one of their
+recorded values is unchanged.
+
 To look inside a single regenerated run:
 
 ```bash
 uv run aftershock inspect-run   /tmp/owner-loss-enterprise/runs/integrity-shared-D-silent-seed11
 uv run aftershock validate-run  /tmp/owner-loss-enterprise/runs/integrity-shared-D-silent-seed11
-uv run aftershock verify-evidence /tmp/owner-loss-enterprise/runs/integrity-shared-D-silent-seed11
+uv run aftershock verify-evidence /tmp/owner-loss-enterprise/runs/integrity-shared-D-silent-seed11 \
+    --fixture-sha256 "$(python3 -c "import json; print(json.load(open('bench/studies/owner-loss-enterprise/results.json'))['fixtures']['integrity-shared']['11'])")"
 uv run aftershock resimulate    /tmp/owner-loss-enterprise/runs/integrity-shared-D-silent-seed11 --out /tmp/replays
 ```
 

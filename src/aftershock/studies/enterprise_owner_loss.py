@@ -19,12 +19,16 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from aftershock.enterprise.fixture import fixture_bytes, generate_fixture
 from aftershock.offline_verifier import verify_run
 from aftershock.runner import run_domain
 from aftershock.validity import assess_run
 
 STUDY_ID = "owner-loss-enterprise"
-STUDY_VERSION = 1
+# 2: after external review. Gates G4 and G6 no longer pass on absent evidence, every
+# run's fixture is pinned to an independently regenerated hash, and an open-item
+# stale-return diagnostic was added. See the specification's amendment log.
+STUDY_VERSION = 2
 SPEC_PATH = "docs/studies/owner-loss-enterprise.md"
 
 DOMAIN = "enterprise"
@@ -48,6 +52,15 @@ COMMANDER = "incident_command"
 ITEM = "W-restore-primary"
 SILENT_FROM = 3
 STALE_RETURN_TICK = 12
+# The owner returns while the reassigned item is still open, so the refusal it meets
+# is about who owns the item, not about the item being finished. Tick 7 is open in
+# every seed by construction: the restore needs 6 advances, at most 3 exist before
+# the silence at tick 3, and the replacement first works at tick 6.
+STALE_RETURN_OPEN_TICK = 7
+# Number of summary values the verifier recomputes and the production summary must
+# state. A run where fewer were compared has not been independently verified.
+SUMMARY_VALUES = 17
+SUMMARY_SOURCE = "outcome_summary.metrics"
 ENDPOINT = "on_time_verified_fraction"
 MIN_ELIGIBLE_SEEDS = 4
 PREFIX_TICKS = SILENT_FROM  # ticks 0..2 must be identical with and without the loss
@@ -83,11 +96,16 @@ def plan(seeds: tuple[int, ...] = SEEDS,
     if PRIMARY_SCENARIO in scenarios:
         stale = [{"agent": OWNER, "from_tick": SILENT_FROM, "until_tick": STALE_RETURN_TICK,
                   "stale_return": True}]
+        stale_open = [{"agent": OWNER, "from_tick": SILENT_FROM,
+                       "until_tick": STALE_RETURN_OPEN_TICK, "stale_return": True}]
         commander_silent = [{"agent": COMMANDER, "from_tick": SILENT_FROM}]
         for arm in REASSIGNING_ARMS:
             for seed in seeds:
                 cells.append(_cell(f"diag-stale-return-{arm}-seed{seed}", PRIMARY_SCENARIO, arm,
                                    seed, stale, "stale_return", "silent"))
+                cells.append(_cell(f"diag-stale-return-open-{arm}-seed{seed}",
+                                   PRIMARY_SCENARIO, arm, seed, stale_open,
+                                   "stale_return_open", "silent"))
                 cells.append(_cell(f"diag-commander-loss-{arm}-seed{seed}", PRIMARY_SCENARIO,
                                    arm, seed, owner_silent + commander_silent,
                                    "commander_loss", "silent"))
@@ -109,11 +127,24 @@ def _read_ndjson(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
-def measure(run_dir: Path) -> dict[str, Any]:
-    """Everything the study reports about one run, read from its recorded files."""
+def expected_fixture_sha256(scenario: str, seed: int) -> str:
+    """Hash of the scenario's fixture, regenerated here from (scenario, seed).
+
+    Computed by this process from the scenario definition, never read from a run
+    directory, so a fixture rewritten inside a run directory does not match it.
+    """
+    return hashlib.sha256(fixture_bytes(generate_fixture(scenario, seed))).hexdigest()
+
+
+def measure(run_dir: Path, fixture_sha256: str | None = None) -> dict[str, Any]:
+    """Everything the study reports about one run, read from its recorded files.
+
+    ``fixture_sha256`` is the independently regenerated fixture hash the run's
+    fixture must have (see ``expected_fixture_sha256``).
+    """
     manifest = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     ticks = _read_ndjson(run_dir / "ticks.ndjson")
-    report = verify_run(run_dir)
+    report = verify_run(run_dir, expected_fixture_sha256=fixture_sha256)
     verdict = assess_run(run_dir)
     outcome = report["outcome"]
     comparison = report["summary_comparison"]
@@ -217,8 +248,10 @@ def measure(run_dir: Path) -> dict[str, Any]:
             "finding_codes": dict(sorted(finding_codes.items())),
             "evidence_findings": sorted(c for c in finding_codes if c[0] in "EAS"),
             "summary_source": comparison["source"],
+            "summary_values_compared": len(comparison["compared"]),
             "summary_mismatches": list(comparison["mismatches"]),
             "obligation_mismatches": list(comparison["obligation_mismatches"]),
+            "fixture_pinned": report["fixture"].get("pinned"),
         },
         "validity": {
             "verdict": verdict["verdict"],
@@ -242,7 +275,8 @@ def run_cells(cells: list[dict[str, Any]], runs_dir: Path, *, overwrite: bool = 
             ticks=HORIZON, out_dir=runs_dir, run_id=cell["run_id"], options=options,
             overwrite=overwrite,
         )
-        row = {**cell, **measure(run.run_dir), "file_problems": list(run.problems)}
+        pin = expected_fixture_sha256(cell["scenario"], cell["seed"])
+        row = {**cell, **measure(run.run_dir, pin), "file_problems": list(run.problems)}
         rows.append(row)
         if progress is not None:
             progress(index + 1, len(cells), cell["run_id"])
@@ -288,7 +322,15 @@ def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                       main[(scenario, arm, "silent", seed)]["replacement_first_work_tick"])
                 for arm in REASSIGNING_ARMS
             }
-            if len(set(takeovers.values())) != 1:
+            # Equal first opportunity is a statement about takeovers that happened. An
+            # arm with no takeover, or a replacement that never worked, has no first
+            # opportunity to compare: that fails the gate, it does not satisfy it.
+            missing = sorted(arm for arm, pair in takeovers.items()
+                             if not all(isinstance(t, int) for t in pair))
+            if missing:
+                failures["G6"].append(f"{scenario} seed {seed}: no takeover or no replacement "
+                                      f"work recorded in arm(s) {missing}: {takeovers}")
+            elif len(set(takeovers.values())) != 1:
                 failures["G6"].append(f"{scenario} seed {seed}: (takeover tick, first work "
                                       f"tick) differs by arm: {takeovers}")
     for row in rows:
@@ -299,6 +341,19 @@ def check_gates(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 f"{row['run_id']}: findings {verifier['evidence_findings']}, summary "
                 f"mismatches {verifier['summary_mismatches']}, class mismatches "
                 f"{verifier['obligation_mismatches']}, file problems {row['file_problems']}")
+        # Agreement only counts if something was compared: the structured summary must
+        # be present and state every value the verifier recomputes, and the fixture the
+        # outcome was computed from must be the independently regenerated one.
+        if (verifier.get("summary_source") != SUMMARY_SOURCE
+                or verifier.get("summary_values_compared") != SUMMARY_VALUES):
+            failures["G4"].append(
+                f"{row['run_id']}: {verifier.get('summary_values_compared')} summary values "
+                f"compared from {verifier.get('summary_source')!r}; {SUMMARY_VALUES} from "
+                f"{SUMMARY_SOURCE!r} required")
+        if verifier.get("fixture_pinned") is not True:
+            failures["G4"].append(
+                f"{row['run_id']}: fixture not shown to equal the regenerated fixture "
+                f"(pinned={verifier.get('fixture_pinned')})")
         if row["validity"]["verdict"] != "valid":
             failures["G5"].append(f"{row['run_id']}: {row['validity']['verdict']} "
                                   f"{row['validity']['problems']}")
@@ -418,7 +473,8 @@ def analyse(rows: list[dict[str, Any]]) -> dict[str, Any]:
         }
 
     diagnostics: dict[str, Any] = {}
-    for group in ("stale_return", "commander_loss", "commander_only", "backup_loss"):
+    for group in ("stale_return", "stale_return_open", "commander_loss", "commander_only",
+                  "backup_loss"):
         group_rows = [r for r in rows if r["group"] == group]
         if not group_rows:
             continue
@@ -470,6 +526,12 @@ def run_study(out_dir: Path, *, seeds: tuple[int, ...] = SEEDS,
             "arms": {arm: policy for arm, policy in ARMS},
             "owner": OWNER, "item": ITEM, "silent_from_tick": SILENT_FROM,
             "endpoint": ENDPOINT, "runs": len(rows),
+        },
+        # Fixture hashes regenerated from (scenario, seed): what every run was pinned
+        # to, and what `verify-evidence --fixture-sha256` can be given for one run.
+        "fixtures": {
+            scenario: {str(seed): expected_fixture_sha256(scenario, seed) for seed in seeds}
+            for scenario in scenarios
         },
         "gates": gates,
         "gates_passed": all(g["passed"] for g in gates.values()),
@@ -577,6 +639,10 @@ def render_markdown(result: dict[str, Any]) -> str:
             "stale_return": f"Returning stale owner (silent ticks {SILENT_FROM}–"
                             f"{STALE_RETURN_TICK - 1}, acts on old knowledge at tick "
                             f"{STALE_RETURN_TICK})",
+            "stale_return_open": "Returning stale owner while the reassigned item is still "
+                                 f"open (silent ticks {SILENT_FROM}–"
+                                 f"{STALE_RETURN_OPEN_TICK - 1}, acts on old knowledge at "
+                                 f"tick {STALE_RETURN_OPEN_TICK}; added after review)",
             "commander_loss": "Owner and commander both silent",
             "commander_only": "Commander silent, owner present (control for the row above)",
             "backup_loss": "Owner and its qualified backup both silent",
