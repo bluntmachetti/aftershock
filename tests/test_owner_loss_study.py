@@ -354,8 +354,12 @@ def test_run_validity_flags_unscheduled_failures(tmp_path: Path) -> None:
     (run / "trace.ndjson").write_text("".join(json.dumps(e) + "\n" for e in trace))
     rf = m.load(run)
     problems = m.run_validity(run, rf, {"infrastructure"})
-    assert len(problems) == 1 and "'fire'" in problems[0]
-    assert len(m.run_validity(run, rf, {"infrastructure", "fire"})) == 1  # wrong marker
+    assert [p for p in problems if "'fire'" in p] == ["agent 'fire' failed at tick 0: timeout"]
+    # the shared validate-run verdict flags the same run, and only for the real failure
+    assert [p for p in problems if "'fire'" not in p] == [
+        "validate-run verdict is invalid: AGENT_FAILURE"]
+    wrong_marker = m.run_validity(run, rf, {"infrastructure", "fire"})
+    assert len([p for p in wrong_marker if "'fire'" in p]) == 1  # scheduled, wrong marker
 
 
 def test_eligibility_from_constructed_runs(tmp_path: Path) -> None:
