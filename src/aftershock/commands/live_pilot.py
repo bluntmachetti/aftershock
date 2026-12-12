@@ -7,7 +7,8 @@ move) with SOME seats model-backed and the rest scripted.
 Without ``--live`` (the default) it is a dry run: it prints the plan — cells, seats,
 models, prompt hashes, the worst-case number of model calls and their worst-case
 cost — runs the offline preflight with a scripted stand-in for every model, and
-calls no model. It writes nothing.
+calls no model and leaves no file behind: the offline preflight works in a
+temporary directory that is removed, and the output directory is not created.
 
 The worst case uses the budget's own pre-dispatch bound: every call is sent with an
 output cap of ``--max-output-tokens``, and a prompt whose token bound (UTF-8 bytes
@@ -485,7 +486,7 @@ def cmd_live_pilot(args: argparse.Namespace) -> int:
     print_plan(plan, pre, _abort_file(args))
     refusals = live_refusals(plan, pre)
     if not args.live:
-        print("dry run: no model was called and nothing was written.")
+        print("dry run: no model was called and nothing was written to the output directory.")
         if refusals:
             print("--live would be refused:")
             for reason in refusals:

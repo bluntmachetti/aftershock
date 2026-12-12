@@ -16,7 +16,9 @@ The wrapper fails closed:
 one critical section, held under an ``asyncio.Lock``. Seats that call at the same
 time wait their turn (lock acquisition is first come, first served, so a
 deterministic caller gets a deterministic order), and every check sees the spend of
-every earlier call.
+every earlier call. The lock orders the callers of one event loop. A budget shared by
+a second event loop or thread is not made to wait: a call that arrives while another
+is in flight is refused and spending stops (:data:`STOP_OVERLAP`).
 
 **A bound on every call before it is sent.** The output is capped: the wrapped
 provider is passed ``max_output_tokens`` on every call (the configured cap, or, when
@@ -32,8 +34,9 @@ sent. The call then reserves ``price(input bound, output cap)`` and is refused w
 ``tokens used + max_tokens_per_call`` would exceed it).
 
 **Unknown usage is charged in full.** A call that raises (any exception, including
-cancellation by a timeout) or returns no usage, or usage of zero prompt and zero
-completion tokens, is booked at its full reservation (and ``max_tokens_per_call``
+cancellation by a timeout), or whose reply does not state both a prompt and a
+completion token count as positive integers (missing, partial, zero, negative or
+malformed usage), is booked at its full reservation (and ``max_tokens_per_call``
 tokens), reported separately, and stops spending (:data:`STOP_UNKNOWN_USAGE`). The
 original exception is re-raised after booking.
 
@@ -59,6 +62,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -74,6 +78,7 @@ STOP_UNPRICED = "unpriced model refused"
 STOP_BOUND = "a call used more tokens than its pre-dispatch bound"
 STOP_UNKNOWN_USAGE = "a call ended with unknown usage; charged at its reservation"
 STOP_PROMPT_TOO_LONG = "a prompt's token bound plus the output cap exceeds max_tokens_per_call"
+STOP_OVERLAP = "a call arrived while another was in flight"
 
 # Chat-template allowance per message (role markers, separators); three messages are
 # counted: system, user, and the assistant turn the template opens for the reply.
@@ -197,6 +202,23 @@ def _positive_int(value: Any) -> bool:
     return not isinstance(value, bool) and isinstance(value, int) and value > 0
 
 
+def reported_usage(result: Any) -> tuple[int, int] | None:
+    """(prompt tokens, completion tokens) when a reply states what it cost; else None.
+
+    Both figures must be there, as positive integers. A reply that states only one of
+    them, a zero, a negative number or anything that is not an integer has not told
+    us its cost: a provider fills a missing figure with zero, and a call that was
+    answered used at least one token each way. Such a call is charged as unknown.
+    Reading the figures never raises.
+    """
+    usage = getattr(result, "usage", None)
+    prompt = getattr(usage, "prompt_tokens", None)
+    completion = getattr(usage, "completion_tokens", None)
+    if not _positive_int(prompt) or not _positive_int(completion):
+        return None
+    return prompt, completion
+
+
 class BudgetedProvider:
     """A :class:`Provider` that enforces a :class:`Budget` and an abort file, fail closed.
 
@@ -241,6 +263,11 @@ class BudgetedProvider:
         # One lock per event loop: a lock is bound to the loop it first waits in, and
         # the pilot runs each cell in its own loop. Calls never span loops.
         self._loop_lock: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+        # The lock above orders the calls of one event loop. This flag is the guarantee
+        # itself: a call that finds another in flight (a second loop or thread sharing
+        # this budget) is refused and spending stops; it never waits and never overlaps.
+        self._flight_guard = threading.Lock()
+        self._in_flight = False
 
     @property
     def base_url(self) -> str:
@@ -304,29 +331,36 @@ class BudgetedProvider:
         seed: int | None = None,
     ) -> ChatResult:
         async with self._lock():
-            prices, input_bound, output_cap, reservation = self._admit(
-                model, system, user, tools)
-            self.calls += 1
+            with self._flight_guard:
+                overlap = self._in_flight
+                self._in_flight = True
+            if overlap:
+                raise self._refuse(BudgetExceeded, STOP_OVERLAP, "no further model calls")
             try:
-                result = await self._inner.chat(
-                    model=model, system=system, user=user, temperature=temperature,
-                    json_mode=json_mode, tools=tools, tool_choice=tool_choice, seed=seed,
-                    max_output_tokens=output_cap,
-                )
-            except BaseException:
-                self._book_unknown(model, reservation)
-                raise
-            usage = getattr(result, "usage", None)
-            prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
-            completion = int(getattr(usage, "completion_tokens", 0) or 0)
-            if usage is None or min(prompt, completion) < 0 or prompt + completion == 0:
-                self._book_unknown(model, reservation)
-            else:
-                self._book(model, prices, prompt, completion)
-                if (prompt > input_bound or completion > output_cap
-                        or prompt + completion > self.max_tokens_per_call):
-                    self._stop(STOP_BOUND)
-            return result
+                prices, input_bound, output_cap, reservation = self._admit(
+                    model, system, user, tools)
+                self.calls += 1
+                try:
+                    result = await self._inner.chat(
+                        model=model, system=system, user=user, temperature=temperature,
+                        json_mode=json_mode, tools=tools, tool_choice=tool_choice, seed=seed,
+                        max_output_tokens=output_cap,
+                    )
+                except BaseException:
+                    self._book_unknown(model, reservation)
+                    raise
+                usage = reported_usage(result)
+                if usage is None:
+                    self._book_unknown(model, reservation)
+                else:
+                    prompt, completion = usage
+                    self._book(model, prices, prompt, completion)
+                    if (prompt > input_bound or completion > output_cap
+                            or prompt + completion > self.max_tokens_per_call):
+                        self._stop(STOP_BOUND)
+                return result
+            finally:
+                self._in_flight = False
 
     def _admit(
         self, model: str, system: str, user: str, tools: list[dict] | None

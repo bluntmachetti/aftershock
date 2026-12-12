@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -17,6 +19,7 @@ from aftershock.llm.budget import (
     STOP_ABORT_FILE,
     STOP_BOUND,
     STOP_CALLS,
+    STOP_OVERLAP,
     STOP_PROMPT_TOO_LONG,
     STOP_TOKENS,
     STOP_UNKNOWN_USAGE,
@@ -31,6 +34,7 @@ from aftershock.llm.budget import (
     UnpricedModel,
     abort_when_exhausted,
     input_token_bound,
+    reported_usage,
     worst_case_call_usd,
 )
 from aftershock.llm.provider import ChatResult, ProviderError, QwenProvider, price_of
@@ -371,6 +375,107 @@ def test_a_cancelled_call_is_charged_at_its_reservation_and_stops() -> None:
     with pytest.raises(BudgetExceeded):
         call(p)
     assert Hanging.calls == 1
+
+
+class StatedUsage:
+    """Replies with whatever usage figures it is given, of any type."""
+
+    def __init__(self, prompt: object, completion: object) -> None:
+        self.prompt, self.completion, self.calls = prompt, completion, 0
+
+    async def chat(self, **_: object) -> object:
+        self.calls += 1
+        await asyncio.sleep(0)
+        return SimpleNamespace(text="{}", tool_calls=None, usage=SimpleNamespace(
+            prompt_tokens=self.prompt, completion_tokens=self.completion))
+
+
+@pytest.mark.parametrize("prompt,completion", [
+    (1, 0),            # only the prompt was reported: a provider fills the gap with zero
+    (0, 40),           # only the reply was reported
+    (40, None),        # a figure missing altogether
+    ("bad", 40),       # not a number
+    (40, "12"),        # a number in a string
+    (40.0, 12.0),      # not whole numbers
+    (True, 12),        # a boolean is not a count
+    (40, -1),
+])
+def test_partial_or_malformed_usage_is_charged_in_full_and_stops(prompt, completion) -> None:
+    """A reply that has not stated both figures has not told us what it cost.
+
+    Booking only the stated part would let a run spend far more than it books: with
+    just the prompt reported, every reply's output tokens would go unbooked.
+    """
+    inner = StatedUsage(prompt, completion)
+    p = wrapped(inner, Budget(50, 1.0, None), max_output_tokens=300)  # type: ignore[arg-type]
+    call(p)  # the reply itself is returned; reading its usage never raises
+    reservation = (SMALL_BOUND * 1.0 + 300 * 2.0) / 1_000_000
+    report = p.report()
+    assert report["usd"] == pytest.approx(reservation)
+    assert report["calls_without_usage"] == 1
+    assert report["stopped"] == STOP_UNKNOWN_USAGE
+    for _ in range(3):
+        with pytest.raises(BudgetExceeded):
+            call(p)
+    assert inner.calls == 1
+
+
+def test_reported_usage_needs_both_figures_as_positive_integers() -> None:
+    def reply(prompt: object, completion: object) -> object:
+        return SimpleNamespace(usage=SimpleNamespace(prompt_tokens=prompt,
+                                                     completion_tokens=completion))
+
+    assert reported_usage(reply(40, 12)) == (40, 12)
+    for bad in (reply(40, 0), reply(0, 12), reply("40", 12), reply(40, None),
+                reply(4.0, 12), reply(True, 12), reply(-4, 12),
+                SimpleNamespace(usage=None), SimpleNamespace(), object()):
+        assert reported_usage(bad) is None
+
+
+def test_a_budget_shared_by_two_event_loops_never_has_two_calls_in_flight() -> None:
+    """The lock orders one loop's callers. A second loop is refused, not overlapped."""
+    entered = threading.Event()
+    release = threading.Event()
+
+    class Blocking:
+        calls = 0
+        in_flight = 0
+        peak = 0
+
+        async def chat(self, **kw: object) -> ChatResult:
+            Blocking.calls += 1
+            Blocking.in_flight += 1
+            Blocking.peak = max(Blocking.peak, Blocking.in_flight)
+            entered.set()
+            while not release.is_set():
+                await asyncio.sleep(0.001)
+            Blocking.in_flight -= 1
+            return ChatResult(text="{}", usage=TokenUsage(
+                prompt_tokens=50, completion_tokens=50, model=str(kw["model"])))
+
+    p = wrapped(Blocking(), Budget(10, 1.0, None))  # type: ignore[arg-type]
+    outcomes: dict[str, object] = {}
+
+    def loop_one() -> None:
+        outcomes["first"] = call(p)
+
+    first = threading.Thread(target=loop_one)
+    first.start()
+    assert entered.wait(5)
+    try:
+        with pytest.raises(BudgetExceeded, match="another was in flight"):
+            call(p)  # a second event loop, while the first call is still out
+    finally:
+        release.set()
+        first.join(5)
+    assert isinstance(outcomes["first"], ChatResult)
+    assert (Blocking.calls, Blocking.peak) == (1, 1)
+    assert p.report()["stopped"] == STOP_OVERLAP
+    # the first call was booked from its usage; nothing further is sent
+    assert p.report()["calls"] == 1
+    with pytest.raises(BudgetExceeded):
+        call(p)
+    assert Blocking.calls == 1
 
 
 @pytest.mark.parametrize("inner", [FakeProvider(prompt=0, completion=0),

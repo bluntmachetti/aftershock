@@ -35,7 +35,8 @@ else.
 uv run aftershock live-pilot --out runs/live-pilot
 ```
 
-This calls no model and writes nothing. It prints the cells, which seats are model-backed and on
+This calls no model and leaves no file behind (the offline preflight works in a temporary
+directory that is removed; the output directory is not created). It prints the cells, which seats are model-backed and on
 which model, each seat's prompt hash, the worst-case number of model calls and their worst-case
 cost, and whether every model has a known price. It then runs the offline preflight for one cell
 per arm, with a scripted stand-in answering for every model-backed seat, and says whether `--live`
@@ -71,13 +72,17 @@ message.
 - **One call in flight.** The budget check, the call and the booking of its usage happen under
   one lock. Seats that ask at the same time wait their turn, in the order they asked, and every
   check sees what every earlier call cost. (Because seats wait for each other, each seat's
-  timeout is `--timeout-s` times the number of model-backed seats, plus five seconds.)
+  timeout is `--timeout-s` times the number of model-backed seats, plus five seconds.) The lock
+  orders the callers of one event loop, which is how the pilot runs. If the same budget were
+  shared by a second event loop or thread, a call arriving while another is in flight would be
+  refused and spending would stop; it is never allowed to overlap.
 - **Each call reserves its bound.** A call is refused when the spend so far plus its reservation
   (its prompt bound at the input price plus the output cap at the output price) would exceed
   `--max-usd`.
-- **Unknown usage is charged in full.** A call that fails, times out or is cancelled, or that
-  comes back without usage (or with zero prompt and zero reply tokens), is charged its full
-  reservation. The report counts such calls and the dollars assumed for them separately
+- **Unknown usage is charged in full.** A call that fails, times out or is cancelled, or whose
+  reply does not state both its prompt and its reply token count as positive whole numbers
+  (missing, only one of the two, zero, negative or malformed), is charged its full reservation.
+  The report counts such calls and the dollars assumed for them separately
   (`calls_without_usage`, `usd_assumed_for_unknown_usage`), and spending stops.
 - **Residual.** If an endpoint ignores the output cap, or the byte rule does not hold, a call can
   still report more tokens than its bound. It is booked at what it reported and spending stops;
