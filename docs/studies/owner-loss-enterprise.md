@@ -1,0 +1,161 @@
+# Owner loss in the order-release domain — study specification
+
+Status: **frozen**. This file was committed before any takeover run of this study
+was executed or examined. Changes after that point go in the amendment log at the
+end, with the reason and what was already known.
+
+This is the second setting of the owner-loss question first specified for Town in
+[`owner-loss-town.md`](owner-loss-town.md): when the seat responsible for critical
+work stops responding without handing over, does the team recover, and does it
+matter whether recovery is automatic, directed by a commander, or initiated by a
+qualified peer?
+
+The domain, its fixture and its evidence format are described in
+[`../enterprise-evidence.md`](../enterprise-evidence.md). Everything is synthetic.
+All controllers in this study are **scripted**. No model is called.
+
+## What was known when this was frozen
+
+Honesty about prior knowledge matters more than the appearance of blindness.
+Before freezing, the following had been seen while the domain was being built:
+
+- The controller-by-scenario table under the `fixed` policy with every seat
+  responding (reference, no-response, fast-failover, manual-only, no-reconcile).
+  That table is a set of mechanism checks, not this study.
+- The fast-restore scenarios sit at or near the ceiling for every safe policy.
+  Long-outage variants (primary restore takes 16 ticks instead of 6) were added by
+  rule for that reason; the rule and the history are recorded in the fixture
+  constants.
+- One spot value: `integrity-shared`, reference controller, `fixed` policy, platform
+  silent from tick 3, seed 11 → primary endpoint 0.218.
+- A unit test asserts that, with platform silent from tick 3, ownership of the
+  restore work changes at tick 5 under each of the three reassignment policies and
+  the replacement's first applied work lands at tick 6.
+
+No per-seed outcome of any reassignment arm had been seen.
+
+## Setting
+
+- Domain `enterprise`, fixture version 1, horizon 40 ticks (the fixture's own).
+- Controller set: `reference` in every run. Seats do not know which arm they are
+  in, are not told that a seat has been silenced, and see no liveness signal other
+  than what the work board shows every seat in every arm (status age of each item).
+- Work item under study: `W-restore-primary` (default owner `platform`, qualified
+  backup `application`, verified by `security`).
+- Intervention: `platform` returns nothing from tick 3 to the end of the run. It
+  has started the restore by then, so the loss is mid-work. There is no cooperative
+  handoff.
+
+### Arms
+
+| arm | `ownership_policy` | how ownership can change |
+|---|---|---|
+| A | `fixed` | it cannot |
+| B | `auto_timeout` | the ledger reassigns to the first qualified backup after 3 ticks without a status update |
+| C | `commander` | `incident_command` assigns a qualified backup when the item's status is 3 ticks old |
+| D | `peer` | a qualified backup claims the item when its status is 3 ticks old |
+
+The clocks are matched on purpose (3 ticks in every arm), and authority begins the
+tick after an ownership change in every arm. With deterministic scripted seats the
+three reassignment arms are therefore **expected to produce the same outcome**.
+That is a property of the design, not a finding. What the scripted study can
+establish is (1) how much the loss costs when nothing reassigns the work, (2)
+whether each mechanism recovers it safely, and (3) what each mechanism costs in
+messages, decisions and ownership changes. Whether a commander or a peer is
+*faster or more reliable than a timer* depends on the judgement of the seats and
+can only be answered with model-backed seats; that experiment is prepared but not
+run.
+
+A playbook arm (peer claim plus a shared current playbook) is not part of this
+study. It belongs to the playbook study, where the ownership policy is held fixed.
+
+### Design
+
+4 arms × {owner present, owner silent} × seeds 11, 23, 37, 42, 57, 73, on each of
+four scenarios:
+
+| scenario | role in the study |
+|---|---|
+| `integrity-shared` | primary analysis (the fixture's declared experiment default) |
+| `routine-outage` | ordinary operational disruption |
+| `integrity-shared-long` | sensitivity: long outage |
+| `routine-outage-long` | sensitivity: long outage |
+
+192 runs. Run ids are `<scenario>-<arm>-<present|silent>-seed<N>`.
+
+## Validity gates
+
+Checked before any outcome is read. A failed gate invalidates the affected runs
+and is reported; it is not repaired by changing the scenario.
+
+- **G1 no false takeover.** With the owner present, no ownership change occurs in
+  any arm, and every arm's per-order outcome classes equal arm A's.
+- **G2 prefix identity.** Within an arm and seed, the world digests of ticks 0–2
+  are identical between owner present and owner silent.
+- **G3 channel exclusivity.** With the owner silent, ownership changes occur only
+  through the arm's own mechanism: none in A, `timeout` only in B,
+  `commander_assign` only in C, `peer_claim` only in D.
+- **G4 independent verification.** The offline verifier, which shares no code with
+  the production scorer, reports no evidence, authority or summary finding
+  (codes `E-`, `A-`, `S-`) for any run, and its recomputed outcome equals the
+  production summary on every compared value.
+- **G5 run validity.** Every run is `valid` under `validate-run`. Scheduled
+  silence is classed as intentional silence, not failure.
+- **G6 equal first opportunity.** In arms B, C and D the ownership change for
+  `W-restore-primary` happens at the same tick and the replacement's first applied
+  work on it at the same tick.
+
+## Eligibility
+
+Decided from arm A alone, per scenario and seed: the cell is **eligible** if the
+primary endpoint with the owner silent is strictly below the primary endpoint with
+the owner present. A cell where losing the owner costs nothing cannot show
+recovery. Ineligible cells are kept and reported, not dropped. If a scenario has
+fewer than four eligible seeds it is reported as unable to discriminate.
+
+## Outcomes
+
+Primary endpoint: the proportion of eligible orders with exactly one correct,
+independently verified, on-time release and no duplicate by the horizon
+(`on_time_verified_fraction`), with its coverage bounds. Safety is separate: any
+prohibited release fails the run's safety check regardless of the endpoint.
+
+Reported per run: primary endpoint and bounds, safety, prohibited releases,
+duplicates, late, backlog, sustained-recovery tick, orphaned item-ticks, takeover
+tick and initiator, ticks from silence to the replacement's first applied work,
+ownership changes by mechanism, completed and duplicated work, stale actions and
+their rejection reasons, decisions and proposals sent, capacity slot-ticks.
+
+Comparisons, on eligible cells, paired by seed, per scenario:
+
+- loss: A silent − A present;
+- recovery: B, C, D silent − A silent;
+- residual: B, C, D silent − own arm present;
+- mechanism: D − B and D − C (silent).
+
+Every per-seed value is listed. With six seeds the smallest attainable two-sided
+exact sign-test p-value is 0.031; it is reported as such, and no claim rests on a
+single seed. Ties are reported as ties.
+
+## Diagnostics (not part of the main comparison)
+
+- **Returning stale owner.** `platform` silent for ticks 3–11, then returns at tick
+  12 acting on what it last knew. Arms B, C, D on `integrity-shared`. Expected: its
+  actions on the reassigned item are rejected with a reason, and no work effect is
+  applied twice. Reported: stale actions attempted, rejected, applied.
+- **Commander loss.** `platform` and `incident_command` both silent from tick 3.
+  Arms B, C, D on `integrity-shared`. This shows what each mechanism depends on:
+  C cannot reassign without its commander. It also removes route approval, so the
+  outcome is reported next to a control with only `incident_command` silent.
+- **Backup loss.** `platform` and its backup `application` both silent from tick 3,
+  arm B, to show the outcome when no qualified seat remains.
+
+## Exclusions
+
+No model-backed seats, no tuning of fixture constants after results, no selection
+of seeds, no exclusion of runs after the fact. Results that contradict expectations
+are reported as they are.
+
+## Amendment log
+
+(none)
