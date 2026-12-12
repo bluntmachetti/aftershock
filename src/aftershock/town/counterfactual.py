@@ -40,6 +40,7 @@ from aftershock.kernel.protocol import (
     TickRecord,
 )
 from aftershock.kernel.recorder import Recorder
+from aftershock.kernel.routing import CURRENT, ProtocolPolicy
 
 if TYPE_CHECKING:
     from aftershock.town.scenario import ScenarioPack
@@ -138,6 +139,7 @@ async def run_counterfactual(
     tick_listener: Callable[[TickRecord, dict[str, Any]], None] | None = None,
     inter_tick_delay_s: float = 0.0,
     extra_manifest: dict[str, Any] | None = None,
+    protocol: ProtocolPolicy = CURRENT,
 ) -> RunSummary:
     """Run one counterfactual: re-run from tick 0 with the intervention scheduled at N.
 
@@ -185,6 +187,7 @@ async def run_counterfactual(
             "params": dict(intervention.params),
             "branch_of": baseline_run_id,
         },
+        "protocol_version": protocol.version,
     }
     # Caller-supplied manifest extras (e.g. the scenario provenance block, so a
     # scenario-backed branch is honestly labelled REAL and its prefix is byte-
@@ -232,6 +235,7 @@ async def run_counterfactual(
             max_ticks=ticks,
             agent_timeout_s=setup.default_timeout_s,
             tick_listener=listener,
+            protocol=protocol,
         )
         return await engine.run(inter_tick_delay_s=inter_tick_delay_s)
     finally:

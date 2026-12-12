@@ -45,6 +45,7 @@ from pydantic import BaseModel
 
 from aftershock.kernel.engine import Engine
 from aftershock.kernel.recorder import Recorder, load_run
+from aftershock.kernel.versions import TICK_ACCOUNTING_VERSION
 from aftershock.town.arms import build_arm
 from aftershock.town.scenario import (
     ScenarioPack,
@@ -700,6 +701,7 @@ async def _run_live(
             "run_id": summary_run.run_id,
             "seed": summary_run.seed,
             "ticks_run": summary_run.ticks_run,
+            "tick_accounting_version": TICK_ACCOUNTING_VERSION,
             "final_scores": summary_run.final_scores,
             "cost": summary_run.cost,
             "run_dir": summary_run.run_dir,
@@ -787,6 +789,7 @@ def _replay_summary(run_dir: Path, ticks_run: int) -> dict[str, Any]:
         "run_id": manifest.get("run_id", run_dir.name),
         "seed": manifest.get("seed"),
         "ticks_run": ticks_run,
+        "tick_accounting_version": TICK_ACCOUNTING_VERSION,
         "final_scores": manifest.get("final_scores", {}),
         "cost": manifest.get("cost", {}),
         "run_dir": str(run_dir),
@@ -922,6 +925,7 @@ async def _run_counterfactual_live(
             "run_id": summary_run.run_id,
             "seed": summary_run.seed,
             "ticks_run": summary_run.ticks_run,
+            "tick_accounting_version": TICK_ACCOUNTING_VERSION,
             "final_scores": summary_run.final_scores,
             "cost": summary_run.cost,
             "run_dir": summary_run.run_dir,

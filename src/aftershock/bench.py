@@ -21,6 +21,7 @@ from typing import Any
 from aftershock import stats
 from aftershock.kernel.engine import Engine
 from aftershock.kernel.recorder import Recorder
+from aftershock.kernel.versions import TICK_ACCOUNTING_VERSION
 from aftershock.town.arms import build_arm
 
 # Provenance stamp schema; bump when the stamp's field set changes.
@@ -226,6 +227,7 @@ def _execute_cell(
         "seed": seed,
         "ticks_requested": ticks,
         "ticks_run": summary_run.ticks_run,
+        "tick_accounting_version": TICK_ACCOUNTING_VERSION,
         "scores": summary_run.final_scores,
         "cost": summary_run.cost,
         "wall_s": wall_s,

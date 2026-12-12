@@ -25,6 +25,7 @@ from typing import Any
 
 from aftershock.kernel.engine import Engine
 from aftershock.kernel.recorder import Recorder, load_run
+from aftershock.kernel.routing import policy_for
 from aftershock.town.arms import ARMS, build_arm
 
 _BENCH_DEFAULT_MANIFEST = Path(__file__).parent.parent.parent / "bench" / "default.yaml"
@@ -309,11 +310,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         role_models=_resolve_role_models(args),
     )
 
+    protocol = policy_for(getattr(args, "protocol", "current"))
     manifest: dict[str, Any] = {
         "run_id": run_id,
         "seed": seed,
         "ticks": ticks,
         "arm": arm,
+        "protocol_version": protocol.version,
     }
     if scenario is not None:
         # Emit the full provenance block (source, field_provenance, caveat_line,
@@ -335,6 +338,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         seed=seed,
         max_ticks=ticks,
         agent_timeout_s=timeout_s,
+        protocol=protocol,
     )
 
     summary = asyncio.run(engine.run())
@@ -432,6 +436,7 @@ def cmd_counterfactual(args: argparse.Namespace) -> int:
                 run_id=run_id,
                 provider=provider,
                 baseline_run_id=baseline_run_id,
+                protocol=policy_for(getattr(args, "protocol", "current")),
             )
         )
     except ValueError as exc:
@@ -625,11 +630,14 @@ def cmd_verify(args: argparse.Namespace) -> int:
             return 1
         ticks = requested_ticks
 
+    protocol = policy_for(getattr(args, "protocol", "current"))
+
     async def _run_into(tmp: Path, tag: str) -> list[str]:
         run_id = f"verify-{tag}"
         setup = build_arm("scripted", seed, None, scenario=scenario)
         manifest: dict[str, Any] = {
             "run_id": run_id, "seed": seed, "ticks": ticks, "arm": "scripted",
+            "protocol_version": protocol.version,
         }
         recorder = Recorder(tmp, run_id, manifest)
         engine = Engine(
@@ -643,6 +651,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
             seed=seed,
             max_ticks=ticks,
             agent_timeout_s=setup.default_timeout_s,
+            protocol=protocol,
         )
         await engine.run()
         _, records, _worlds = load_run(tmp / run_id)
@@ -1164,6 +1173,13 @@ def main() -> None:
     p_run.add_argument("--arm", default="scripted", choices=list(ARMS))
     p_run.add_argument("--out", default="runs")
     p_run.add_argument("--quiet", action="store_true")
+    p_run.add_argument(
+        "--protocol", default="current", choices=["current", "legacy"],
+        help=(
+            "Society protocol: 'current' (typed addressing, bound replies, sender "
+            "feedback, validate-at-apply) or 'legacy' (reproduces pre-v2 run records)"
+        ),
+    )
     p_run.add_argument("--timeout", type=float, default=None,
                        help="Agent timeout in seconds (default: arm-specific default)")
     p_run.add_argument(
@@ -1233,6 +1249,13 @@ def main() -> None:
     )
     p_cf.add_argument("--out", default="runs")
     p_cf.add_argument("--quiet", action="store_true")
+    p_cf.add_argument(
+        "--protocol", default="current", choices=["current", "legacy"],
+        help=(
+            "Society protocol: 'current' (typed addressing, bound replies, sender "
+            "feedback, validate-at-apply) or 'legacy' (reproduces pre-v2 run records)"
+        ),
+    )
 
     # bench
     p_bench = sub.add_parser("bench", help="Run the benchmark suite")
@@ -1369,6 +1392,13 @@ def main() -> None:
     p_verify.add_argument(
         "--scenario", default=None,
         help="Verify a real-data scenario pack (two-run digest check)",
+    )
+    p_verify.add_argument(
+        "--protocol", default="current", choices=["current", "legacy"],
+        help=(
+            "Society protocol: 'current' (typed addressing, bound replies, sender "
+            "feedback, validate-at-apply) or 'legacy' (reproduces pre-v2 run records)"
+        ),
     )
 
     # replay
