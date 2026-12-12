@@ -1075,6 +1075,56 @@ link: `?recovery=<run_id>[&vs=<run_id>]&t=<tick>`. Colours come from palette tok
 (`OBLIGATION_CLASS_COLORS`, `MECHANISM_COLORS`, `RECOVERY_MARKER_COLORS`), always paired
 with a text label.
 
+**Incident board (simulator truth).** One bounded picture of the incident, supplied by the
+domain. `aftershock.board.BOARDS` maps a domain id to a `"module:function"` path, like
+`evidence.VERIFIERS`, so the shared layer imports no domain until a board is asked for.
+Only `enterprise` registers one (`aftershock.enterprise.board:board_frames`); Town registers
+nothing and keeps the Map tab as its picture. `board_for_run(run_dir)` reads `run.json` for
+the domain and dispatches; a domain without a board, or a run missing the files its board
+needs, gives `{board_version: 1, available: false, reason}` with fixed text. The board is a
+reader of recorded files only: the enterprise board reads `world.ndjson` and `fixture.json`
+and nothing else. It never builds or steps a world, never imports the engine and never
+calls a provider. The same files always give byte-identical JSON. Document schema (version
+1, domain-neutral):
+
+```
+{board_version: 1, available: true, scope: "simulator truth", note,
+ columns: [{id, title}]                      # left-to-right flow order
+ frames: {"<tick>": {nodes: [...], links: [...]}}}   # one per recorded tick, self-contained
+node: {id, column, kind, label, state, tone, badges: [{text, tone}],
+       meter: {value, max, label} | null, lines: [str]}
+link: {from, to, label, tone}
+kind ∈ counter | gate | dependency | work | sink | fact    (rendering hint only)
+tone ∈ ok | warn | bad | neutral | info                     (the only colour vocabulary)
+```
+
+Frames are keyed by the world row's `tick` (the state's own `tick` field already names the
+next tick). The enterprise board shows these columns: recovery work (state, progress against
+required ticks, slots held, the owner on the recorded ownership ledger, and what verifying
+the item changes), trust anchors (impaired / restored / healthy at that tick), orders waiting
+(waiting, overdue = waiting past deadline, held, quarantined, not yet arrived), release routes
+(enabled, approved, capacity, releases this tick and in total, unsafe-route releases, and the
+dependency with its state at that tick), released, and findings (topic, publisher, tick,
+verified; lists shown as counts). A route that is approved while its anchor is impaired has
+tone `bad`: that is the stale-playbook failure. The board copies no digests. The Released node
+keeps three counters apart and never adds them up: unsafe-route releases (`safe == false`),
+must-hold orders released, and unauthorized dispatches (`authorized == false`). The offline
+verifier counts prohibited releases per order and requires a receipt, so a sum would be a
+third number that matches neither. On a clean run and on the obsolete-playbook-trusted run
+the unsafe-route count equals the verifier's prohibited count. A must-hold order released
+through a safe route makes them differ, and `tests/test_board.py` pins that case. The
+authoritative count of prohibited releases is the offline verifier's, shown in the
+verified-obligations panel; the board shows world state.
+`GET /api/runs/{id}/board` serves `board_for_run` in a threadpool (404 for an unknown id or
+traversal, 422 with a fixed path-free message when the files cannot be read).
+`IncidentBoard.tsx` renders the frame for the scrubbed tick (the latest recorded tick at or
+before it) at the top of the main column, above owner history, and one compact board per
+side in compare mode. Nodes are cards with state, badges and a meter. Links are SVG
+connectors and are also written on each card as text. A node whose state or badges changed
+since the previous recorded tick is outlined. The header always shows the `scope` and `note`,
+and the seat view panel remains the place for what a seat actually saw. Tones map to
+`BOARD_TONE_COLORS` in `palette.ts`. When `available` is false nothing is rendered.
+
 ## Mission Control map (Map-tab redesign — submission polish)
 
 Reskins the **Map tab only** into a "Mission Control / EOC" command-center: an
