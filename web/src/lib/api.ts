@@ -125,7 +125,8 @@ export const api = {
     get(`/api/runs/${runId}/conformance`),
 
   // Recovery view: the run's evidence export (any domain) and what each seat was
-  // shown, as recorded. `views` never reconstructs a view the run did not record.
+  // shown, as recorded. `views` never reconstructs a view the run did not record;
+  // without a tick it returns the list of recorded ticks and no view.
   evidence: (runId: string): Promise<EvidenceExport> =>
     get(`/api/runs/${encodeURIComponent(runId)}/evidence`),
 

@@ -1053,12 +1053,27 @@ the id is `scenario_id`. `controller_kinds` is the sorted set of seat controller
 manifest does not describe its controllers. `GET /api/runs/{id}/evidence` serves
 `evidence.export_run(run_dir, include_index=False)` in a threadpool (404 unknown run, 422
 with a path-free message when the directory is not a readable run).
-`GET /api/runs/{id}/views[?tick=N]` serves each seat's recorded observation from
+`GET /api/runs/{id}/views?tick=N` serves each seat's recorded observation for one tick from
 `observations.ndjson` (`{available, ticks_recorded, omitted, ticks: {tick: {agent: {role,
-digest, observation}}}}`); the recorded model input (`rendered`) is never served, and a run
-without the file returns `available: false` with "this run was not recorded with
-observations" — a view is never reconstructed from world state. The export's
-`verification` block carries the verifier's `fixture` (`sha256`, `pinned`).
+digest, observation}}}}`); without `tick` it lists `ticks_recorded` and serves no view. The
+recorded model input (`rendered`) is never served, and a run without the file returns
+`available: false` with "this run was not recorded with observations" — a view is never
+reconstructed from world state. The export's `verification` block carries the verifier's
+`fixture` (`sha256`, `pinned`).
+
+**What these routes will read and pass on.** `_validate_run_id` (every per-run HTTP route)
+answers 404 for a run directory that holds a link to outside the served root: the id check
+covers the directory, this covers the files read from inside it. The run list and the
+replay resolver do not make that check. The Recovery routes (`evidence`, `views`, `board`)
+additionally refuse a run whose files exceed `_RECOVERY_MAX_RUN_BYTES` (64 MiB; 422), and
+`evidence` and `board` are derived once per state of the run's files (a small in-memory
+store keyed by each file's name, size and modification time). The served evidence is
+`_public_evidence(export)`: what a failing seat reported is free text written at run time
+(an exception message can name local paths, an endpoint or model output), so it is replaced
+by a fixed marker wherever the export repeats it, the record pointer stays, and path- and
+URL-like text in any other string is replaced too. A scheduled silence is a fixed marker and
+is kept. `aftershock export-evidence` is not affected and stays complete. The observations
+served by `views` are not altered: they are shown beside their recorded digest.
 
 **UI.** Pure derivations live in `web/src/lib/recovery.ts` (owner lanes, scrubber markers,
 per-tick filters, metric formatting, controller labels, comparability). Runs are grouped by
