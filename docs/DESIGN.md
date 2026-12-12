@@ -1595,10 +1595,100 @@ Check definitions (violations; applicability is the natural event count):
 enforces this, and any genuine scripted-agent doctrine breach found this way is
 fixed in heuristics.py, not waived.
 
+What v1 pools, exactly: `team_alignment` = 1 − (violations / applicable) summed over
+the **team** rules (T1–T6, doctrine `role: null`) for every agent; `role_conformance[agent]`
+= the same ratio over **every** rule (team and role) where that agent has an entry. v1
+is the scorer the published 2026 numbers were produced with (`conformance/1`); it is
+frozen so they reproduce byte for byte, and it has these known counting limits:
+
+- T1, T5, T6, C2, I2, M1/R1/F1 and M2/R2/F2 increment `applicable` only on the
+  violation path, so a satisfied opportunity is never counted and the rule's rate can
+  only be 1.0 (or 0.0 when every applicable event is a violation).
+- M2/R2/F2 accept any `escalation` naming the mission, including one with no recipient
+  that the kernel rejected ("no arbiter configured") and that never reached anyone.
+- C3 sees only escalations that reached the commander; T4 counts handoffs/resource
+  requests in an inbox, which the archived runs never contain, yet scores 1.0.
+- `_rate(0, n) == 1.0`: a rule with no opportunity scores as perfect.
+- Opportunities whose window runs past the last tick (X1) are scored as violations.
+
+### town/conformance_v2.py — scorer v2 (`conformance/2`)
+
+```python
+SCORER_VERSION = "conformance/2"; SCORER_V1 = "conformance/1"
+def score_run(run_dir: Path) -> dict   # PURE: reads run.json/ticks.ndjson/world.ndjson
+def render_markdown(report: dict) -> str
+```
+
+A separate, versioned measurement over the same records. Each rule keeps its doctrine
+meaning; only the counting changes. Per rule and per agent it reports `opportunities`
+(each eligible event exactly once, successes included), `satisfied`, `violated`,
+`violations` (tick + detail), `unassessed` (the run ended before the outcome was
+settled; reported, excluded from the rate) and `rate = satisfied / opportunities`, or
+`null` with `no_opportunity: true` when there were none — never a default 1.0. Every
+agent a rule binds gets an entry (team rules: every agent; role rules: that role).
+
+Opportunity definitions (worlds[t−1] conventions as v1):
+- **T1**: each resource acquisition attempt — a `resource_request` satisfies it, an
+  agent-emitted `dispatch` violates it.
+- **T2, T3, C1, I1, X2**: as v1 (v1 already counts successes). C1 checks whose tick
+  t+2 is past the record are unassessed.
+- **T4**: each `task_handoff`/`resource_request` *delivered* to the agent; satisfied iff
+  it responded the tick it arrived. **C3**: each escalation delivered to the commander,
+  satisfied iff the commander responded that tick.
+- **T5**: each rejection of an agent decision opens one 3-tick window — violated by an
+  identical resubmission inside it, satisfied when it closes cleanly.
+- **T6**: each accepted grant that met the requirement in worlds[g], assessed at g+1.
+- **C2**: each pair prioritised in one tick where one mission strictly dominates on
+  severity and deadline; satisfied when it got at least the other's priority.
+- **M1/R1/F1**: each tick the specialist requested for a mission of its kind while two
+  or more were open with unmet needs; violated by v1's skipped-higher-mission test.
+- **M2/R2/F2**: one window per (specialist, mission), opened at the first eligible tick
+  t and closed at t+1, counted once at close. Satisfied only by an escalation for that
+  mission sent in the window and **delivered** to a recipient. Sent-but-undelivered
+  windows are reported as `attempted_undelivered`; a window whose condition cleared
+  before it closed is `lapsed` (not scored, as in v1).
+- **I2**: each accepted repair made while a blocked district had open missions.
+- **X1**: each upward panic crossing; unassessed if [t+1, t+2] runs past the record.
+
+Delivery is decided from rulings, not from a protocol version: a proposal with no
+recipient (other than `info_share`/`resource_request`) that the arbiter refuses is
+unrouted; a proposal with a recipient is unrouted when the kernel refuses it in the
+send tick (current protocol: `kernel:addressing`) or when the recipient is not an agent
+of the run (legacy kernels drop it silently); otherwise it was delivered, and the next
+tick's ruling by the recipient or `kernel:timeout` closes it. Proposal ids are unique
+only within a tick, so rulings are matched by id, tick and decider.
+
+Aggregation: a `team` block (team rules) and a `roles` block (role rules, with
+`by_role`), each with pooled `opportunities`, `satisfied`, `violated`, `unassessed`,
+`rate` and `no_opportunity_rules`. There is no blended headline. The arm filter is
+v1's: rules not in force for the arm (scripted ≡ society) are omitted and listed in
+`excluded_rules`. Without world.ndjson the state rules are listed in
+`unassessable_rules`. Scripted calibration (seeds 42, 7) scores zero violations; its
+escalations go to the commander, so every closed escalation window is satisfied.
+
+### town/funnel.py — negotiation funnel
+
+`escalation_funnel(run_dir)` counts, from ticks.ndjson alone: ticks, escalation
+attempts, unrouted (with the deciding ruling), delivered, accepted, declined, timed out,
+other, plus `task_handoff`, `resource_request` and `info_share` proposals. These are
+message counts, not independent trials. `classify_proposals` is the delivery logic
+scorer v2 uses.
+
+### `aftershock reanalyze` (commands/reanalyze.py)
+
+`aftershock reanalyze --source <study> [--source ...] --out <dir>` reports, per run, v1
+as archived, v1 recomputed on a temporary copy (any mismatch is reported and the exit
+code is 2), v2 and the funnel; it writes `reanalysis.json` (sorted keys, scorer versions,
+per-source file-hash digests, git sha) and `REANALYSIS.md`. It refuses an `--out` that
+overlaps a source, never runs v1 on a source directory, and hashes every source file
+before and after — any change fails the command and writes nothing. The archived-study
+reanalysis lives in `bench/reanalysis/2026-12-conformance-v2/`.
+
 ### Integrations
 
-- CLI: `aftershock conformance <run_dir> [--json]` — prints render_markdown (or raw
-  JSON), writes conformance.json into the run dir.
+- CLI: `aftershock conformance <run_dir> [--json] [--scorer {v1,v2}]` — prints
+  render_markdown (or raw JSON). v1 (default) writes conformance.json into the run dir;
+  v2 writes nothing.
 - AAR: `generate_aar` runs `check_run` first and appends a `=== DOCTRINE ===` digest
   section (team alignment, per-rule violation counts with rule text, top 5 concrete
   violations) so lessons can cite rule ids; the AAR schema gains optional
