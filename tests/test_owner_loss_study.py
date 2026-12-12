@@ -492,5 +492,19 @@ def test_a_gate_with_no_checks_has_not_passed() -> None:
 
     gates = check_gates((), {}, {}, {})
     assert {name: gate["passed"] for name, gate in gates.items()} == {
-        "G1": False, "G2": False, "G3": True, "G4": False, "G5": False}
+        "G1": False, "G2": False, "G3": False, "G4": False, "G5": False}
     assert all(gate["checks"] == {} for gate in gates.values())
+    assert all(gate["note"] == "no check was made" for gate in gates.values())
+
+
+def test_g3_does_not_pass_on_a_prefix_of_no_ticks(tmp_path: Path) -> None:
+    """An intervention at tick 0 leaves nothing before it to compare."""
+    from aftershock.studies.owner_loss import gate_g3
+
+    for name in ("present", "silent"):
+        (tmp_path / name).mkdir()
+        for file in ("ticks.ndjson", "world.ndjson"):
+            (tmp_path / name / file).write_text('{"tick": 0}\n{"tick": 1}\n')
+    assert gate_g3(tmp_path / "present", tmp_path / "silent", 0)["passed"] is False
+    assert gate_g3(tmp_path / "present", tmp_path / "silent", 2)["passed"] is True
+    assert gate_g3(tmp_path / "present", tmp_path / "silent", 3)["passed"] is False  # too short

@@ -281,3 +281,35 @@ and the additional file hashes; the two promotion decisions gained an empty
 `missing` list. The recorded bundle was regenerated and is marked study
 version 3.
 
+**4. The treatment is checked on the run, and G6 needs the decisions —
+2026-12-12, after a follow-up to the third review.** What was known: every
+result of this study as recorded under amendment 3. Nothing in the design, the
+playbooks, the seeds, the predictions or their thresholds changed, and no
+recorded value of any run changed.
+
+The follow-up found two ways the gates could still pass on evidence that did not
+support them:
+
+1. **A run made with the other handling passed.** G0 checked scenario, seed,
+   ownership policy and silences, but not the two options this study varies. A
+   run whose manifest recorded `check` could be measured under a `trust` cell.
+   `made_with` now carries every option the manifest records (a playbook as the
+   hash of its document), and G0 requires them to be exactly the cell's:
+   ownership policy, the block's silences, the playbook version (null for
+   `absent`) and its handling. The reference runs of G2 must record no playbook
+   option at all. The expected options are worked out from the cell's own
+   fields, not from the code that launched the run.
+2. **G6 passed with no decisions to compare.** G6 looks for the first tick at
+   which two runs' decisions differ and requires the approval rule to explain
+   it; two runs with no decision records "agreed" at every tick. G6 now first
+   requires each design run to carry one decision record per recorded tick, and
+   fails for any run that does not. G2 likewise no longer treats two missing
+   digests as equal.
+
+**Effect on the recorded results.** All 393 runs were re-run: G0–G6 pass
+(checks made: 393, 24, 96, 441, 393, 393, 1008; G6 gained one check per design
+run), all six predictions hold, the analysis, the predictions and the registry
+log are identical, and every previously recorded value of every run is
+unchanged. Only the shape of `made_with` changed. The recorded bundle was
+regenerated and is marked study version 4.
+

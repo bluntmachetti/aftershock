@@ -14,7 +14,7 @@ Specification: `docs/studies/owner-loss-enterprise.md` (frozen before these runs
 | G5 | run validity | pass | 270 | 0 |
 | G6 | equal first opportunity | pass | 24 | 0 |
 
-G0 holds the measured runs to the planned design: every planned run measured once, nothing else measured, and each run's own manifest recording the scenario, seed, ownership policy and silences of its cell. A gate that made no check has not passed.
+G0 holds the measured runs to the planned design: every planned run measured once, nothing else measured, and each run's own manifest recording the scenario, the seed and exactly the options of its cell (ownership policy, silences, nothing more). A gate that made no check has not passed.
 
 ## integrity-shared
 

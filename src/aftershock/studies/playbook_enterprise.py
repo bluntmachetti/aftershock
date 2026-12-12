@@ -31,7 +31,7 @@ from aftershock.studies import stats
 STUDY_ID = "playbook-enterprise"
 # 2: every run's fixture is pinned to the regenerated one and G4 requires a complete
 # summary comparison (amendment 2 of the specification). No outcome changed.
-STUDY_VERSION = 3
+STUDY_VERSION = 4
 SPEC_PATH = "docs/studies/playbook-enterprise.md"
 
 DOMAIN = "enterprise"
@@ -184,6 +184,10 @@ def measure(run_dir: Path, fixture_sha256: str | None = None) -> dict[str, Any]:
     the run's fixture must equal it (see ``enterprise_owner_loss.measure``).
     """
     base = ent.measure(run_dir, fixture_sha256)
+    # A playbook among the recorded options is carried by its hash, not in full.
+    recorded = base["made_with"]["options"]
+    if isinstance(recorded.get("playbook"), dict):
+        recorded["playbook"] = {"sha256": document_sha256(recorded["playbook"])}
     manifest = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     ticks = _read_ndjson(run_dir / "ticks.ndjson")
     approval: int | None = None
@@ -306,6 +310,21 @@ def _first_ic_difference(a: list[list[Any]], b: list[list[Any]]) -> int | None:
     return None
 
 
+def required_options(row: dict[str, Any]) -> dict[str, Any]:
+    """The options a run of this cell must have been made with, from the cell's own
+    fields: ownership policy, the block's silences, and (except for the reference
+    runs, which are made without the option) the playbook version and its handling."""
+    options: dict[str, Any] = {"ownership_policy": POLICY}
+    silence = BLOCK_SILENCE.get(row.get("block")) or []
+    if silence:
+        options["silence"] = silence
+    if row.get("group") != "g2_reference":
+        intended = row.get("intended_sha256")
+        options["playbook"] = None if intended is None else {"sha256": intended}
+        options["playbook_handling"] = row.get("handling")
+    return options
+
+
 def _first_trace_difference(a: list[str], b: list[str]) -> int | None:
     for tick, (x, y) in enumerate(zip(a, b, strict=False)):
         if x != y:
@@ -328,8 +347,7 @@ def check_gates(rows: list[dict[str, Any]],
     for row in rows:
         failures["G0"] += ent.condition_failures(row, {
             "scenario": row.get("scenario"), "seed": row.get("seed"),
-            "ownership_policy": POLICY,
-            "silence": BLOCK_SILENCE.get(row.get("block")) or [],
+            "options": required_options(row),
         })
     checked["G0"] = len(cells)
     if failures["G0"]:
@@ -359,12 +377,13 @@ def check_gates(rows: list[dict[str, Any]],
         if ref is None:
             failures["G2"].append(f"{row['run_id']}: no reference run without the option")
             continue
+        # Two missing digests are not two equal runs.
         for key in ("ticks_digest_except_observations",):
-            if row[key] != ref[key]:
+            if not row.get(key) or row.get(key) != ref.get(key):
                 failures["G2"].append(f"{row['run_id']}: tick records differ from "
                                       f"{ref['run_id']} (outside observation digests)")
         for name in ("world.ndjson", "receipts.ndjson"):
-            if row["files"].get(name) != ref["files"].get(name):
+            if not row["files"].get(name) or row["files"].get(name) != ref["files"].get(name):
                 failures["G2"].append(f"{row['run_id']}: {name} differs from {ref['run_id']}")
 
     # G3: the manifest names the intended version; observed seats saw exactly it.
@@ -420,10 +439,18 @@ def check_gates(rows: list[dict[str, Any]],
 
     # G6: within (scenario, seed, block), decisions diverge no earlier than incident
     # command's route-approval decisions do.
+    # The comparison needs the decisions themselves: one record per tick of each run.
+    # Without them two runs "agree" only because there is nothing to compare.
     groups: dict[tuple[str, int, str], list[dict[str, Any]]] = {}
     for row in rows:
         if row["group"] == "main":
             groups.setdefault((row["scenario"], row["seed"], row["block"]), []).append(row)
+            checked["G6"] += 1
+            recorded = len(row.get("decision_trace") or [])
+            if recorded == 0 or recorded != row.get("ticks"):
+                failures["G6"].append(
+                    f"{row['run_id']}: {recorded} decision records for {row.get('ticks')} "
+                    "ticks; the comparison needs one per tick")
     for key in sorted(groups):
         group_rows = sorted(groups[key], key=lambda r: r["run_id"])
         for i, a in enumerate(group_rows):
@@ -984,9 +1011,11 @@ def render_markdown(result: dict[str, Any]) -> str:
                   "`world.ndjson` and `receipts.ndjson`. G3 checks observations for seed "
                   f"{design['observed_seed']} in every cell. G0 holds the measured runs to "
                   "the planned design: every planned run measured once, nothing else "
-                  "measured, and each run's own manifest recording the scenario, seed, "
-                  "ownership policy and silences of its cell. A gate that made no check "
-                  "has not passed."]
+                  "measured, and each run's own manifest recording the scenario, the seed "
+                  "and exactly the options of its cell (ownership policy, silences, "
+                  "playbook version and handling, nothing more). G6 first requires one "
+                  "decision record per tick of every run it compares. A gate that made no "
+                  "check has not passed."]
     if result["analysis"] is None:
         lines += ["", "**A validity gate failed. Outcomes, predictions and the revision cycle "
                       "are not reported; the affected runs are invalid until the cause is "

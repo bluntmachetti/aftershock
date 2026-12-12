@@ -238,3 +238,22 @@ every previously recorded value of every run is unchanged. Each row gained
 `made_with` and one more file hash. The recorded bundle was regenerated and is
 marked study version 3.
 
+**3. Every recorded option is checked — 2026-12-12, after a follow-up to the
+third review.** What was known: every result of this study as recorded under
+amendment 2. No design choice, scenario, seed, arm, endpoint, eligibility rule or
+analysis changed, and no recorded value of any run changed.
+
+G0 compared four things a run's manifest records (scenario, seed, ownership
+policy, silences). A run made with an additional option the design never asked
+for would still have matched its cell. `made_with` now carries the scenario, the
+seed and *all* of the manifest's options, and G0 requires the options to be
+exactly those of the cell: the arm's ownership policy, the silences when the
+owner is silenced, and nothing else. An extra option, a missing one or a
+different value fails G0, and with it every other gate.
+
+**Effect on the recorded results.** All 270 runs were re-run: G0–G6 pass with
+the same numbers of checks, the analysis is identical, and every previously
+recorded value of every run is unchanged. Only the shape of `made_with` changed
+(`options` in place of two named fields). The recorded bundle was regenerated
+and is marked study version 4.
+

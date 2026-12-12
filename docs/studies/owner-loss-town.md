@@ -211,4 +211,21 @@ this file is changed after results exist.
 
 ## Amendment log
 
-(none)
+**1. A gate that checks nothing does not pass — 2026-12-12, after an external
+review.** What was known: every result of this study as recorded. Nothing in the
+design, the arms, the seeds, the intervention ticks, the outcomes or the analysis
+changed, and the recorded result file is unchanged (the study still compares
+equal to it, value for value).
+
+Two edge cases of the gate code, neither reached by the recorded study, could be
+reported as a pass:
+
+1. With no seed that has an intervention, G3 (prefix identity) has nothing to
+   compare and was reported as passed. It now fails with the note "no check was
+   made", like every other gate with no checks: a design with no intervention has
+   no treatment comparison to report.
+2. A prefix of no ticks (an intervention at tick 0) compared two empty lists and
+   passed. G3 now requires at least one tick before the intervention.
+
+The recorded study has an intervention on every seed, at tick 5, so G3 made 30
+checks there and is unaffected.

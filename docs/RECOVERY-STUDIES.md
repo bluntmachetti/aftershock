@@ -366,11 +366,15 @@ are identical on Python 3.11 and 3.13 (means use a correctly rounded sum; the
 built-in float sum differs between those versions).
 
 A gate cannot pass on no evidence. In the two order-release studies the measured
-runs must be exactly the planned ones, each made under its planned conditions
-(gate G0, evaluated first; if it fails no other gate is evaluated), every gate
-states how many checks it made, and a gate that made none has failed. The Town
-study evaluates its gates over the planned seeds and arms, so a missing run is an
-error rather than a pass, and lists every check it made.
+runs must be exactly the planned ones, each made with exactly the options of its
+cell as its own manifest records them, including the playbook version and its
+handling where the study varies them (gate G0, evaluated first; if it fails no
+other gate is evaluated). Every gate states how many checks it made, and a gate
+that made none has failed. The playbook study's decision gate (G6) requires one
+decision record per tick of every run before it compares any. The Town study
+evaluates its gates over the planned seeds and arms, so a missing run is an
+error rather than a pass, lists every check it made, and fails any gate that
+made none.
 
 One run, looked at four ways:
 

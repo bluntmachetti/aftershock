@@ -14,9 +14,9 @@ Playbook versions: v1 (written for architecture revision 1, documents `independe
 | G3 | delivered playbook | pass | 441 | 0 |
 | G4 | independent verification | pass | 393 | 0 |
 | G5 | run validity | pass | 393 | 0 |
-| G6 | one decision rule | pass | 720 | 0 |
+| G6 | one decision rule | pass | 1008 | 0 |
 
-G2 compares each `absent` run with a run of the same scenario, seed and block made without any playbook option, on every tick-record field except the observation digests (the `absent` view carries two more fields: `org.playbook` = null and `public.architecture_revision`), and on `world.ndjson` and `receipts.ndjson`. G3 checks observations for seed 11 in every cell. G0 holds the measured runs to the planned design: every planned run measured once, nothing else measured, and each run's own manifest recording the scenario, seed, ownership policy and silences of its cell. A gate that made no check has not passed.
+G2 compares each `absent` run with a run of the same scenario, seed and block made without any playbook option, on every tick-record field except the observation digests (the `absent` view carries two more fields: `org.playbook` = null and `public.architecture_revision`), and on `world.ndjson` and `receipts.ndjson`. G3 checks observations for seed 11 in every cell. G0 holds the measured runs to the planned design: every planned run measured once, nothing else measured, and each run's own manifest recording the scenario, the seed and exactly the options of its cell (ownership policy, silences, playbook version and handling, nothing more). G6 first requires one decision record per tick of every run it compares. A gate that made no check has not passed.
 
 ## Predictions (written before the runs)
 

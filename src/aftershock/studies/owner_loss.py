@@ -324,7 +324,8 @@ def gate_g3(present_dir: Path, silent_dir: Path, tick: int) -> dict[str, Any]:
     for name in ("ticks.ndjson", "world.ndjson"):
         a = (present_dir / name).read_text(encoding="utf-8").splitlines()[:tick]
         b = (silent_dir / name).read_text(encoding="utf-8").splitlines()[:tick]
-        same = len(a) == len(b) == tick and a == b
+        # A prefix of no ticks is not a comparison.
+        same = tick > 0 and len(a) == len(b) == tick and a == b
         out[name] = same
         out["passed"] = out["passed"] and same
     return out
@@ -646,6 +647,8 @@ def run_study(cfg: StudyConfig) -> int:
         log(f"VALIDITY GATE FAILURE: {', '.join(failed)} — harness defect; no treatment "
             f"comparison is computed. See {out / 'gates.json'}.")
         for g in failed:
+            if not gates[g]["checks"]:
+                log(f"  {g}: no check was made (nothing to compare)")
             for key, detail in sorted(gates[g]["checks"].items()):
                 if not detail["passed"]:
                     log(f"  {g} {key}: {json.dumps(detail, sort_keys=True)}")
@@ -727,17 +730,15 @@ def check_gates(seeds: tuple[int, ...], tick_of: dict[int, int | None],
                 g["G3"]["checks"][f"{arm}-seed{seed}"] = gate_g3(present, silent, tick_of[seed])
     for key in sorted(dirs):
         g["G5"]["checks"][key] = gate_g5(dirs[key], m.load(dirs[key]), specs[key])
-    # A gate that checked nothing has not passed. G3 compares the silent runs with the
-    # owner-present runs, so it has checks exactly when some seed has an intervention.
-    expects_checks = {
-        "G1": True, "G2": True, "G4": True, "G5": True,
-        "G3": any(tick_of[seed] is not None for seed in seeds),
-    }
-    for name, gate in g.items():
-        gate["passed"] = (
-            all(c["passed"] for c in gate["checks"].values())
-            and (bool(gate["checks"]) or not expects_checks[name])
-        )
+    # A gate that checked nothing has not passed, without exception. G3 compares the
+    # silent runs with the owner-present runs: when no seed has an intervention there
+    # is nothing to compare, the study has no treatment comparison to report, and the
+    # gate says so instead of passing.
+    for gate in g.values():
+        gate["passed"] = bool(gate["checks"]) and all(
+            c["passed"] for c in gate["checks"].values())
+        if not gate["checks"]:
+            gate["note"] = "no check was made"
     return g
 
 

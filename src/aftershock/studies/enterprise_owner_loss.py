@@ -12,6 +12,7 @@ between the two fails gate G4.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -29,7 +30,7 @@ STUDY_ID = "owner-loss-enterprise"
 # 2: after external review. Gates G4 and G6 no longer pass on absent evidence, every
 # run's fixture is pinned to an independently regenerated hash, and an open-item
 # stale-return diagnostic was added. See the specification's amendment log.
-STUDY_VERSION = 3
+STUDY_VERSION = 4
 SPEC_PATH = "docs/studies/owner-loss-enterprise.md"
 
 DOMAIN = "enterprise"
@@ -273,14 +274,24 @@ def measure(run_dir: Path, fixture_sha256: str | None = None) -> dict[str, Any]:
 
 
 def made_with(manifest: dict[str, Any]) -> dict[str, Any]:
-    """Scenario, seed, ownership policy and silences recorded in a run's manifest."""
-    options = manifest.get("options") or {}
+    """Scenario, seed and every option recorded in a run's manifest.
+
+    All of the options, not a chosen few: an option the design did not ask for is as
+    much a departure from the cell as a wrong value of one it did.
+    """
     return {
         "scenario": manifest.get("scenario_id"),
         "seed": manifest.get("seed"),
-        "ownership_policy": options.get("ownership_policy"),
-        "silence": options.get("silence") or [],
+        "options": copy.deepcopy(manifest.get("options") or {}),
     }
+
+
+def required_options(arm: str, silence: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """The options a run of ``arm`` with ``silence`` must have been made with."""
+    options: dict[str, Any] = {"ownership_policy": dict(ARMS)[arm]}
+    if silence:
+        options["silence"] = silence
+    return options
 
 
 def condition_failures(row: dict[str, Any], expected: dict[str, Any]) -> list[str]:
@@ -424,7 +435,7 @@ def check_gates(rows: list[dict[str, Any]],
         if row.get("arm") in policies:
             failures["G0"] += condition_failures(row, {
                 "scenario": row.get("scenario"), "seed": row.get("seed"),
-                "ownership_policy": policies[row["arm"]], "silence": row.get("silence"),
+                "options": required_options(row["arm"], row.get("silence")),
             })
     checked["G0"] = len(cells)
     if failures["G0"]:
@@ -715,8 +726,9 @@ def render_markdown(result: dict[str, Any]) -> str:
             lines.append(f"- {gate}: {failure}")
     lines += ["", "G0 holds the measured runs to the planned design: every planned run "
                   "measured once, nothing else measured, and each run's own manifest "
-                  "recording the scenario, seed, ownership policy and silences of its "
-                  "cell. A gate that made no check has not passed."]
+                  "recording the scenario, the seed and exactly the options of its cell "
+                  "(ownership policy, silences, nothing more). A gate that made no check "
+                  "has not passed."]
     if result["analysis"] is None:
         lines += ["", "**A validity gate failed. Outcomes are not tabulated; the affected "
                       "runs are invalid until the cause is fixed.**"]

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -213,14 +214,56 @@ def test_g0_catches_a_run_made_under_other_conditions(subset: dict) -> None:
     rows = _rows(subset)
     row = _row(rows, "base-owner-silent-changed-obsolete-trust-seed11")
     assert row["made_with"] == {
-        "scenario": "integrity-shared", "seed": 11, "ownership_policy": "peer",
-        "silence": [{"agent": "platform", "from_tick": 3}]}
-    row["made_with"]["silence"] = []
+        "scenario": "integrity-shared", "seed": 11,
+        "options": {"ownership_policy": "peer",
+                    "silence": [{"agent": "platform", "from_tick": 3}],
+                    "playbook": {"sha256": row["intended_sha256"]},
+                    "playbook_handling": "trust"}}
+    del row["made_with"]["options"]["silence"]
     assert _failed(subset, rows) == ALL_GATES
     rows = _rows(subset)
-    _row(rows, "base-responding-stable-current-check-seed42")["made_with"][
+    _row(rows, "base-responding-stable-current-check-seed42")["made_with"]["options"][
         "ownership_policy"] = "fixed"
     assert "G0" in _failed(subset, rows)
+    # the treatment itself: a run made with the other handling, or another version
+    rows = _rows(subset)
+    _row(rows, "base-responding-changed-obsolete-trust-seed11")["made_with"]["options"][
+        "playbook_handling"] = "check"
+    assert _failed(subset, rows) == ALL_GATES
+    rows = _rows(subset)
+    _row(rows, "long-responding-stable-current-check-seed42")["made_with"]["options"][
+        "playbook"] = {"sha256": "0" * 64}
+    assert "G0" in _failed(subset, rows)
+    # absent cells record a null playbook; the reference runs record no playbook option
+    rows = _rows(subset)
+    absent = _row(rows, "base-responding-changed-absent-check-seed11")["made_with"]["options"]
+    assert absent == {"ownership_policy": "peer", "playbook": None,
+                      "playbook_handling": "check"}
+    reference = _row(rows, "g2-base-responding-changed-no-option-seed11")
+    assert reference["made_with"]["options"] == {"ownership_policy": "peer"}
+    reference["made_with"]["options"]["playbook"] = None
+    assert "G0" in _failed(subset, rows)
+
+
+def test_a_copied_run_remeasured_with_another_handling_fails_g0(
+    subset: dict, subset_dir: Path, tmp_path: Path,
+) -> None:
+    """The reviewer's case: the run on disk says `check`, its cell says `trust`."""
+    run_id = "base-responding-changed-obsolete-trust-seed11"
+    copy_dir = tmp_path / run_id
+    shutil.copytree(subset_dir / "runs" / run_id, copy_dir)
+    manifest = json.loads((copy_dir / "run.json").read_text())
+    assert manifest["options"]["playbook_handling"] == "trust"
+    manifest["options"]["playbook_handling"] = "check"
+    (copy_dir / "run.json").write_text(json.dumps(manifest))
+    rows = _rows(subset)
+    original = _row(rows, run_id)
+    cell = {key: original[key] for key in ("run_id", *study.CELL_FIELDS)}
+    original.update({**cell, **study.measure(
+        copy_dir, study.ent.expected_fixture_sha256(cell["scenario"], cell["seed"]))})
+    gates = _gates(subset, rows)
+    assert gates["G0"]["passed"] is False
+    assert "playbook_handling" in gates["G0"]["failures"][0]
 
 
 def test_g3_does_not_pass_without_an_observation_sample(subset: dict) -> None:
@@ -284,6 +327,35 @@ def test_g4_and_g5_catch_verifier_findings_and_invalid_runs(subset: dict) -> Non
     _row(rows, "base-responding-changed-obsolete-trust-seed11")["validity"] = {
         "verdict": "invalid", "problems": ["MISSING_FEEDBACK"]}
     assert _failed(subset, rows) == {"G5"}
+
+
+def test_g6_does_not_pass_without_the_decisions(subset: dict) -> None:
+    """With every decision record gone, the runs 'agree' only for want of anything
+    to compare."""
+    rows = _rows(subset)
+    for row in rows:
+        row["decision_trace"] = []
+        row["ic_route_approvals"] = []
+    gates = _gates(subset, rows)
+    assert {g for g, info in gates.items() if not info["passed"]} == {"G6"}
+    main = [r for r in rows if r["group"] == "main"]
+    assert len(gates["G6"]["failures"]) == len(main)
+    assert "0 decision records for 40 ticks" in gates["G6"]["failures"][0]
+    # one run with a shortened record is enough
+    rows = _rows(subset)
+    _row(rows, "long-owner-silent-stable-current-check-seed42")["decision_trace"].pop()
+    assert _failed(subset, rows) == {"G6"}
+
+
+def test_g2_does_not_pass_on_two_missing_digests(subset: dict) -> None:
+    rows = _rows(subset)
+    for run_id in ("base-responding-changed-absent-check-seed11",
+                   "g2-base-responding-changed-no-option-seed11"):
+        row = _row(rows, run_id)
+        row["ticks_digest_except_observations"] = None
+        del row["files"]["world.ndjson"]
+    failed = _gates(subset, rows)
+    assert failed["G2"]["passed"] is False and len(failed["G2"]["failures"]) >= 2
 
 
 def test_g6_catches_decisions_that_diverge_before_the_approval_rule(subset: dict) -> None:

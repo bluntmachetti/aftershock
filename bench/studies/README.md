@@ -51,6 +51,15 @@ recorded values is unchanged. `playbook-enterprise/` was regenerated the same da
 (study version 2; amendment 2 in its specification) with the same verification
 checks and with means computed by a correctly rounded sum, so that the file is
 identical on Python 3.11 and 3.13; no recorded value of any run changed.
+Both were regenerated twice more that day as the gates were held to the planned
+design (study version 3) and then to every option a run's manifest records
+(study version 4; amendment 3 of the owner-loss specification, amendment 4 of the
+playbook one). Each time all runs were re-run and no previously recorded value
+of any run changed; only verification fields were added or reshaped. A result
+file of an earlier study version does not compare equal to the current code's
+output: `--compare` reports the version first. `owner-loss-town/` has not been
+regenerated since it was recorded (amendment 1 of its specification changes gate
+code only, for cases its runs do not reach).
 
 To look inside a single regenerated run:
 

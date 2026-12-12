@@ -177,18 +177,31 @@ def test_g0_catches_missing_repeated_and_unplanned_runs(subset: dict) -> None:
 
 
 def test_g0_catches_a_run_made_under_other_conditions(subset: dict) -> None:
+    def change(made: dict, field: str, value: object) -> None:
+        target = made if field in ("seed", "scenario") else made["options"]
+        if value is None:
+            del target[field]
+        else:
+            target[field] = value
+
     for field, value in (("ownership_policy", "peer"), ("seed", 999),
                          ("scenario", "routine-outage"),
-                         ("silence", [{"agent": "platform", "from_tick": 9}])):
+                         ("silence", [{"agent": "platform", "from_tick": 9}]),
+                         ("silence", None),                      # an option left out
+                         ("playbook_handling", "trust")):        # an option nobody planned
         rows = _rows(subset)
         row = _row(rows, "integrity-shared-A-silent-seed11")
         assert row["made_with"] == {
-            "scenario": "integrity-shared", "seed": 11, "ownership_policy": "fixed",
-            "silence": [{"agent": "platform", "from_tick": 3}]}
-        row["made_with"][field] = value
+            "scenario": "integrity-shared", "seed": 11,
+            "options": {"ownership_policy": "fixed",
+                        "silence": [{"agent": "platform", "from_tick": 3}]}}
+        change(row["made_with"], field, value)
         gates = study.check_gates(rows, _cells())
         assert gates["G0"]["passed"] is False, field
         assert "manifest records" in gates["G0"]["failures"][0]
+    # a run with the owner present records the policy and nothing else
+    present = _row(_rows(subset), "integrity-shared-D-present-seed11")
+    assert present["made_with"]["options"] == {"ownership_policy": "peer"}
     rows = _rows(subset)
     del _row(rows, "integrity-shared-A-silent-seed11")["made_with"]
     assert "G0" in _failed(rows)
@@ -205,13 +218,17 @@ def test_made_with_is_read_from_the_manifest(tmp_path: Path) -> None:
                               "silence": [{"agent": "platform", "from_tick": 3}]})
     row = study.measure(run.run_dir)
     assert row["made_with"] == {
-        "scenario": "integrity-shared", "seed": 11, "ownership_policy": "commander",
-        "silence": [{"agent": "platform", "from_tick": 3}]}
+        "scenario": "integrity-shared", "seed": 11,
+        "options": {"ownership_policy": "commander",
+                    "silence": [{"agent": "platform", "from_tick": 3}]}}
     manifest_path = run.run_dir / "run.json"
     manifest = json.loads(manifest_path.read_text())
     manifest["options"]["ownership_policy"] = "peer"
+    manifest["options"]["something_else"] = True
     manifest_path.write_text(json.dumps(manifest))
-    assert study.measure(run.run_dir)["made_with"]["ownership_policy"] == "peer"
+    assert study.measure(run.run_dir)["made_with"]["options"] == {
+        "ownership_policy": "peer", "something_else": True,
+        "silence": [{"agent": "platform", "from_tick": 3}]}
 
 
 def test_g1_catches_a_takeover_with_the_owner_present(subset: dict) -> None:
