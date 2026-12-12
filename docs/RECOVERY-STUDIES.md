@@ -376,6 +376,12 @@ evaluates its gates over the planned seeds and arms, so a missing run is an
 error rather than a pass, lists every check it made, and fails any gate that
 made none.
 
+What the gates are not: they check the rows the study measured from its own run
+files, in the same process. They are not a defence against a result file edited
+afterwards, or against rows altered between measurement and checking. That is
+what `--compare` is for: it regenerates every run from the code and compares the
+whole document.
+
 One run, looked at four ways:
 
 ```bash

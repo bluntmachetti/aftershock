@@ -94,6 +94,13 @@ function resolveToken(
   return (withWorld ?? matches[0]).run_id
 }
 
+/** True when the Map and Compare views can draw this run: a Town run, or one recorded
+ *  before runs named a domain. */
+function onTheTownMap(runId: string, runs: RunSummary[]): boolean {
+  const run = runs.find((r) => r.run_id === runId)
+  return (run?.domain ?? 'town') === 'town'
+}
+
 /**
  * Parse the current query string into a deep link, resolving run/arm references
  * against the loaded run list. Returns null when the params describe no
@@ -135,6 +142,10 @@ export function parseDeepLink(
       const left = resolveToken(parts[0], seed, runs)
       const right = resolveToken(parts[1], seed, runs)
       if (left && right) {
+        // Compare draws two town maps; a run of another domain opens in Recovery.
+        if (!onTheTownMap(left, runs) || !onTheTownMap(right, runs)) {
+          return { kind: 'recovery', runId: left, compareRunId: right, tick: parseTick(params.get('t')) }
+        }
         return { kind: 'compare', leftRunId: left, rightRunId: right, tick: parseTick(params.get('t')) }
       }
     }
@@ -145,6 +156,11 @@ export function parseDeepLink(
   if (runRaw) {
     const runId = resolveToken(runRaw, null, runs)
     if (runId) {
+      // The Map draws the town; a run of another domain has no town to draw and
+      // opens in Recovery instead.
+      if (!onTheTownMap(runId, runs)) {
+        return { kind: 'recovery', runId, compareRunId: null, tick: parseTick(params.get('t')) }
+      }
       return { kind: 'run', runId, tick: parseTick(params.get('t')) }
     }
   }

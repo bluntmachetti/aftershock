@@ -1106,7 +1106,9 @@ false and "Fixture: not pinned" with a caption mirroring the trust boundary in
 `docs/enterprise-evidence.md`; a domain without a verifier says so and lists its own scores.
 Compare shows two columns on one tick; runs of different domains are never placed on one
 scale, and a paired difference appears only for the same domain, scenario and seed. Deep
-link: `?recovery=<run_id>[&vs=<run_id>]&t=<tick>`. Colours come from palette tokens
+link: `?recovery=<run_id>[&vs=<run_id>]&t=<tick>`. A `?run=` or `?compare=` link that
+names a run of another domain than Town opens in Recovery instead (the Map and Compare views
+draw a town and have nothing to draw for it). Colours come from palette tokens
 (`OBLIGATION_CLASS_COLORS`, `MECHANISM_COLORS`, `RECOVERY_MARKER_COLORS`), always paired
 with a text label.
 

@@ -158,6 +158,29 @@ describe('recovery deep link', () => {
     expect(parseDeepLink('?recovery=nope', runs)).toBeNull()
   })
 
+  it('opens a run of another domain in Recovery, whichever link names it', () => {
+    const mixed = [
+      { run_id: 'T1', domain: 'town' }, { run_id: 'T2' },
+      { run_id: 'E1', domain: 'enterprise' }, { run_id: 'E2', domain: 'enterprise' },
+    ] as RunSummary[]
+    // the Map and Compare views draw a town: Town runs keep their links
+    expect(parseDeepLink('?run=T1&t=4', mixed)).toEqual({ kind: 'run', runId: 'T1', tick: 4 })
+    expect(parseDeepLink('?run=T2', mixed)).toEqual({ kind: 'run', runId: 'T2', tick: 0 })
+    expect(parseDeepLink('?compare=T1,T2&t=2', mixed)).toEqual({
+      kind: 'compare', leftRunId: 'T1', rightRunId: 'T2', tick: 2,
+    })
+    // anything else has no town to draw
+    expect(parseDeepLink('?run=E1&t=5', mixed)).toEqual({
+      kind: 'recovery', runId: 'E1', compareRunId: null, tick: 5,
+    })
+    expect(parseDeepLink('?compare=E1,E2&t=3', mixed)).toEqual({
+      kind: 'recovery', runId: 'E1', compareRunId: 'E2', tick: 3,
+    })
+    expect(parseDeepLink('?compare=T1,E2', mixed)).toEqual({
+      kind: 'recovery', runId: 'T1', compareRunId: 'E2', tick: 0,
+    })
+  })
+
   it('reflects recovery state and preserves foreign params', () => {
     expect(buildReflectedUrl('/', '?x=1&run=Z', { kind: 'recovery', runId: 'A', compareRunId: 'B', tick: 3 }))
       .toBe('/?x=1&recovery=A&vs=B&t=3')
