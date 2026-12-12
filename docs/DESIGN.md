@@ -1088,7 +1088,10 @@ key. Record pointers stay, so the text can be found in the run's own files, and 
 silence is a fixed marker and is kept. A run with no failing seat and no path in its records
 is served exactly as recorded (tested on every tick of a study run). `views` adds
 `text_withheld`: when true, the digest beside a view is of the recorded observation and not
-of the text displayed, and the page says so. This is pattern-based: it removes the kinds of
+of the text displayed, and the page says so. The patterns do a bounded amount of work at
+each position, and the search for seat error text has an allowance (`_WITHHOLD_MAX_WORK`,
+in characters compared); a response that would exceed it is refused with 422 rather than
+served unsearched. This is pattern-based: it removes the kinds of
 text named here, not everything a run file could contain, so the observatory should serve
 only run directories its operator would be willing to show. `aftershock export-evidence`
 is not affected and stays complete.

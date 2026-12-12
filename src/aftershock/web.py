@@ -506,13 +506,28 @@ _WITHHELD_ERROR = "[error text withheld from the web view; it is in the run's ow
 _WITHHELD_PATH = "[path withheld]"
 # URLs, absolute or home-relative paths (one segment is enough), Windows drive paths.
 # A slash that follows a word character ("orders/tick", "3/4") is not a path.
+# Every part does a bounded amount of work at each position, so a long unbroken token
+# costs time in proportion to its length (the scheme is looked for in the 16 characters
+# before "://", not in the whole token).
 _PATH_OR_URL_RE = re.compile(
-    r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>)\]}]+"
+    r"[A-Za-z][A-Za-z0-9+.-]{0,15}://[^\s'\"<>)\]}]+"
     r"|(?<![\w./~-])~?/[^\s/'\":,;<>)\]}]+(?:/[^\s/'\":,;<>)\]}]*)*"
     r"|\b[A-Za-z]:\\[^\s'\"<>)\]}]+"
 )
 # How much of a seat's error text other records quote (see validity.py).
 _QUOTED_ERROR_CHARS = 160
+# Searching a response for seat error text costs (texts to look for) x (text searched).
+# The allowance is in characters compared, with a fixed charge per string; a study run
+# with a few hundred distinct errors uses well under a tenth of it. Past it the route
+# refuses rather than serve text it has not searched.
+_WITHHOLD_MAX_WORK = 2_000_000_000
+_WITHHOLD_STRING_CHARGE = 64
+_TOO_MUCH_TO_WITHHOLD = ("not a readable run: more seat error text than the web view "
+                         "searches a response for; the run's own files are complete")
+
+
+class _TooMuchToWithhold(Exception):
+    """Withholding the seat errors from this response would exceed the work allowance."""
 
 
 def _run_files_stamp(run_dir: Path) -> tuple[tuple[str, int, int], ...]:
@@ -579,17 +594,37 @@ class _DocumentCache:
 def _withhold(value: Any, errors: tuple[str, ...] = ()) -> Any:
     """A copy of ``value`` safe to serve: in every string, and every key, each text in
     ``errors`` and every path- or URL-like run of characters is replaced by a fixed
-    marker. Applied to every Recovery response."""
-    if isinstance(value, str):
-        for error in errors:
-            value = value.replace(error, _WITHHELD_ERROR)
-        return _PATH_OR_URL_RE.sub(_WITHHELD_PATH, value)
-    if isinstance(value, dict):
-        return {_withhold(key, errors) if isinstance(key, str) else key: _withhold(item, errors)
-                for key, item in value.items()}
-    if isinstance(value, list):
-        return [_withhold(item, errors) for item in value]
-    return value
+    marker. Applied to every Recovery response.
+
+    Raises ``_TooMuchToWithhold`` when searching for ``errors`` would cost more than
+    ``_WITHHOLD_MAX_WORK``; nothing is returned half-searched.
+    """
+    shortest = min(map(len, errors), default=0)
+    work = 0
+
+    def text(string: str) -> str:
+        nonlocal work
+        # A string shorter than every error text cannot contain one.
+        if errors and len(string) >= shortest:
+            work += len(errors) * (len(string) + _WITHHOLD_STRING_CHARGE)
+            if work > _WITHHOLD_MAX_WORK:
+                raise _TooMuchToWithhold
+            for error in errors:
+                if error in string:
+                    string = string.replace(error, _WITHHELD_ERROR)
+        return _PATH_OR_URL_RE.sub(_WITHHELD_PATH, string)
+
+    def walk(item: Any) -> Any:
+        if isinstance(item, str):
+            return text(item)
+        if isinstance(item, dict):
+            return {text(key) if isinstance(key, str) else key: walk(inner)
+                    for key, inner in item.items()}
+        if isinstance(item, list):
+            return [walk(inner) for inner in item]
+        return item
+
+    return walk(value)
 
 
 def _error_texts(texts: Any) -> tuple[str, ...]:
@@ -1689,6 +1724,8 @@ def create_app(
             body = await run_in_threadpool(derive)
         except HTTPException:
             raise
+        except _TooMuchToWithhold:
+            raise HTTPException(status_code=422, detail=_TOO_MUCH_TO_WITHHOLD) from None
         except Exception:  # noqa: BLE001 — never leak paths or internals
             logger.exception("evidence export failed for %s", run_id)
             raise HTTPException(
@@ -1728,6 +1765,8 @@ def create_app(
             body = await run_in_threadpool(derive)
         except HTTPException:
             raise
+        except _TooMuchToWithhold:
+            raise HTTPException(status_code=422, detail=_TOO_MUCH_TO_WITHHOLD) from None
         except Exception:  # noqa: BLE001 — never leak paths or internals
             raise HTTPException(
                 status_code=422, detail="observations.ndjson is not readable",
@@ -1758,6 +1797,8 @@ def create_app(
             body = await run_in_threadpool(derive)
         except HTTPException:
             raise
+        except _TooMuchToWithhold:
+            raise HTTPException(status_code=422, detail=_TOO_MUCH_TO_WITHHOLD) from None
         except Exception:  # noqa: BLE001 — never leak paths or internals
             logger.exception("incident board failed for %s", run_id)
             raise HTTPException(

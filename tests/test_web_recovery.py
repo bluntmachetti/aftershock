@@ -411,6 +411,62 @@ def test_paths_of_one_segment_and_keys_are_withheld_and_ordinary_text_is_not() -
         assert web._withhold(ordinary) == ordinary, ordinary
 
 
+def test_withholding_takes_time_in_proportion_to_the_text() -> None:
+    """A long unbroken token once cost time in proportion to its length squared
+    (eight seconds for 80 kB). Two megabytes of each shape now take well under a second;
+    the allowance here is generous so that a slow machine does not fail the test."""
+    import time
+
+    marker = web._WITHHELD_PATH
+    size = 2_000_000
+    for text in ("a" * size, "a." * (size // 2), "/" * size, "a:/" * (size // 3),
+                 "~/" * (size // 2), "x-" * (size // 2)):
+        started = time.perf_counter()
+        web._withhold(text)
+        assert time.perf_counter() - started < 10, text[:6]
+    # an address at the end of a long token is still withheld
+    served = web._withhold("x" * 5000 + "https://secret.invalid/a b")
+    assert "secret.invalid" not in served and served.endswith(f"{marker} b")
+    assert served.startswith("x" * 4000)
+
+
+def test_searching_for_seat_errors_has_a_work_allowance(monkeypatch: pytest.MonkeyPatch) -> None:
+    errors = web._error_texts(["E" * 40, "F" * 400])
+    assert [len(e) for e in errors] == [400, 160, 40]
+    document = {"a": ["short", "x" * 1000, "y" * 1000], "b" * 50: "z"}
+    # strings shorter than every error text cannot contain one and cost nothing
+    charged = 3 * (1000 + 64) * 2 + 3 * (50 + 64)
+    monkeypatch.setattr(web, "_WITHHOLD_MAX_WORK", charged)
+    assert web._withhold(document, errors) == document
+    monkeypatch.setattr(web, "_WITHHOLD_MAX_WORK", charged - 1)
+    with pytest.raises(web._TooMuchToWithhold):
+        web._withhold(document, errors)
+    # with no error text to look for there is nothing to charge
+    monkeypatch.setattr(web, "_WITHHOLD_MAX_WORK", 0)
+    assert web._withhold(document) == document
+
+
+def test_a_response_with_too_much_to_search_is_refused_not_served_unsearched(
+    runs_root: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _leaky_run(runs_root, "ent-leaky-work")
+    monkeypatch.setattr(web, "_WITHHOLD_MAX_WORK", 1000)
+    try:
+        for route in ("evidence", "views?tick=0"):
+            resp = client.get(f"/api/runs/ent-leaky-work/{route}")
+            assert resp.status_code == 422, route
+            assert resp.json()["detail"] == web._TOO_MUCH_TO_WITHHOLD
+            assert "RAW-REPLY" not in resp.text
+        # every string of this run's board is shorter than the error text, so there is
+        # nothing to search and nothing to refuse
+        board = client.get("/api/runs/ent-leaky-work/board")
+        assert board.status_code == 200 and "RAW-REPLY" not in board.text
+        # a run with no failed seat has nothing to search for and is served
+        assert client.get("/api/runs/ent-peer-silent/evidence").status_code == 200
+    finally:
+        shutil.rmtree(run)
+
+
 def _leaky_run(runs_root: Path, name: str) -> Path:
     """A copy of the observed run in which a seat failed with free text, and that text,
     a private path and an address also appear in what the seats were shown."""
