@@ -45,7 +45,7 @@ function Meter({ value, max, label }: { value: number; max: number; label: strin
   const pct = max > 0 ? Math.max(0, Math.min(100, (value / max) * 100)) : 0
   return (
     <div className="mt-1" data-testid="board-meter">
-      <div className="flex justify-between text-[9px] text-eoc-secondary">
+      <div className="flex flex-wrap justify-between gap-x-1 text-[9px] text-eoc-secondary">
         <span>{label}</span>
         <span>{value}/{max}</span>
       </div>
@@ -77,15 +77,15 @@ function NodeCard({ node, changed, outgoing, labelOf, compact, cardRef }: {
       data-testid={`board-node-${node.id}`}
       data-changed={changed ? 'true' : 'false'}
       data-kind={node.kind}
-      className="rounded border bg-eoc-raised px-1.5 py-1 transition-shadow duration-300"
+      className="min-w-0 rounded border bg-eoc-raised px-1.5 py-1 transition-shadow duration-300"
       style={{
         borderColor: tone(node.tone),
         boxShadow: changed ? `0 0 0 2px ${BOARD_CHANGED_COLOR}` : undefined,
       }}
     >
       <div className="flex items-baseline justify-between gap-1">
-        <span className="text-eoc-primary truncate">{node.label}</span>
-        {changed && <span className="text-[9px]" style={{ color: BOARD_CHANGED_COLOR }}>changed</span>}
+        <span className={`text-eoc-primary ${compact ? 'break-all' : 'truncate'}`} title={node.label}>{node.label}</span>
+        {changed && !compact && <span className="text-[9px]" style={{ color: BOARD_CHANGED_COLOR }}>changed</span>}
       </div>
       <div className="text-[10px]" style={{ color: tone(node.tone) }}>{node.state}</div>
       {node.badges.length > 0 && (
@@ -93,7 +93,7 @@ function NodeCard({ node, changed, outgoing, labelOf, compact, cardRef }: {
           {node.badges.map((b, i) => (
             <span
               key={i}
-              className="rounded border px-1 text-[9px]"
+              className="max-w-full break-all rounded border px-1 text-[9px]"
               style={{ borderColor: tone(b.tone), color: tone(b.tone) }}
             >
               {b.text}
@@ -178,7 +178,7 @@ function BoardFrameView({ board, frame, changed, compact }: {
         ))}
       </svg>
       <div
-        className="relative grid gap-x-6 gap-y-1"
+        className={`relative grid gap-y-1 ${compact ? 'gap-x-3' : 'gap-x-6'}`}
         style={{ gridTemplateColumns: `repeat(${board.columns.length}, minmax(0, 1fr))` }}
       >
         {board.columns.map((col) => (
