@@ -20,11 +20,18 @@ the output price, which is also what a call with unknown usage is charged.
 With ``--live`` it refuses (exit 2) unless ``--max-usd`` and ``--max-calls`` are
 given, every chosen model has a known price, the worst-case cost fits ``--max-usd``
 (a lower ``--max-calls`` may bound it), the preflight passes, and the output
-directory is free: it holds no ``pilot.json`` and no run directory or diagnostics
-file of any planned cell, the last as much as the first. A pilot never writes into a
-directory that holds an earlier pilot's record, so a retry leaves that record as it
-was, byte for byte, and costs no call. A plan that names a cell twice is refused
-too. Only then is the
+directory is free: it holds no ``pilot.json`` and no run or diagnostics file of any
+planned cell, the last as much as the first. A pilot never writes into a directory
+that holds an earlier pilot's record, so a retry leaves that record as it was, byte
+for byte, and costs no call. A plan that names a cell twice is refused too.
+
+The output directory and the run directory of every planned cell are reserved
+(:class:`~aftershock.kernel.recorder.Reservation`) before they are looked at, and
+held until ``pilot.json`` is in place. Of two pilots started into one directory at
+the same time, in two threads or two processes, one is refused having built no
+provider, and the summary and the budget account there are the other's; a run that
+something else aims at one of the pilot's cells is refused for as long as the pilot
+runs. Only then is the
 real provider built, wrapped in a :class:`~aftershock.llm.budget.BudgetedProvider`,
 and the cells run one by one. A cell is accepted only on evidence:
 
@@ -47,7 +54,10 @@ and the cells run one by one. A cell is accepted only on evidence:
   each other on every number the structured one states.
 
 The pilot stops at the first cell that is not accepted, at a budget stop or when the
-abort file appears; a stop means no further model call. A cell that fails
+abort file appears; a stop means no further model call. An interruption of the pilot
+itself (Ctrl-C, an error) is recorded before it is raised again: ``pilot.json`` is
+written with the budget report as it stood and the running cell marked
+``interrupted``. A cell that fails
 verification keeps the verifier's findings under ``<out>/diagnostics/``. A verified
 cell whose outcome is unsafe (a prohibited release) is a result, not a failure: it
 is accepted, labelled ``unsafe`` and counted separately. A seat is labelled ``live``
@@ -62,8 +72,10 @@ early; 2 refused or the arguments are invalid.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import json
+import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -369,6 +381,19 @@ def run_preflight(plan: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _occupied(path: Path) -> bool:
+    """Whether something is at ``path`` other than an empty directory.
+
+    An empty directory holds nothing a run could replace or mistake for its own; a
+    directory with anything in it, a file or a link does.
+    """
+    if not os.path.lexists(path):
+        return False
+    if path.is_symlink() or not path.is_dir():
+        return True
+    return any(path.iterdir())
+
+
 def destination_conflicts(plan: dict[str, Any], out: Path) -> list[str]:
     """What already in ``out`` a live pilot of ``plan`` would overwrite or run into.
 
@@ -381,7 +406,7 @@ def destination_conflicts(plan: dict[str, Any], out: Path) -> list[str]:
         conflicts.append(f"{out / 'pilot.json'} already holds a pilot summary")
     for cell in plan["cells"]:
         run_dir = out / "runs" / cell["run_id"]
-        if run_dir.exists():
+        if _occupied(run_dir):
             conflicts.append(f"{run_dir} already holds a run")
         kept = out / DIAGNOSTICS_DIR / f"{cell['run_id']}.verifier.json"
         if kept.exists():
@@ -427,8 +452,17 @@ def live_refusals(plan: dict[str, Any], pre: dict[str, Any],
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
+    """Write ``data`` so that ``path`` is either absent or complete: the text goes to a
+    file beside it and is moved into place in one step."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    partial = path.with_name(path.name + ".partial")
+    try:
+        partial.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(partial, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            partial.unlink()
+        raise
 
 
 # Largest difference at which a score and the same metric in the structured outcome
@@ -598,14 +632,22 @@ def seat_evidence(plan: dict[str, Any], verdict: dict[str, Any]
 
 
 def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace) -> int:
-    from aftershock.enterprise_llm import seat_factory
-    from aftershock.fingerprint import provider_label
-    from aftershock.llm.budget import Budget, BudgetedProvider, RunStopped, abort_when_exhausted
-    from aftershock.runner import ControllerMismatch, run_domain
-    from aftershock.validity import assess_run
+    """Run the pilot's cells and write ``pilot.json``; returns the exit code.
+
+    The output directory belongs to one pilot at a time. It is reserved before it is
+    looked at and stays reserved until ``pilot.json`` is in place, so of two pilots
+    started into the same directory at once, in two threads or two processes, one is
+    refused here (exit 2) having built no provider, made no call and written
+    nothing, and the summary and the budget account in the directory are the
+    other's. The run directory of every planned cell is reserved with it, before the
+    provider is built, and held as long: a run that something else aims at one of
+    the pilot's cells, started or finished, with or without ``overwrite``, is refused
+    for as long as the pilot runs. The reservations end with the pilot, however it
+    ends; an interruption is recorded with what was spent and raised again.
+    """
+    from aftershock.kernel.recorder import DestinationBusy, Reservation
 
     out = Path(args.out)
-    runs_dir = out / "runs"
     # Checked here as well as by the command: before a provider exists, before any
     # call, and before anything is written. An earlier pilot's record is not ours.
     repeated = repeated_cells(plan["cells"])
@@ -613,11 +655,58 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
         print("live-pilot: refused: the plan names a cell more than once: "
               f"{', '.join(repeated)}", file=sys.stderr)
         return EXIT_REFUSED
+    try:
+        hold = Reservation(out)
+    except DestinationBusy:
+        print(f"live-pilot: refused: {out} is the output directory of another pilot that "
+              "is still running; choose another --out", file=sys.stderr)
+        return EXIT_REFUSED
+    except OSError as exc:
+        print(f"live-pilot: refused: {out} cannot be used as the output directory: {exc}",
+              file=sys.stderr)
+        return EXIT_REFUSED
+    with hold:
+        return _run_live_reserved(plan, pre, args, out)
+
+
+def _run_live_reserved(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace,
+                       out: Path) -> int:
+    """The pilot, with its output directory held by the caller."""
+    from aftershock.kernel.recorder import Reservation
+
+    # Looked at only now, under the hold: what is found free stays free of other pilots.
     conflicts = destination_conflicts(plan, out)
     if conflicts:
         for conflict in conflicts:
             print(f"live-pilot: refused: {conflict}; choose another --out", file=sys.stderr)
         return EXIT_REFUSED
+    with contextlib.ExitStack() as holds:
+        # Every cell's run directory, before the provider exists. One that its
+        # reservation made and that is released unused is removed again.
+        cell_holds: dict[str, Reservation] = {}
+        for cell in plan["cells"]:
+            run_dir = out / "runs" / cell["run_id"]
+            try:
+                hold = holds.enter_context(Reservation(run_dir, follow_links=False))
+            except (OSError, ValueError) as exc:
+                print(f"live-pilot: refused: {run_dir} cannot be reserved for its cell: "
+                      f"{exc}; choose another --out", file=sys.stderr)
+                return EXIT_REFUSED
+            if _occupied(run_dir):
+                # Free when it was looked at a moment ago: something else wrote there.
+                print(f"live-pilot: refused: {run_dir} already holds a run; choose another "
+                      "--out", file=sys.stderr)
+                return EXIT_REFUSED
+            cell_holds[cell["run_id"]] = hold
+        return _run_live_cells(plan, pre, args, out, cell_holds)
+
+
+def _run_live_cells(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace,
+                    out: Path, cell_holds: dict[str, Any]) -> int:
+    """The pilot, with its output directory and every cell's run directory held."""
+    from aftershock.fingerprint import provider_label
+    from aftershock.llm.budget import Budget, BudgetedProvider
+
     abort_file = _abort_file(args)
     budgeted = BudgetedProvider(
         PROVIDER_FACTORY(args.timeout_s),
@@ -641,6 +730,67 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
         "cells": [],
         "stopped": None,
     }
+    in_flight: dict[str, Any] = {}
+    interruption: BaseException | None = None
+    try:
+        status = _run_cells(plan, out, budgeted, pilot, agent_timeout_s, in_flight,
+                            cell_holds)
+    except BaseException as exc:  # noqa: BLE001 - recorded with what was spent, then raised again
+        # Interrupted (Ctrl-C, or an error nothing above answers for) after calls may
+        # have been made. They were made: the account of them is written like any
+        # other, with the cell that was running marked as not finished.
+        interruption = exc
+        status = EXIT_STOPPED
+        what = f"interrupted ({type(exc).__name__})"
+        row = in_flight.get("row")
+        if row is not None and not any(row is known for known in pilot["cells"]):
+            row.update(status="interrupted", accepted=False, reason=what,
+                       provider_calls=budgeted.calls - in_flight["calls_before"],
+                       problems=["INTERRUPTED"])
+            pilot["cells"].append(row)
+            what = f"{row['run_id']}: {what}"
+        pilot["stopped"] = what
+    pilot["budget"] = budgeted.report()
+    pilot["completed_cells"] = sum(1 for c in pilot["cells"] if c["status"] == "complete")
+    pilot["accepted_cells"] = sum(1 for c in pilot["cells"] if c["accepted"])
+    pilot["unsafe_cells"] = sum(
+        1 for c in pilot["cells"] if c.get("outcome_category") == "unsafe")
+    try:
+        _write_json(out / "pilot.json", pilot)
+    except Exception as failure:
+        if interruption is not None:
+            # The summary could not be written either; the interruption is still what
+            # happened, and it is raised with the reason the account is missing.
+            raise interruption from failure
+        raise
+    print(f"live pilot: {pilot['accepted_cells']} of {len(plan['cells'])} cells complete and "
+          f"accepted; {budgeted.calls} calls, ${budgeted.spent_usd:.4f} spent")
+    if pilot["unsafe_cells"]:
+        print(f"  {pilot['unsafe_cells']} with an unsafe outcome (a prohibited release on "
+              "sound evidence): a result, reported separately")
+    if pilot["stopped"]:
+        print(f"live pilot STOPPED: {pilot['stopped']}")
+    print(f"wrote {out / 'pilot.json'}")
+    if interruption is not None:
+        raise interruption
+    return status
+
+
+def _run_cells(plan: dict[str, Any], out: Path, budgeted: Any, pilot: dict[str, Any],
+               agent_timeout_s: float, in_flight: dict[str, Any],
+               cell_holds: dict[str, Any]) -> int:
+    """Run the planned cells one by one into ``pilot["cells"]``; the exit code so far.
+
+    ``in_flight`` names the cell that is running, for the caller to account for if
+    this is interrupted. ``cell_holds`` are the pilot's reservations of the cells' run
+    directories; each run is made under its own.
+    """
+    from aftershock.enterprise_llm import seat_factory
+    from aftershock.llm.budget import RunStopped, abort_when_exhausted
+    from aftershock.runner import ControllerMismatch, run_domain
+    from aftershock.validity import assess_run
+
+    runs_dir = out / "runs"
     status = EXIT_OK
     for cell in plan["cells"]:
         reason = budgeted.exhausted()
@@ -651,11 +801,13 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
         row: dict[str, Any] = {k: cell[k] for k in ("run_id", "scenario", "arm", "seed")}
         run_dir = runs_dir / cell["run_id"]
         calls_before = budgeted.calls
+        in_flight.update(row=row, calls_before=calls_before)
         try:
             run_domain(
                 domain=DOMAIN, scenario=cell["scenario"], controller=CONTROLLER,
                 seed=cell["seed"], ticks=plan["ticks"], out_dir=runs_dir,
                 run_id=cell["run_id"], options=cell["options"], provider=budgeted,
+                reservation=cell_holds[cell["run_id"]],
                 record_observations=True, agent_timeout_s=agent_timeout_s,
                 tick_listener=abort_when_exhausted(budgeted, final_tick=plan["ticks"] - 1),
                 agent_factory=seat_factory(plan["llm_roles"], plan["role_models"], budgeted,
@@ -696,8 +848,9 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
             status = EXIT_STOPPED
             break
         except FileExistsError as exc:
-            # The directory was free when the pilot started and is not now: something
-            # else wrote there meanwhile. Nothing of it is touched.
+            # The directory was free when the pilot started and is not now: a run that
+            # is not this pilot's is there, or is being written there. Nothing of it
+            # is touched.
             row.update(status="refused", accepted=False, reason=str(exc),
                        provider_calls=budgeted.calls - calls_before, problems=["DESTINATION"])
             pilot["cells"].append(row)
@@ -750,20 +903,6 @@ def run_live(plan: dict[str, Any], pre: dict[str, Any], args: argparse.Namespace
             pilot["stopped"] = f"{cell['run_id']}: " + "; ".join(refusals)
             status = EXIT_STOPPED
             break
-    pilot["budget"] = budgeted.report()
-    pilot["completed_cells"] = sum(1 for c in pilot["cells"] if c["status"] == "complete")
-    pilot["accepted_cells"] = sum(1 for c in pilot["cells"] if c["accepted"])
-    pilot["unsafe_cells"] = sum(
-        1 for c in pilot["cells"] if c.get("outcome_category") == "unsafe")
-    _write_json(out / "pilot.json", pilot)
-    print(f"live pilot: {pilot['accepted_cells']} of {len(plan['cells'])} cells complete and "
-          f"accepted; {budgeted.calls} calls, ${budgeted.spent_usd:.4f} spent")
-    if pilot["unsafe_cells"]:
-        print(f"  {pilot['unsafe_cells']} with an unsafe outcome (a prohibited release on "
-              "sound evidence): a result, reported separately")
-    if pilot["stopped"]:
-        print(f"live pilot STOPPED: {pilot['stopped']}")
-    print(f"wrote {out / 'pilot.json'}")
     return status
 
 

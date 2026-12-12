@@ -23,7 +23,7 @@ from typing import Any
 from aftershock.enterprise.fixture import fixture_bytes, generate_fixture
 from aftershock.offline_verifier import verify_run
 from aftershock.runner import run_domain
-from aftershock.studies import stats
+from aftershock.studies import reserve_output, stats
 from aftershock.validity import assess_run
 
 STUDY_ID = "owner-loss-enterprise"
@@ -761,8 +761,19 @@ def analyse(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def run_study(out_dir: Path, *, seeds: tuple[int, ...] = SEEDS,
               scenarios: tuple[str, ...] = SCENARIOS, overwrite: bool = False,
               progress: Any | None = None) -> dict[str, Any]:
-    """Run the study into ``out_dir`` and return the result document."""
-    out_dir = Path(out_dir)
+    """Run the study into ``out_dir`` and return the result document.
+
+    ``out_dir`` is reserved for the whole study, from before its first run until the
+    result documents are written: a second study into the same directory meanwhile
+    is refused (``FileExistsError``), with ``overwrite`` too.
+    """
+    with reserve_output(out_dir):
+        return _run_study(Path(out_dir), seeds=seeds, scenarios=scenarios,
+                          overwrite=overwrite, progress=progress)
+
+
+def _run_study(out_dir: Path, *, seeds: tuple[int, ...], scenarios: tuple[str, ...],
+               overwrite: bool, progress: Any | None) -> dict[str, Any]:
     cells = plan(seeds, scenarios)
     rows = run_cells(cells, out_dir / "runs", overwrite=overwrite, progress=progress)
     gates = check_gates(rows, cells)

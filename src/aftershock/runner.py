@@ -19,12 +19,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from aftershock.domains import DEFAULT_DOMAIN, DomainSetup, get_domain
+from aftershock.domains import DEFAULT_DOMAIN, Domain, DomainSetup, get_domain
 from aftershock.fingerprint import effective_config, fingerprint
 from aftershock.kernel.agents import Agent
 from aftershock.kernel.engine import Engine, RunSummary
 from aftershock.kernel.protocol import TickRecord
-from aftershock.kernel.recorder import Recorder, canonical_json, verify_run_files
+from aftershock.kernel.recorder import (
+    DestinationBusy,
+    Recorder,
+    Reservation,
+    canonical_json,
+    verify_run_files,
+)
 from aftershock.kernel.routing import policy_for
 from aftershock.kernel.versions import RUN_FORMAT_VERSION
 from aftershock.validity import controller_config_problems, recorded_controllers
@@ -118,8 +124,23 @@ def run_domain(
     tick_listener: Callable[[TickRecord, dict[str, Any]], None] | None = None,
     agent_factory: Callable[[DomainSetup], dict[str, Agent]] | None = None,
     manifest_extra: dict[str, Any] | None = None,
+    reservation: Reservation | None = None,
 ) -> DomainRun:
     """Build and run one (domain, scenario, controller, seed) cell.
+
+    The run directory belongs to one run at a time. It is reserved
+    (:class:`~aftershock.kernel.recorder.Reservation`) before it is looked at and
+    stays reserved until the run's last file is final, so of two runs that choose
+    the same directory at the same time, in two threads or two processes, one is
+    refused with :class:`~aftershock.kernel.recorder.DestinationBusy` (a
+    ``FileExistsError``) and the other's files are not cleared, truncated or mixed
+    with its own. ``overwrite`` does not change that: it replaces a run that is
+    there, never one that is still being written. The reservation ends with the
+    run, however it ends, and with the process if that is killed; what a retry then
+    finds is an ordinary directory, finished or not. A caller that owns the directory
+    for longer than this one run (a pilot holds every cell it plans until its summary
+    is written) passes its own ``reservation``: it must be a live hold on the run
+    directory, the run is made under it, and it is not released here.
 
     Refuses to write into a directory that already holds a run, or any other file,
     unless ``overwrite`` is set, so recorded evidence is never replaced by accident
@@ -133,10 +154,13 @@ def run_domain(
     not be a link, so the directory a run writes to, and an overwrite clears, is
     always inside ``out_dir``. The checks that come before the clearing are those
     on the request: domain, scenario, controller, options, run id, the declared
-    controllers, and that the manifest can be written. A failure after that, in the
-    domain's prepare hook or in the run itself, leaves the directory incomplete: the
-    replaced run is gone and the new one is not finished (its ``run.json`` has no
-    ``ticks_completed``).
+    controllers, and that the manifest can be written; and, because the domain's
+    build and ``agent_factory`` run in between, that the path still names the
+    directory that was reserved. A request refused by one of them has written
+    nothing, and a directory that was created only to reserve it is removed again.
+    A failure after that, in the domain's prepare hook or in the run itself, leaves
+    the directory incomplete: the replaced run is gone and the new one is not
+    finished (its ``run.json`` has no ``ticks_completed``).
     ``options`` must be JSON-serialisable; it is recorded verbatim in the manifest,
     so it must never carry a secret. The resolved configuration (code hash, domain,
     scenario, controllers with model and prompt hashes, options, protocol, budget,
@@ -175,6 +199,58 @@ def run_domain(
             f"{run_dir} is a link, not a directory of the output directory: a run is "
             "not written, and nothing is cleared, through a link"
         )
+    request: dict[str, Any] = dict(
+        dom=dom, scenario=scenario, controller=controller, options=options, policy=policy,
+        seed=seed, ticks=ticks, out_dir=out_dir, run_id=run_id, provider=provider,
+        record_observations=record_observations, agent_timeout_s=agent_timeout_s,
+        overwrite=overwrite, replicate=replicate, tick_listener=tick_listener,
+        agent_factory=agent_factory, manifest_extra=manifest_extra,
+    )
+    if reservation is not None:
+        if not reservation.holds(run_dir):
+            raise ValueError(
+                f"the reservation given is not a live hold on {run_dir}: a run is made "
+                "only in a directory that is held for it"
+            )
+        return _run_reserved(reservation, **request)
+    # Reserved before anything in it is looked at: two runs that choose this directory
+    # at once are ordered here, and only one of them goes on.
+    try:
+        hold = Reservation(run_dir, follow_links=False)
+    except DestinationBusy as busy:
+        raise DestinationBusy(
+            f"{run_dir} is being written by another run, or held for one; choose another "
+            "run id" + (": an overwrite replaces a run that is there, not one that is "
+                        "still being written" if overwrite else "")
+        ) from busy
+    with hold:
+        return _run_reserved(hold, **request)
+
+
+def _run_reserved(
+    hold: Reservation,
+    *,
+    dom: Domain,
+    scenario: str,
+    controller: str,
+    options: dict[str, Any],
+    policy: Any,
+    seed: int,
+    ticks: int,
+    out_dir: Path,
+    run_id: str,
+    provider: Any | None,
+    record_observations: bool,
+    agent_timeout_s: float | None,
+    overwrite: bool,
+    replicate: int,
+    tick_listener: Callable[[TickRecord, dict[str, Any]], None] | None,
+    agent_factory: Callable[[DomainSetup], dict[str, Agent]] | None,
+    manifest_extra: dict[str, Any] | None,
+) -> DomainRun:
+    """The run itself, from the first look at its directory to its last file, all of
+    it under ``hold``."""
+    run_dir = out_dir / run_id
     if not overwrite:
         if (run_dir / "run.json").exists():
             raise FileExistsError(
@@ -252,38 +328,51 @@ def run_domain(
 
     # Reached only with ``overwrite`` when the directory holds files, and only after
     # every check above: a refused request has removed nothing. The domain's build and
-    # the caller's agent_factory have run since the directory was first looked at, so
-    # that it is not a link is checked again here.
+    # the caller's agent_factory have run since the directory was reserved, so that
+    # the path is not a link, and still names the directory that is held, is checked
+    # again here: the reservation is on that directory, not on whatever was put in
+    # its place.
     if run_dir.is_symlink():
         raise ValueError(
             f"{run_dir} is a link, not a directory of the output directory: nothing is "
             "cleared through a link"
+        )
+    if not hold.still_names():
+        raise ValueError(
+            f"{run_dir} is no longer the directory this run reserved: it was moved or "
+            "replaced while the run was being built, and what is there now is not this "
+            "run's to clear or to write to"
         )
     for path in _run_files(run_dir):
         path.unlink()
 
     # Evidence that must predate every action is frozen before tick 0 and its
     # digest goes into the manifest the recorder writes first.
-    run_dir.mkdir(parents=True, exist_ok=True)
     if setup.prepare is not None:
         _merge(manifest, setup.prepare(run_dir), "the domain prepare hook")
 
-    recorder = Recorder(out_dir, run_id, manifest, record_observations=record_observations)
-    engine = Engine(
-        world=setup.world,
-        society=setup.society,
-        agents=setup.agents,
-        registry=setup.registry,
-        roles=setup.roles,
-        resolver=setup.resolver,
-        recorder=recorder,
-        seed=seed,
-        max_ticks=ticks,
-        agent_timeout_s=timeout_s,
-        tick_listener=tick_listener,
-        protocol=policy,
-    )
-    summary = asyncio.run(engine.run())
+    recorder = Recorder(out_dir, run_id, manifest, record_observations=record_observations,
+                        reservation=hold)
+    try:
+        engine = Engine(
+            world=setup.world,
+            society=setup.society,
+            agents=setup.agents,
+            registry=setup.registry,
+            roles=setup.roles,
+            resolver=setup.resolver,
+            recorder=recorder,
+            seed=seed,
+            max_ticks=ticks,
+            agent_timeout_s=timeout_s,
+            tick_listener=tick_listener,
+            protocol=policy,
+        )
+        summary = asyncio.run(engine.run())
+    finally:
+        # The engine closes the recorder when a run ends; one that is interrupted
+        # closes its files here.
+        recorder.close()
 
     manifest_path = run_dir / "run.json"
     final: dict[str, Any] = json.loads(manifest_path.read_text(encoding="utf-8"))

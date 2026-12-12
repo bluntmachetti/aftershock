@@ -151,10 +151,21 @@ uv run aftershock live-pilot --out runs/live-pilot --live --max-usd 0.50 --max-c
   bounds the cost too: at most that many calls at the most expensive chosen model's worst case);
 - the offline preflight passes, and the largest probe prompt's bound plus the output cap fits
   `--max-tokens-per-call`;
-- the output directory is free: no `pilot.json`, and no run directory or diagnostics file for
-  any planned cell, the last cell as much as the first. A pilot never writes into a directory
-  that holds an earlier pilot's record. Running the same command twice leaves the first
-  pilot's summary and runs exactly as they were and makes no call; choose another `--out`.
+- the output directory is free: no `pilot.json`, and no run or diagnostics file for any
+  planned cell, the last cell as much as the first (an empty directory is not a run). A pilot
+  never writes into a directory that holds an earlier pilot's record. Running the same command
+  twice leaves the first pilot's summary and runs exactly as they were and makes no call;
+  choose another `--out`;
+- the output directory is not in use. The pilot reserves it, and the run directory of every
+  planned cell, before it looks at them and before the provider is built, and holds them until
+  `pilot.json` is in place. A second pilot started into the same directory meanwhile, in
+  another terminal or another thread, is refused (exit 2) having built no provider, made no
+  call and written nothing; the summary and the budget account there are the first pilot's. A
+  run that something else aims at one of the pilot's cells, started or finished, with or
+  without `--overwrite`, is refused for as long as the pilot runs. The reservation is kept by
+  the operating system for the process and ends with it, so a pilot that is killed leaves no
+  lock behind (it works between processes on a local filesystem; see `docs/DESIGN.md`,
+  "An output directory has one writer at a time").
 
 A plan that names a cell twice (`--arms D,D`, `--seeds 11,11`) is refused as invalid arguments:
 two cells with one id would share a run directory.
@@ -217,6 +228,19 @@ when the budget runs out: the run stops at the end of the tick in which spending
 instead of carrying on with seats that can no longer answer. `--timeout-s` (default 45) bounds
 each call.
 
+An interruption that is not one of these (Ctrl-C, or an error in the pilot itself) is recorded
+before it is passed on: `pilot.json` is written with the budget report as it stood, the cell that
+was running marked `interrupted` and not accepted, and `stopped` saying so. Every call that left
+for the provider is in that account. `pilot.json` is written to a file beside it and moved into
+place in one step, so it is either absent or complete. A pilot that is killed outright writes
+nothing more, and holds nothing afterwards.
+
+A pilot is not retried in place. After a stop or an interruption the directory holds that
+pilot's summary, and after a kill it holds at least the run that was being written; a second
+pilot into it is refused without a call, so choose another `--out`. The one exception costs
+nothing: a pilot killed before its first cell had written anything made no call and left only
+empty directories, which are not a record, and the same command can be given again.
+
 ## What the output means
 
 - `<out>/runs/<run id>/` — one ordinary run directory per cell, named
@@ -234,7 +258,8 @@ each call.
     `silent` when every one of its ticks was a scheduled silence; `scripted`; or `unverified`
     with the problem codes raised against it. A plan that says "model-backed" never makes a seat
     `live` by itself.
-  - A cell's `status` is `complete`, `aborted` (stopped mid-run) or `refused` (never started);
+  - A cell's `status` is `complete`, `aborted` (stopped mid-run by the budget or the abort file),
+    `interrupted` (the pilot itself was interrupted while it ran) or `refused` (never started);
     `accepted` says whether it counts. `provider_calls` is what the budget counted for the cell
     and `recorded_model_calls` what the run recorded.
   - A complete cell's `verification` is `verified` or `failed`, with `failed_checks` naming what

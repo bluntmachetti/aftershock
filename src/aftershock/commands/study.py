@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from aftershock.commands import Handler
+from aftershock.kernel.recorder import DestinationBusy
 
 
 def _seeds(text: str) -> tuple[int, ...]:
@@ -135,6 +136,12 @@ def cmd_study(args: argparse.Namespace) -> int:
     return 2
 
 
+def _in_use(exc: Exception) -> int:
+    """The output directory, or a run in it, is held by something that is still writing."""
+    print(f"error: {exc} (wait for it to end, or use a fresh --out)", file=sys.stderr)
+    return 2
+
+
 def _town(args: argparse.Namespace) -> int:
     from aftershock.studies.owner_loss import StudyConfig, run_study
 
@@ -143,6 +150,8 @@ def _town(args: argparse.Namespace) -> int:
             out=Path(args.out), seeds=args.seeds, ticks=args.ticks, fixture=args.fixture,
             only=args.only, overwrite=args.overwrite,
         ))
+    except DestinationBusy as exc:
+        return _in_use(exc)
     except FileExistsError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -165,6 +174,8 @@ def _enterprise(args: argparse.Namespace) -> int:
     try:
         result = ent.run_study(out, seeds=tuple(args.seeds), scenarios=scenarios,
                                overwrite=args.overwrite)
+    except DestinationBusy as exc:
+        return _in_use(exc)
     except FileExistsError as exc:
         print(f"error: {exc} (use --overwrite or a fresh --out)", file=sys.stderr)
         return 2
@@ -186,6 +197,8 @@ def _playbook(args: argparse.Namespace) -> int:
     out = Path(args.out)
     try:
         result = pbe.run_study(out, seeds=tuple(args.seeds), overwrite=args.overwrite)
+    except DestinationBusy as exc:
+        return _in_use(exc)
     except FileExistsError as exc:
         print(f"error: {exc} (use --overwrite or a fresh --out)", file=sys.stderr)
         return 2

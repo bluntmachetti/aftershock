@@ -22,8 +22,10 @@ the gate checks is computed from them until every gate has passed.
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
+import os
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -41,7 +43,13 @@ from aftershock.kernel.protocol import (
     ProposalKind,
     ProposalResponse,
 )
-from aftershock.kernel.recorder import Recorder, canonical_json, load_observations
+from aftershock.kernel.recorder import (
+    DestinationBusy,
+    Recorder,
+    Reservation,
+    canonical_json,
+    load_observations,
+)
 from aftershock.kernel.routing import CURRENT
 from aftershock.kernel.versions import RUN_FORMAT_VERSION
 from aftershock.ownership import (
@@ -50,7 +58,7 @@ from aftershock.ownership import (
     MECHANISM_TIMEOUT,
 )
 from aftershock.studies import owner_loss_metrics as m
-from aftershock.studies import stats
+from aftershock.studies import reserve_output, stats
 from aftershock.town.arms import ArmSetup, build_arm
 from aftershock.town.counterfactual import Intervention
 from aftershock.town.owned_work import owned_infra_actions
@@ -203,31 +211,47 @@ def build_setup(spec: RunSpec) -> ArmSetup:
 
 def execute(spec: RunSpec, out: Path, *, wrapper: AgentWrapper | None = None,
             setup: ArmSetup | None = None) -> Path:
-    """Run one cell into ``out/<group>/<name>`` and return the run directory."""
+    """Run one cell into ``out/<group>/<name>`` and return the run directory.
+
+    Nothing may be there yet: a directory that holds anything, a file or a link by
+    that name is refused (an empty directory is not a run and is written into). The
+    directory is reserved before it is looked at and stays reserved until the cell's
+    manifest is final, so of two executions that run the same cell into the same
+    place at once, one is refused and the other's files are whole.
+    """
     root = out / spec.group
     run_dir = root / spec.name
-    if run_dir.exists():
-        raise FileExistsError(f"{run_dir} already exists")
-    setup = setup if setup is not None else build_setup(spec)
-    if wrapper is not None:
-        setup.agents = wrapper(spec, setup.agents)
-    root.mkdir(parents=True, exist_ok=True)
-    recorder = Recorder(root, spec.name, spec.manifest(),
-                        record_observations=spec.record_observations)
     try:
-        engine = Engine(
-            world=setup.world, society=setup.society, agents=setup.agents,
-            registry=setup.registry, roles=setup.roles, resolver=setup.resolver,
-            recorder=recorder, seed=spec.seed, max_ticks=spec.ticks,
-            agent_timeout_s=setup.default_timeout_s, protocol=CURRENT,
-        )
-        asyncio.run(engine.run())
-    finally:
-        recorder.close()
-    manifest_path = run_dir / "run.json"
-    final = json.loads(manifest_path.read_text(encoding="utf-8"))
-    final["files"] = file_hashes(run_dir)
-    manifest_path.write_text(canonical_json(final), encoding="utf-8")
+        hold = Reservation(run_dir, follow_links=False)
+    except DestinationBusy as busy:
+        raise DestinationBusy(f"{run_dir} is being written by another run") from busy
+    except (ValueError, NotADirectoryError) as exc:
+        if os.path.lexists(run_dir):  # a link, or a file, by that name
+            raise FileExistsError(f"{run_dir} already exists") from exc
+        raise
+    with hold:
+        if any(run_dir.iterdir()):
+            raise FileExistsError(f"{run_dir} already exists")
+        setup = setup if setup is not None else build_setup(spec)
+        if wrapper is not None:
+            setup.agents = wrapper(spec, setup.agents)
+        recorder = Recorder(root, spec.name, spec.manifest(),
+                            record_observations=spec.record_observations,
+                            exist_ok=False, reservation=hold)
+        try:
+            engine = Engine(
+                world=setup.world, society=setup.society, agents=setup.agents,
+                registry=setup.registry, roles=setup.roles, resolver=setup.resolver,
+                recorder=recorder, seed=spec.seed, max_ticks=spec.ticks,
+                agent_timeout_s=setup.default_timeout_s, protocol=CURRENT,
+            )
+            asyncio.run(engine.run())
+        finally:
+            recorder.close()
+        manifest_path = run_dir / "run.json"
+        final = json.loads(manifest_path.read_text(encoding="utf-8"))
+        final["files"] = file_hashes(run_dir)
+        manifest_path.write_text(canonical_json(final), encoding="utf-8")
     return run_dir
 
 
@@ -583,13 +607,61 @@ def _prepare_out(cfg: StudyConfig) -> None:
             f"{cfg.out} already holds study output ({', '.join(existing)}); "
             "pass --overwrite to replace it"
         )
+    # An overwrite clears the output of a study that has ended. A directory in it that
+    # something is writing right now is not this study's to delete: looked for before
+    # anything is removed, and each run directory is removed under a hold on it.
+    groups = [path for name in existing if (path := cfg.out / name).is_dir()]
+    for group in groups:
+        for directory in (group, *_directories_in(group)):
+            _reserve_to_clear(directory).release()
     for name in existing:
         path = cfg.out / name
         if path.is_dir():
-            shutil.rmtree(path)
+            with _reserve_to_clear(path):
+                _clear_group(path)
         else:
             path.unlink()
     cfg.out.mkdir(parents=True, exist_ok=True)
+
+
+def _clear_group(group: Path) -> None:
+    """Remove a group of runs, deleting only what was listed and is held.
+
+    The group itself is removed only once it is empty, so a run that began in it after
+    it was listed is not deleted: the overwrite is refused instead, part-way through.
+    """
+    for entry in sorted(group.iterdir()):
+        if entry.is_dir() and not entry.is_symlink():
+            with _reserve_to_clear(entry):
+                shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    try:
+        group.rmdir()
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+            raise
+        raise DestinationBusy(
+            f"another run began writing in {group} while it was being cleared; that run is "
+            "not touched, but part of the earlier output has been removed"
+        ) from exc
+
+
+def _directories_in(group: Path) -> list[Path]:
+    return sorted(child for child in group.iterdir()
+                  if child.is_dir() and not child.is_symlink())
+
+
+def _reserve_to_clear(directory: Path) -> Reservation:
+    try:
+        return Reservation(directory, follow_links=False)
+    except DestinationBusy as busy:
+        raise DestinationBusy(
+            f"{directory} is being written by another run; an overwrite clears the output "
+            "of a study that has ended, not a run that is still being written"
+        ) from busy
+    except ValueError as link:
+        raise FileExistsError(str(link)) from link  # nothing is cleared through a link
 
 
 def _write_json(path: Path, data: Any) -> None:
@@ -597,7 +669,17 @@ def _write_json(path: Path, data: Any) -> None:
 
 
 def run_study(cfg: StudyConfig) -> int:
-    """Run the owner-loss study; return a process exit code (0 ok, 1 gate failure)."""
+    """Run the owner-loss study; return a process exit code (0 ok, 1 gate failure).
+
+    The output directory is reserved for the whole study, from before it is looked
+    at or cleared until the result documents are written: a second study into the
+    same directory meanwhile is refused (``FileExistsError``), with ``overwrite`` too.
+    """
+    with reserve_output(cfg.out):
+        return _run_study(cfg)
+
+
+def _run_study(cfg: StudyConfig) -> int:
     if cfg.fixture not in FIXTURES:
         raise ValueError(f"unknown fixture {cfg.fixture!r}; valid: {sorted(FIXTURES)}")
     if cfg.only not in ONLY_CHOICES:

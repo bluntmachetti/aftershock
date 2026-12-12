@@ -71,12 +71,23 @@ def canonical_json(obj: Any) -> str
     # separators; ensure_ascii. The single source of truth for hashing.
 def digest(obj: Any) -> str           # sha256 hexdigest of canonical_json(obj)
 
+class DestinationBusy(FileExistsError)   # another execution holds the directory
+
+class Reservation:                       # an exclusive hold on one output directory
+    def __init__(self, directory: Path, *, follow_links: bool = True) -> None
+        # held on return, or DestinationBusy; never waits. A context manager.
+    held: bool; created: bool
+    def holds(self, directory: Path) -> bool
+    def still_names(self) -> bool
+    def release(self) -> None
+
 class Recorder:
     def __init__(self, out_dir: Path, run_id: str, manifest: dict[str, Any], *,
-                 trace: bool = True, record_observations: bool = False) -> None
-        # creates out_dir/run_id/, writes run.json (manifest), opens ticks.ndjson,
-        # world.ndjson, trace.ndjson (when trace) and observations.ndjson (when
-        # record_observations)
+                 trace: bool = True, record_observations: bool = False,
+                 exist_ok: bool = True, reservation: Reservation | None = None) -> None
+        # reserves out_dir/run_id/ (or uses the reservation it is lent), writes
+        # run.json (manifest), opens ticks.ndjson, world.ndjson, trace.ndjson (when
+        # trace) and observations.ndjson (when record_observations)
     def write_tick(self, record: TickRecord, world_state: dict | None = None) -> None
         # one canonical-JSON line each to ticks.ndjson / world.ndjson, flushed
     def write_trace(self, events: list[dict]) -> None        # no-op when trace=False
@@ -124,6 +135,67 @@ because the domain's build and the caller's `agent_factory` run in between. A fa
 after the clearing, in the domain's prepare hook or in the run itself, leaves the
 directory incomplete: the replaced run is gone and the new `run.json` has no
 `ticks_completed`.
+
+**An output directory has one writer at a time.** The checks above are made by looking at
+a directory and then acting on what was seen; two executions that choose the same
+directory at the same moment would both see it free. So whoever is about to look at a
+destination, clear it or write to it first takes a `recorder.Reservation` on it and keeps
+it until the last file there is final. Taking it is one atomic step that never waits: the
+directory is held on return, or `DestinationBusy` (a `FileExistsError`) is raised and
+nothing has been touched. Of two overlapping executions one is refused and the other's
+files are not cleared, truncated or mixed with its own; this holds between threads and
+between processes.
+
+- *What is held.* The directory itself (`flock` on the directory, plus a table for the
+  threads of one process), not its name and not a file in it. Nothing is added to the
+  directory, so no manifest or file hash changes, and the same directory reached by
+  another path is the same hold. A missing directory is created to be held; if the
+  reservation is released with the directory still empty, it is removed again, and so is
+  each parent the reservation created that is empty then, so a request refused before it
+  writes leaves nothing. A parent is not held by the reservation that made it, so it is
+  removed only if it can be taken first: one that another execution has reserved
+  meanwhile (a pilot's `--out`, made a moment earlier by a run aimed inside it) stays.
+- *When it ends.* On release, when the object is collected, and when the process ends,
+  however it ends: the operating system drops the lock of a killed process and there is
+  no lock file to go stale. What a retry finds is an ordinary directory, finished or not,
+  and is treated as such (refused without `overwrite`, replaced with it).
+- *Who takes it.* `Recorder` for as long as it has the run's files open, so no two
+  recorders write one run directory at once, whichever command started them.
+  `runner.run_domain` from before its first look at the run directory until the manifest
+  is final, lending the hold to its recorder; just before clearing it also checks that the
+  path still names the directory it holds. The Town study holds each cell's directory the
+  same way, and each study holds its `--out` for the whole study. The Town study's
+  `--overwrite`, which clears the earlier output as a whole, first looks for a run
+  directory in it that is held and refuses if there is one, before removing anything. It
+  then removes each run directory under a hold on it and on the group it is in, and the
+  group only once it is empty, so a run that begins there after the look and is still
+  being written is not deleted either: the study is refused, but by then part of the
+  earlier output is gone. The live pilot holds its
+  `--out` and the run directory of every planned cell from before the provider is built
+  until `pilot.json` is in place (`docs/live-pilot.md`).
+- *`overwrite`.* Replaces a run that is there. It does not replace one that is still being
+  written: that request is refused like any other while the directory is held.
+- *What is occupied.* A destination is in the way when it holds something: a directory
+  with anything in it, a file, a link. An empty directory is not a run. (A writer that
+  loses the race for a new directory can leave the empty directory it made to the one
+  that holds it.)
+- *Limits.* The hold binds the code that takes it; a program that writes to the directory
+  without asking is not stopped. That includes one that moves the directory: `run_domain`
+  checks that its path still names the held directory before it clears, and the prepare
+  hook and the recorder then write through the path, so a rename made in that moment by
+  code that does not take the hold is not noticed. The hold covers the directory it is
+  taken on, not what is inside: a study does not hold each of its hundreds of finished run
+  directories until it ends, so a run aimed with `overwrite` at a finished cell of a study
+  that is still running replaces that cell (the study's `--compare` and the recorded file
+  hashes show it); the pilot, with a handful of paid cells, does hold them all. `bench`
+  clears a stale cell
+  before re-running it without taking the hold, as before; its recorder still refuses a
+  second writer. On a platform without `fcntl`, or a filesystem that keeps no such lock on
+  a directory (NFS), only the per-process table exists: threads are ordered, separate
+  processes are not (the tidying of empty directories included), and a run is not stopped
+  for the lack. Tidying holds an empty parent for the moment it takes to remove it; a
+  reservation of that parent made in that moment is refused although no run is using it.
+  Nothing is lost by it, and the same command can be given again.
 
 ### ledger.py
 
@@ -829,7 +901,8 @@ kinds and `run_repeat_seeds`.
 
 `Recorder(..., exist_ok=False)` raises `FileExistsError` instead of truncating a
 directory that already holds a run.json; the bench cell path (after the resume check)
-and `run_counterfactual` use it. Counterfactual run ids are
+and `run_counterfactual` use it. The check is made under the recorder's reservation of
+the directory, so two recorders cannot both find it free. Counterfactual run ids are
 `…-cf-{kind}[-{target}]-at{N}[-r{k}]-{hash}` (`town.counterfactual.counterfactual_tag`;
 the hash covers kind, target, tick, params and replicate), so two branches of one
 baseline never share a directory; repeat-seed cells are `{arm}-seed{seed}-r{k}`.

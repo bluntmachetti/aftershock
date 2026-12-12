@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from aftershock.kernel.engine import Engine
-from aftershock.kernel.recorder import Recorder, load_run
+from aftershock.kernel.recorder import DestinationBusy, Recorder, load_run
 from aftershock.kernel.routing import policy_for
 from aftershock.town.arms import ARMS, build_arm
 
@@ -342,7 +342,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         from aftershock.web import _scenario_manifest_block
 
         manifest["scenario"] = _scenario_manifest_block(scenario)
-    recorder = Recorder(out_dir, run_id, manifest)
+    try:
+        recorder = Recorder(out_dir, run_id, manifest)
+    except DestinationBusy as exc:
+        # A run with this seed and arm is being written there right now.
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     engine = Engine(
         world=setup.world,
         society=setup.society,

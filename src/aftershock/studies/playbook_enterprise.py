@@ -26,7 +26,7 @@ from aftershock.kernel.recorder import load_observations
 from aftershock.playbooks import PlaybookRegistry, document_sha256
 from aftershock.runner import run_domain
 from aftershock.studies import enterprise_owner_loss as ent
-from aftershock.studies import stats
+from aftershock.studies import reserve_output, stats
 
 STUDY_ID = "playbook-enterprise"
 # 2: every run's fixture is pinned to the regenerated one and G4 requires a complete
@@ -967,7 +967,18 @@ def run_lifecycle(runs_dir: Path, seeds: tuple[int, ...], *, overwrite: bool = F
 
 def run_study(out_dir: Path, *, seeds: tuple[int, ...] = SEEDS, overwrite: bool = False,
               progress: Callable[[int, int, str], None] | None = None) -> dict[str, Any]:
-    out_dir = Path(out_dir)
+    """Run the study into ``out_dir`` and return the result document.
+
+    ``out_dir`` is reserved for the whole study, from before its first run until the
+    result documents are written: a second study into the same directory meanwhile
+    is refused (``FileExistsError``), with ``overwrite`` too.
+    """
+    with reserve_output(out_dir):
+        return _run_study(Path(out_dir), seeds=seeds, overwrite=overwrite, progress=progress)
+
+
+def _run_study(out_dir: Path, *, seeds: tuple[int, ...], overwrite: bool,
+               progress: Callable[[int, int, str], None] | None) -> dict[str, Any]:
     cells = plan(seeds)
     rows = run_cells(cells, out_dir / "runs", overwrite=overwrite, progress=progress)
     lifecycle, registry, lifecycle_rows, lifecycle_cells = run_lifecycle(
