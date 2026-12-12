@@ -1,4 +1,4 @@
-import { useReducer, useState, useEffect, useCallback, useRef } from 'react'
+import { useReducer, useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import type { TabId, RunSummary, ScenarioPack } from './types'
 import {
   timelineReducer,
@@ -7,6 +7,7 @@ import {
   judgeStartIndex,
 } from './lib/timeline'
 import { api } from './lib/api'
+import { isTownRun } from './lib/recovery'
 import {
   parseDeepLink,
   useUrlReflection,
@@ -30,7 +31,9 @@ const PAGE = 50
 // NYC-Ida society flagship, then any real-scenario society run, then any society run,
 // then whatever the list leads with. Keeps first contact on real evidence, not an
 // empty "select a run" panel.
-function pickDefaultRun(list: RunSummary[]): RunSummary | undefined {
+function pickDefaultRun(all: RunSummary[]): RunSummary | undefined {
+  // The landing view is the town map, so only a Town run can be the default.
+  const list = all.filter(isTownRun)
   return (
     list.find((r) => r.run_id === 'seed91-society') ??
     list.find((r) => r.arm === 'society' && r.scenario) ??
@@ -49,6 +52,8 @@ export default function App() {
   const [tab, setTab] = useState<TabId>('map')
   const [timeline, dispatch] = useReducer(timelineReducer, initialTimelineState)
   const [runs, setRuns] = useState<RunSummary[]>([])
+  // Map and Compare draw the town map; runs of other domains go to Recovery only.
+  const townRuns = useMemo(() => runs.filter(isTownRun), [runs])
   const [runsError, setRunsError] = useState<string | null>(null)
   // True until the first /api/runs fetch resolves; lets RunPicker show "Loading runs…"
   // instead of a misleading "No runs found" during the fetch.
@@ -324,7 +329,7 @@ export default function App() {
         {tab === 'map' && (
           <MapTab
             timeline={timeline}
-            runs={runs}
+            runs={townRuns}
             runsError={runsError}
             runsLoading={runsLoading}
             onSelectRun={handleSelectRun}
@@ -343,7 +348,7 @@ export default function App() {
         )}
         {tab === 'compare' && (
           <CompareTab
-            runs={runs}
+            runs={townRuns}
             initialLeft={compareInit?.left}
             initialRight={compareInit?.right}
             cursorTick={compareInit?.tick}

@@ -274,3 +274,12 @@ export function pairedDifference(
 export function lastTick(evidence: EvidenceExport | null | undefined): number {
   return evidence ? Math.max(0, evidence.run.ticks_recorded - 1) : 0
 }
+
+/**
+ * Town runs only. The Map and Compare tabs draw the town map, so a run from any
+ * other domain has nothing to show there; it belongs to the Recovery tab. A row
+ * with no recorded domain is a Town run written before domains existed.
+ */
+export function isTownRun(run: { domain?: string | null }): boolean {
+  return (run.domain ?? 'town') === 'town'
+}

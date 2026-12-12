@@ -8,6 +8,7 @@ import {
   formatMetric,
   formatPointer,
   hasModelBackedSeat,
+  isTownRun,
   ownerAt,
   ownerLanes,
   pairedDifference,
@@ -162,5 +163,17 @@ describe('recovery deep link', () => {
       .toBe('/?x=1&recovery=A&vs=B&t=3')
     expect(buildReflectedUrl('/', '?recovery=A&vs=B&t=3', { kind: 'run', runId: 'R', tick: 1 }))
       .toBe('/?run=R&t=1')
+  })
+})
+
+describe('isTownRun', () => {
+  it('keeps Town runs and runs recorded before domains existed', () => {
+    expect(isTownRun({ domain: 'town' })).toBe(true)
+    expect(isTownRun({ domain: null })).toBe(true)
+    expect(isTownRun({})).toBe(true)
+  })
+
+  it('leaves other domains to the Recovery tab', () => {
+    expect(isTownRun({ domain: 'enterprise' })).toBe(false)
   })
 })
