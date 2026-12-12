@@ -18,7 +18,7 @@ from typing import Any
 Handler = Callable[[argparse.Namespace], int]
 
 # Module names under ``aftershock.commands``, in registration order.
-COMMAND_MODULES: tuple[str, ...] = ()
+COMMAND_MODULES: tuple[str, ...] = ("reanalyze",)
 
 
 def register_commands(sub: Any) -> dict[str, Handler]:

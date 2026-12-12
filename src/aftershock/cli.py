@@ -840,9 +840,15 @@ def cmd_conformance(args: argparse.Namespace) -> int:
         print(f"error: run directory not found: {run_dir}", file=sys.stderr)
         return 1
 
-    from aftershock.town.conformance import check_run, render_markdown
+    if getattr(args, "scorer", "v1") == "v2":
+        # Scorer v2 is pure: it reads the run and writes nothing.
+        from aftershock.town.conformance_v2 import render_markdown, score_run
 
-    report = check_run(run_dir)
+        report = score_run(run_dir)
+    else:
+        from aftershock.town.conformance import check_run, render_markdown
+
+        report = check_run(run_dir)
 
     if getattr(args, "json", False):
         print(json.dumps(report, indent=2, sort_keys=True))
@@ -1476,6 +1482,13 @@ def main() -> None:
         "--json",
         action="store_true",
         help="Output raw JSON instead of markdown",
+    )
+    p_conformance.add_argument(
+        "--scorer",
+        choices=["v1", "v2"],
+        default="v1",
+        help="v1 (default): legacy scorer, writes conformance.json into the run dir. "
+        "v2: opportunity-counting scorer, read-only (writes nothing)",
     )
 
     # episodes
