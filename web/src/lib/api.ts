@@ -12,6 +12,7 @@ import type {
   ScenarioPack,
   EvidenceExport,
   ViewsResponse,
+  IncidentBoard,
 } from '../types'
 
 const TOKEN_KEY = 'observatory-token'
@@ -133,6 +134,11 @@ export const api = {
       `/api/runs/${encodeURIComponent(runId)}/views` +
         (tick !== undefined ? `?tick=${tick}` : ''),
     ),
+
+  // Recovery view: the incident board, simulator truth (one frame per recorded
+  // tick). `available: false` for a domain that supplies no board.
+  board: (runId: string): Promise<IncidentBoard> =>
+    get(`/api/runs/${encodeURIComponent(runId)}/board`),
 
   // Scenario packs (task #4). Both GETs are ungated, like every other GET.
   getScenarios: (): Promise<ScenarioSummary[]> => get('/api/scenarios'),

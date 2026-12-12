@@ -1,14 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import fixture from '../../__fixtures__/recovery-evidence.json'
+import boardFixture from '../../__fixtures__/incident-board.json'
 import { RecoveryTab } from '../recovery/RecoveryTab'
 import { api } from '../../lib/api'
-import type { EvidenceExport, RunSummary, ViewsResponse } from '../../types'
+import type { EvidenceExport, IncidentBoard, RunSummary, ViewsResponse } from '../../types'
 
 vi.mock('../../lib/api', () => ({
   api: {
     evidence: vi.fn(),
     views: vi.fn(),
+    board: vi.fn(),
   },
 }))
 
@@ -69,6 +71,11 @@ beforeEach(() => {
     return enterprise
   })
   vi.mocked(api.views).mockResolvedValue(views)
+  vi.mocked(api.board).mockReset()
+  vi.mocked(api.board).mockImplementation(async (id: string): Promise<IncidentBoard> =>
+    id === 'fx-town'
+      ? { board_version: 1, available: false, reason: 'this domain does not supply an incident board' }
+      : (boardFixture as unknown as IncidentBoard))
 })
 
 describe('RecoveryTab', () => {
@@ -135,6 +142,31 @@ describe('RecoveryTab', () => {
     const scores = await screen.findByTestId('domain-scores')
     expect(scores.textContent).toMatch(/has no independent verifier/)
     expect(scores.textContent).toContain('120 simulated lives')
+  })
+
+  it('puts the simulator-truth incident board above owner history', async () => {
+    render(<RecoveryTab runs={runs} initialRunId="fx-peer-silent" initialTick={5} />)
+    const board = await screen.findByTestId('incident-board')
+    const owner = await screen.findByTestId('section-owner')
+    expect(board.compareDocumentPosition(owner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(board).getByTestId('board-scope')).toHaveTextContent('simulator truth')
+    expect(api.board).toHaveBeenCalledWith('fx-peer-silent')
+  })
+
+  it('shows no incident board for a domain that supplies none', async () => {
+    render(<RecoveryTab runs={runs} initialRunId="fx-town" />)
+    await screen.findByTestId('domain-scores')
+    await waitFor(() => expect(api.board).toHaveBeenCalledWith('fx-town'))
+    expect(screen.queryByTestId('incident-board')).toBeNull()
+  })
+
+  it('shows one compact board per side at the same tick when comparing', async () => {
+    render(<RecoveryTab runs={runs} initialRunId="fx-peer-silent" initialCompareId="fx-fixed-silent" initialTick={5} />)
+    const compare = await screen.findByTestId('recovery-compare')
+    await waitFor(() => expect(within(compare).getAllByTestId('incident-board')).toHaveLength(2))
+    for (const b of within(compare).getAllByTestId('incident-board')) {
+      expect(b.textContent).toContain('Incident board · T5')
+    }
   })
 
   it('compares two runs of different domains in separate panels without a difference', async () => {

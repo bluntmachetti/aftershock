@@ -699,3 +699,56 @@ export interface ViewsResponse {
   omitted?: string[]
   ticks: Record<string, Record<string, SeatView>>
 }
+
+// ---- Recovery view: incident board (GET /api/runs/{id}/board) ----
+// Simulator truth: the recorded world state after each tick, which no seat saw in
+// full. Domain-neutral: the viewer needs no domain vocabulary to draw it.
+
+export type BoardTone = 'ok' | 'warn' | 'bad' | 'neutral' | 'info'
+export type BoardNodeKind = 'counter' | 'gate' | 'dependency' | 'work' | 'sink' | 'fact'
+
+export interface BoardBadge {
+  text: string
+  tone: BoardTone
+}
+
+export interface BoardMeter {
+  value: number
+  max: number
+  label: string
+}
+
+export interface BoardNode {
+  id: string
+  column: string
+  kind: BoardNodeKind
+  label: string
+  state: string
+  tone: BoardTone
+  badges: BoardBadge[]
+  meter: BoardMeter | null
+  lines: string[]
+}
+
+export interface BoardLink {
+  from: string
+  to: string
+  label: string
+  tone: BoardTone
+}
+
+export interface BoardFrame {
+  nodes: BoardNode[]
+  links: BoardLink[]
+}
+
+export type IncidentBoard =
+  | { board_version: number; available: false; reason: string }
+  | {
+      board_version: number
+      available: true
+      scope: string
+      note: string
+      columns: { id: string; title: string }[]
+      frames: Record<string, BoardFrame>
+    }

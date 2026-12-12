@@ -211,3 +211,18 @@ export const OWNER_LANE_COLOR = HAZARD_SYNTHETIC_ACCENT
 
 /** The SAFETY FAIL banner accent. */
 export const SAFETY_FAIL_COLOR = STATUS_COLORS.failed
+
+/** Incident board tones (GET /api/runs/{id}/board). The board document speaks
+ *  only these five tones; every node and badge also carries a text label. `info`
+ *  reuses the violet accent rather than cyan so it never reads as an arm colour. */
+export const BOARD_TONE_COLORS = {
+  ok: STATUS_COLORS.resolved,
+  warn: STATUS_COLORS.open,
+  bad: STATUS_COLORS.failed,
+  neutral: FALLBACK_COLOR,
+  info: MISSION_KIND_COLORS.infra_repair,
+} as const
+
+/** Outline for a board node whose state or badges changed since the previous
+ *  recorded tick (reuses the contention yellow). */
+export const BOARD_CHANGED_COLOR = CONTENTION_COLOR

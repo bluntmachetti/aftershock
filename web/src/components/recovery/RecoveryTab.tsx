@@ -20,6 +20,7 @@ import {
   ValidityStrip,
 } from './RecoveryPanels'
 import { SeatViewPanel } from './SeatViewPanel'
+import { IncidentBoard } from './IncidentBoard'
 
 type Loaded =
   | { status: 'loading' }
@@ -198,6 +199,7 @@ export function RecoveryTab({ runs, initialRunId, initialCompareId, initialTick,
             <div className="flex flex-col gap-3">
               <RunHeader run={runA} evidence={a} />
               <ValidityStrip evidence={a} />
+              <IncidentBoard runId={runId as string} tick={Math.min(tick, lastTick(a))} />
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
                 <Section title="Owner history" testId="section-owner">
                   <OwnerHistory evidence={a} tick={Math.min(tick, lastTick(a))} />
@@ -232,13 +234,19 @@ export function RecoveryTab({ runs, initialRunId, initialCompareId, initialTick,
                 </p>
               )}
               <div className="grid grid-cols-2 gap-3">
-                {[{ loaded: primary, ev: a, run: runA }, { loaded: second, ev: b, run: runB }].map((side, i) => (
+                {[
+                  { loaded: primary, ev: a, run: runA, id: runId },
+                  { loaded: second, ev: b, run: runB, id: compareId },
+                ].map((side, i) => (
                   <div key={i} className="flex flex-col gap-2 min-w-0">
                     <LoadState loaded={side.loaded} />
                     {side.ev && (
                       <>
                         <RunHeader run={side.run} evidence={side.ev} />
                         <ValidityStrip evidence={side.ev} />
+                        {side.id && (
+                          <IncidentBoard runId={side.id} tick={Math.min(tick, lastTick(side.ev))} compact />
+                        )}
                         <Section title="Outcome">
                           <OutcomeSummary evidence={side.ev} />
                         </Section>
