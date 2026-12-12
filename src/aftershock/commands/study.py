@@ -1,4 +1,4 @@
-"""``aftershock study`` — run a pre-registered study end to end (offline, scripted)."""
+"""``aftershock study`` — run a study from its frozen specification (offline, scripted)."""
 
 from __future__ import annotations
 
@@ -24,7 +24,9 @@ def _seeds(text: str) -> tuple[int, ...]:
 def register(sub: Any) -> dict[str, Handler]:
     from aftershock.studies.owner_loss import FIXTURES, ONLY_CHOICES, SEEDS, TICKS
 
-    p = sub.add_parser("study", help="Run a pre-registered study (deterministic, offline)")
+    p = sub.add_parser(
+        "study", help="Run a study from its frozen specification (deterministic, offline)"
+    )
     studies = p.add_subparsers(dest="study_name", required=True)
     o = studies.add_parser(
         "owner-loss",
