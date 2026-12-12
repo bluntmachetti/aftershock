@@ -9,11 +9,14 @@ deterministic, path-free and absent for domains that do not supply one.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+import aftershock.board as board_module
+import aftershock.enterprise.board as enterprise_board
 from aftershock.board import BOARD_VERSION, MISSING_FILES, NO_BOARD, TONES, board_for_run
 from aftershock.enterprise import constants as C
 from aftershock.enterprise.board import VERDICT_LINE
@@ -220,3 +223,67 @@ def test_a_run_without_world_records_has_no_board(tmp_path: Path) -> None:
     (run_dir / "world.ndjson").unlink()
     assert board_for_run(run_dir) == {"board_version": BOARD_VERSION, "available": False,
                                       "reason": MISSING_FILES}
+
+
+# --- A board is bounded: larger than it draws is unavailable, never truncated -------------
+
+
+def _copy(run_dir: Path, target: Path) -> Path:
+    shutil.copytree(run_dir, target)
+    return target
+
+
+def test_recorded_runs_are_far_inside_the_limits(peer: Path, stale: Path) -> None:
+    for run_dir in (peer, stale):
+        board = board_for_run(run_dir)
+        frames = board["frames"].values()
+        assert len(board["frames"]) == 40 <= board_module.MAX_FRAMES // 10
+        assert max(len(f["nodes"]) for f in frames) <= board_module.MAX_NODES_PER_FRAME // 4
+        assert max(len(f["links"]) for f in frames) <= board_module.MAX_LINKS_PER_FRAME // 4
+        assert len(json.dumps(board)) < board_module.MAX_BOARD_BYTES // 10
+
+
+def test_a_fixture_that_multiplies_into_a_large_board_is_refused(peer: Path,
+                                                                 tmp_path: Path) -> None:
+    """Five hundred anchors in a small fixture, repeated on a hundred frames: megabytes
+    of board from kilobytes of input. It is refused before a frame is drawn."""
+    run_dir = _copy(peer, tmp_path / "many-anchors")
+    fixture = json.loads((run_dir / "fixture.json").read_text())
+    fixture.setdefault("truth", {})["impaired_anchors"] = [f"a{n:03d}" for n in range(500)]
+    (run_dir / "fixture.json").write_text(json.dumps(fixture))
+    rows = _world(run_dir)
+    (run_dir / "world.ndjson").write_text(
+        "".join(json.dumps({**rows[n % len(rows)], "tick": n}) + "\n" for n in range(100)))
+    drawn: list[int] = []
+    real = enterprise_board._frame
+    try:
+        enterprise_board._frame = lambda *args: drawn.append(1) or real(*args)
+        board = board_for_run(run_dir)
+    finally:
+        enterprise_board._frame = real
+    assert board == {"board_version": BOARD_VERSION, "available": False,
+                     "reason": board_module.TOO_LARGE}
+    assert drawn == []
+
+
+def test_each_limit_makes_the_board_unavailable(peer: Path, tmp_path: Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    refused = {"board_version": BOARD_VERSION, "available": False,
+               "reason": board_module.TOO_LARGE}
+    assert board_for_run(peer)["available"] is True
+    for name, value in (("MAX_FRAMES", 39), ("MAX_LINKS_PER_FRAME", 9),
+                        ("MAX_BOARD_BYTES", 50_000), ("MAX_NODES_PER_FRAME", 10)):
+        with monkeypatch.context() as patch:
+            patch.setattr(board_module, name, value)
+            patch.setattr(enterprise_board, name, value, raising=False)
+            assert board_for_run(peer) == refused, name
+    with monkeypatch.context() as patch:
+        patch.setattr(enterprise_board, "MAX_SOURCE_BYTES", 100)
+        assert board_for_run(peer) == refused
+    # more frames than a board draws
+    run_dir = _copy(peer, tmp_path / "many-frames")
+    rows = _world(run_dir)
+    (run_dir / "world.ndjson").write_text("".join(
+        json.dumps({**rows[n % len(rows)], "tick": n}) + "\n"
+        for n in range(board_module.MAX_FRAMES + 1)))
+    assert board_for_run(run_dir) == refused

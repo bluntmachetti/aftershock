@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import fixture from '../../__fixtures__/recovery-evidence.json'
 import boardFixture from '../../__fixtures__/incident-board.json'
 import { RecoveryTab } from '../recovery/RecoveryTab'
@@ -126,6 +126,19 @@ describe('RecoveryTab', () => {
     fireEvent.change(within(panel).getByLabelText('Seat'), { target: { value: 'seat-b' } })
     expect(panel.textContent).toContain('visible-to-b')
     expect(api.views).toHaveBeenCalledWith('fx-peer-silent', 3)
+  })
+
+  it('says so when the server withheld text from a view', async () => {
+    render(<RecoveryTab runs={runs} initialRunId="fx-peer-silent" initialTick={3} />)
+    const panel = await screen.findByTestId('seat-view')
+    await waitFor(() => expect(panel.textContent).toContain('visible-to-a'))
+    expect(within(panel).queryByTestId('seat-view-withheld')).toBeNull()
+    cleanup()
+    vi.mocked(api.views).mockResolvedValue({ ...views, text_withheld: true })
+    render(<RecoveryTab runs={runs} initialRunId="fx-peer-silent" initialTick={3} />)
+    const note = await screen.findByTestId('seat-view-withheld')
+    expect(note.textContent).toMatch(/withheld by the server/)
+    expect(note.textContent).toMatch(/digest is of the recorded observation/)
   })
 
   it('says why a view is unavailable instead of guessing one', async () => {

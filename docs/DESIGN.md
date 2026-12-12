@@ -1064,16 +1064,34 @@ reconstructed from world state. The export's `verification` block carries the ve
 **What these routes will read and pass on.** `_validate_run_id` (every per-run HTTP route)
 answers 404 for a run directory that holds a link to outside the served root: the id check
 covers the directory, this covers the files read from inside it. The run list and the
-replay resolver do not make that check. The Recovery routes (`evidence`, `views`, `board`)
-additionally refuse a run whose files exceed `_RECOVERY_MAX_RUN_BYTES` (64 MiB; 422), and
-`evidence` and `board` are derived once per state of the run's files (a small in-memory
-store keyed by each file's name, size and modification time). The served evidence is
-`_public_evidence(export)`: what a failing seat reported is free text written at run time
-(an exception message can name local paths, an endpoint or model output), so it is replaced
-by a fixed marker wherever the export repeats it, the record pointer stays, and path- and
-URL-like text in any other string is replaced too. A scheduled silence is a fixed marker and
-is kept. `aftershock export-evidence` is not affected and stays complete. The observations
-served by `views` are not altered: they are shown beside their recorded digest.
+replay resolver do not make that check.
+
+The Recovery routes (`evidence`, `views`, `board`) are bounded in what they read, build and
+send. A run whose files exceed `_RECOVERY_MAX_RUN_BYTES` (16 MiB; a study run is about
+1.3 MB) is refused with 422, and so is a response that would exceed
+`_RECOVERY_MAX_RESPONSE_BYTES` (8 MiB; the largest from a study run is about 0.2 MB).
+`evidence` and `board` are derived once per state of the run's files and kept as encoded
+bytes in a small store (keyed by each file's name, size and modification time; at most 16
+entries and 32 MiB). The incident board has its own limits (`board.py`: 400 frames, 64
+nodes and 128 links a frame, 4 MiB in all, a 1 MiB fixture), because a frame repeats every
+entity and a small fixture could otherwise ask for a very large board; the order-release
+reader refuses from entity counts before it draws a frame. Past a limit the board is
+`available: false` ("the run is larger than an incident board draws"), never truncated.
+
+All three routes pass their response through the same withholding (`_withhold`). What a
+failing seat reported is free text written at run time (an exception message can name local
+paths, an endpoint or model output): it is read from the run's `ticks.ndjson` and replaced
+by a fixed marker wherever a response repeats it, whole or as the 160-character quotation
+other records carry. Path- and URL-like text (absolute or home-relative paths of any
+length, Windows drive paths, anything with a scheme) is replaced in every string and every
+key. Record pointers stay, so the text can be found in the run's own files, and a scheduled
+silence is a fixed marker and is kept. A run with no failing seat and no path in its records
+is served exactly as recorded (tested on every tick of a study run). `views` adds
+`text_withheld`: when true, the digest beside a view is of the recorded observation and not
+of the text displayed, and the page says so. This is pattern-based: it removes the kinds of
+text named here, not everything a run file could contain, so the observatory should serve
+only run directories its operator would be willing to show. `aftershock export-evidence`
+is not affected and stays complete.
 
 **UI.** Pure derivations live in `web/src/lib/recovery.ts` (owner lanes, scrubber markers,
 per-tick filters, metric formatting, controller labels, comparability). Runs are grouped by

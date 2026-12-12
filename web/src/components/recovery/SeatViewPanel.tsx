@@ -58,6 +58,13 @@ export function SeatViewPanel({ runId, seats, tick }: Props) {
             Recorded observation (role {recorded.role ?? '—'}, digest {recorded.digest?.slice(0, 12) ?? '—'}…).
             The text a model was sent is not served.
           </p>
+          {views?.text_withheld && (
+            <p className="text-[10px] text-eoc-secondary" data-testid="seat-view-withheld">
+              Some text in this view (a path, an address or a seat&apos;s error) was withheld by
+              the server; the digest is of the recorded observation, which is in the run&apos;s own
+              files.
+            </p>
+          )}
           <pre className="max-h-80 overflow-auto rounded bg-eoc-ground p-2 text-[10px] text-eoc-primary whitespace-pre-wrap">
             {JSON.stringify(recorded.observation, null, 2)}
           </pre>

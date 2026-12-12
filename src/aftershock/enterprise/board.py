@@ -19,7 +19,17 @@ import json
 from pathlib import Path
 from typing import Any
 
-from aftershock.board import BOARD_VERSION, MISSING_FILES, SCOPE, unavailable
+from aftershock.board import (
+    BOARD_VERSION,
+    MAX_NODES_PER_FRAME,
+    MAX_SOURCE_BYTES,
+    MISSING_FILES,
+    SCOPE,
+    TOO_LARGE,
+    BoardTooLarge,
+    FrameBudget,
+    unavailable,
+)
 from aftershock.enterprise import constants as C
 
 WORLD_FILE = "world.ndjson"
@@ -246,20 +256,41 @@ def _frame(tick: int, state: dict[str, Any], fixture: dict[str, Any]) -> dict[st
     return {"nodes": nodes, "links": links}
 
 
+def _most_nodes(state: dict[str, Any], fixture: dict[str, Any]) -> int:
+    """An upper bound on the nodes a frame of ``state`` would have, from lengths alone,
+    so an oversized world is refused before any of it is drawn."""
+    return (len(fixture.get("truth", {}).get("impaired_anchors", []))
+            + len(state["impaired_anchors"])
+            + 2 * len(state["routes"])          # the route and the anchor it depends on
+            + len(state["items"])
+            + len(state.get("findings") or {})
+            + 2)                                # the order queue and the released sink
+
+
 def board_frames(run_dir: Path) -> dict[str, Any]:
     """The board document for an order-release run: one frame per recorded tick."""
     run_dir = Path(run_dir)
     world_path, fixture_path = run_dir / WORLD_FILE, run_dir / FIXTURE_FILE
     if not world_path.is_file() or not fixture_path.is_file():
         return unavailable(MISSING_FILES)
+    # Every frame repeats every entity of the fixture, so the fixture is bounded before
+    # anything is built from it and each frame is admitted before it is kept.
+    if fixture_path.stat().st_size > MAX_SOURCE_BYTES:
+        raise BoardTooLarge(TOO_LARGE)
     fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
     frames: dict[str, Any] = {}
-    for line in world_path.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        row = json.loads(line)
-        tick = int(row["tick"])
-        frames[str(tick)] = _frame(tick, row["state"], fixture)
+    budget = FrameBudget()
+    with world_path.open(encoding="utf-8") as lines:
+        for line in lines:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            tick = int(row["tick"])
+            if _most_nodes(row["state"], fixture) > MAX_NODES_PER_FRAME:
+                raise BoardTooLarge(TOO_LARGE)
+            frame = _frame(tick, row["state"], fixture)
+            budget.admit(frame)
+            frames[str(tick)] = frame
     if not frames:
         return unavailable(MISSING_FILES)
     return {

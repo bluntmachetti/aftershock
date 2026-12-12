@@ -697,6 +697,9 @@ export interface ViewsResponse {
   reason?: string
   ticks_recorded?: number[]
   omitted?: string[]
+  /** True when the server replaced path-, URL- or error text in a served view:
+   *  the digest shown is then of the recorded observation, not of what is displayed. */
+  text_withheld?: boolean
   ticks: Record<string, Record<string, SeatView>>
 }
 

@@ -30,6 +30,44 @@ BOARDS: dict[str, str] = {"enterprise": "aftershock.enterprise.board:board_frame
 
 NO_BOARD = "this domain does not supply an incident board"
 MISSING_FILES = "the run does not have the recorded files the incident board needs"
+TOO_LARGE = "the run is larger than an incident board draws"
+
+# A board is a picture of one small incident (the recorded studies draw 40 frames of
+# about a dozen nodes, some 200 kB in all). A frame repeats every node, so the document
+# grows with entities x ticks: without these limits a few kilobytes of fixture could
+# ask for megabytes of board. Past any of them the board is unavailable, not truncated.
+MAX_FRAMES = 400
+MAX_NODES_PER_FRAME = 64
+MAX_LINKS_PER_FRAME = 128
+MAX_BOARD_BYTES = 4 * 1024 * 1024
+# Largest file a board reader should take its entities from.
+MAX_SOURCE_BYTES = 1024 * 1024
+
+
+class BoardTooLarge(ValueError):
+    """The run asks for more board than the limits allow."""
+
+
+class FrameBudget:
+    """Counts what a board has drawn so far; ``admit`` raises past a limit.
+
+    A domain's reader passes every frame through it before keeping the frame, so the
+    document is never built beyond the limits.
+    """
+
+    def __init__(self) -> None:
+        self.frames = 0
+        self.bytes = 0
+
+    def admit(self, frame: dict[str, Any]) -> None:
+        self.frames += 1
+        if (self.frames > MAX_FRAMES
+                or len(frame.get("nodes", ())) > MAX_NODES_PER_FRAME
+                or len(frame.get("links", ())) > MAX_LINKS_PER_FRAME):
+            raise BoardTooLarge(TOO_LARGE)
+        self.bytes += len(json.dumps(frame, separators=(",", ":")))
+        if self.bytes > MAX_BOARD_BYTES:
+            raise BoardTooLarge(TOO_LARGE)
 
 
 def unavailable(reason: str) -> dict[str, Any]:
@@ -50,7 +88,8 @@ def board_for_run(run_dir: Path | str) -> dict[str, Any]:
     """The incident board document for ``run_dir``. Reads only; writes nothing.
 
     Raises only if ``run.json`` itself cannot be read. A domain without a board,
-    or a run missing the files the board needs, gives ``available: false``.
+    a run missing the files the board needs, or a run larger than a board draws
+    (see ``FrameBudget``) gives ``available: false``.
     """
     run_dir = Path(run_dir)
     manifest = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
@@ -60,10 +99,15 @@ def board_for_run(run_dir: Path | str) -> dict[str, Any]:
     if target is None:
         return unavailable(NO_BOARD)
     module_name, function_name = target.split(":")
-    return getattr(importlib.import_module(module_name), function_name)(run_dir)
+    try:
+        return getattr(importlib.import_module(module_name), function_name)(run_dir)
+    except BoardTooLarge:
+        return unavailable(TOO_LARGE)
 
 
 __all__ = [
-    "BOARDS", "BOARD_VERSION", "MISSING_FILES", "NODE_KINDS", "NO_BOARD", "SCOPE", "TONES",
-    "board_for_run", "run_domain_id", "unavailable",
+    "BOARDS", "BOARD_VERSION", "MAX_BOARD_BYTES", "MAX_FRAMES", "MAX_LINKS_PER_FRAME",
+    "MAX_NODES_PER_FRAME", "MAX_SOURCE_BYTES", "MISSING_FILES", "NODE_KINDS", "NO_BOARD",
+    "SCOPE", "TONES", "TOO_LARGE", "BoardTooLarge", "FrameBudget", "board_for_run",
+    "run_domain_id", "unavailable",
 ]

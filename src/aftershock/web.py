@@ -49,7 +49,7 @@ from fastapi import (
 )
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -490,17 +490,25 @@ _NO_OBSERVATIONS = "this run was not recorded with observations"
 # --- Recovery routes: how much they read, and what text they pass on -----------------------
 
 # Most bytes of regular files directly inside a run directory that the Recovery routes
-# will read for one request. The largest run of the recorded studies is under 1 MiB.
-_RECOVERY_MAX_RUN_BYTES = 64 * 1024 * 1024
-# Documents derived from a run's files (evidence export, incident board) kept in memory.
+# will read for one request. A run of the recorded studies is about 1.3 MB.
+_RECOVERY_MAX_RUN_BYTES = 16 * 1024 * 1024
+# Most bytes one Recovery response may be. The largest from a recorded study run is the
+# incident board, about 0.2 MB.
+_RECOVERY_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+# Responses derived from a run's files (evidence export, incident board, the seat errors
+# to withhold) kept in memory, as encoded bytes.
 _RECOVERY_CACHE_ENTRIES = 16
+# ... and the most bytes of them, whatever their number.
+_RECOVERY_CACHE_BYTES = 32 * 1024 * 1024
 _RUN_TOO_LARGE = "not a readable run: its files exceed the size the Recovery view reads"
+_RESPONSE_TOO_LARGE = "not a readable run: the document derived from it is too large to serve"
 _WITHHELD_ERROR = "[error text withheld from the web view; it is in the run's own files]"
 _WITHHELD_PATH = "[path withheld]"
-# URLs, absolute or home-relative paths of two or more segments, Windows drive paths.
+# URLs, absolute or home-relative paths (one segment is enough), Windows drive paths.
+# A slash that follows a word character ("orders/tick", "3/4") is not a path.
 _PATH_OR_URL_RE = re.compile(
     r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>)\]}]+"
-    r"|(?<![\w./~-])~?/(?:[^\s/'\":,;<>)\]}]+/)+[^\s/'\":,;<>)\]}]*"
+    r"|(?<![\w./~-])~?/[^\s/'\":,;<>)\]}]+(?:/[^\s/'\":,;<>)\]}]*)*"
     r"|\b[A-Za-z]:\\[^\s'\"<>)\]}]+"
 )
 # How much of a seat's error text other records quote (see validity.py).
@@ -532,11 +540,22 @@ def _run_files_stamp(run_dir: Path) -> tuple[tuple[str, int, int], ...]:
 
 
 class _DocumentCache:
-    """A small most-recently-used store of documents derived from a run's files."""
+    """A small most-recently-used store of what was derived from a run's files,
+    bounded both in entries and in the bytes it holds."""
 
-    def __init__(self, entries: int = _RECOVERY_CACHE_ENTRIES) -> None:
+    def __init__(self, entries: int = _RECOVERY_CACHE_ENTRIES,
+                 max_bytes: int = _RECOVERY_CACHE_BYTES) -> None:
         self._entries = entries
+        self._max_bytes = max_bytes
         self._items: OrderedDict[Any, Any] = OrderedDict()
+
+    @staticmethod
+    def _size(value: Any) -> int:
+        if isinstance(value, bytes | str):
+            return len(value)
+        if isinstance(value, tuple | list):
+            return sum(_DocumentCache._size(item) for item in value)
+        return 1
 
     def get(self, key: Any) -> Any | None:
         if key not in self._items:
@@ -547,7 +566,10 @@ class _DocumentCache:
     def put(self, key: Any, value: Any) -> None:
         self._items[key] = value
         self._items.move_to_end(key)
-        while len(self._items) > self._entries:
+        while self._items and (
+            len(self._items) > self._entries
+            or sum(self._size(item) for item in self._items.values()) > self._max_bytes
+        ):
             self._items.popitem(last=False)
 
     def __len__(self) -> int:
@@ -555,17 +577,57 @@ class _DocumentCache:
 
 
 def _withhold(value: Any, errors: tuple[str, ...] = ()) -> Any:
-    """A copy of ``value`` safe to serve: in every string, each text in ``errors`` and
-    every path- or URL-like run of characters is replaced by a fixed marker."""
+    """A copy of ``value`` safe to serve: in every string, and every key, each text in
+    ``errors`` and every path- or URL-like run of characters is replaced by a fixed
+    marker. Applied to every Recovery response."""
     if isinstance(value, str):
         for error in errors:
             value = value.replace(error, _WITHHELD_ERROR)
         return _PATH_OR_URL_RE.sub(_WITHHELD_PATH, value)
     if isinstance(value, dict):
-        return {key: _withhold(item, errors) for key, item in value.items()}
+        return {_withhold(key, errors) if isinstance(key, str) else key: _withhold(item, errors)
+                for key, item in value.items()}
     if isinstance(value, list):
         return [_withhold(item, errors) for item in value]
     return value
+
+
+def _error_texts(texts: Any) -> tuple[str, ...]:
+    """The texts to withhold for a set of seat errors: each whole, and the prefix other
+    records quote. Longest first, so a quoted prefix never leaves the rest behind."""
+    wanted: set[str] = set()
+    for text in texts:
+        if isinstance(text, str) and text:
+            wanted.add(text)
+            wanted.add(text[:_QUOTED_ERROR_CHARS])
+    return tuple(sorted(wanted, key=lambda e: (-len(e), e)))
+
+
+def _seat_error_texts(run_dir: Path) -> tuple[str, ...]:
+    """What failing seats reported in this run, read from ``ticks.ndjson``.
+
+    Every response error that is not a scheduled silence. A run without the file, or
+    with lines that do not parse, simply has none to withhold here: the routes that
+    need the file report that themselves.
+    """
+    from aftershock.interventions import is_scheduled_silence
+
+    path = run_dir / "ticks.ndjson"
+    if not path.is_file():
+        return ()
+    found: set[str] = set()
+    with path.open(encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            responses = row.get("responses") if isinstance(row, dict) else None
+            for response in responses if isinstance(responses, list) else []:
+                error = response.get("error") if isinstance(response, dict) else None
+                if isinstance(error, str) and error and not is_scheduled_silence(error):
+                    found.add(error)
+    return _error_texts(found)
 
 
 def _public_evidence(export: dict[str, Any]) -> dict[str, Any]:
@@ -578,14 +640,18 @@ def _public_evidence(export: dict[str, Any]) -> dict[str, Any]:
     files. A scheduled silence is a fixed marker and is kept. Every other string
     has path- and URL-like text replaced.
     """
-    errors: set[str] = set()
-    for entry in export.get("agent_errors") or []:
-        text = entry.get("error") or ""
-        if text and not entry.get("scheduled_silence"):
-            errors.add(text)
-            errors.add(text[:_QUOTED_ERROR_CHARS])
-    # Longest first, so a quoted prefix never leaves the rest of the text behind.
-    return _withhold(export, tuple(sorted(errors, key=lambda e: (-len(e), e))))
+    return _withhold(export, _error_texts(
+        entry.get("error") for entry in export.get("agent_errors") or []
+        if not entry.get("scheduled_silence")))
+
+
+def _encode_response(document: Any) -> bytes:
+    """``document`` as the JSON bytes of a response; HTTPException(422) if too large."""
+    body = json.dumps(document, ensure_ascii=False, allow_nan=False,
+                      separators=(",", ":")).encode("utf-8")
+    if len(body) > _RECOVERY_MAX_RESPONSE_BYTES:
+        raise HTTPException(status_code=422, detail=_RESPONSE_TOO_LARGE)
+    return body
 
 
 def _read_views(run_dir: Path, tick: int | None) -> dict[str, Any]:
@@ -1370,7 +1436,8 @@ def create_app(
                         await run_task
 
     app = FastAPI(title="Aftershock Observatory", lifespan=_lifespan)
-    # Evidence exports and incident boards, keyed by the run's files as they are now.
+    # Encoded evidence exports and incident boards, and the seat errors to withhold,
+    # keyed by the run's files as they are now.
     recovery_documents = _DocumentCache()
 
     app.add_middleware(
@@ -1601,7 +1668,7 @@ def create_app(
     # ------------------------------------------------------------------
 
     @app.get("/api/runs/{run_id}/evidence")
-    async def run_evidence(run_id: str) -> JSONResponse:
+    async def run_evidence(run_id: str) -> Response:
         from aftershock.evidence import export_run
 
         run_dir = _validate_run_id(run_id, runs_root)
@@ -1613,21 +1680,23 @@ def create_app(
         key = ("evidence", str(run_dir), _run_files_stamp(run_dir))
         cached = recovery_documents.get(key)
         if cached is not None:
-            return JSONResponse(cached)
+            return Response(content=cached, media_type="application/json")
 
-        def derive() -> dict[str, Any]:
-            return _public_evidence(export_run(run_dir, include_index=False))
+        def derive() -> bytes:
+            return _encode_response(_public_evidence(export_run(run_dir, include_index=False)))
 
         try:
-            export = await run_in_threadpool(derive)
+            body = await run_in_threadpool(derive)
+        except HTTPException:
+            raise
         except Exception:  # noqa: BLE001 — never leak paths or internals
             logger.exception("evidence export failed for %s", run_id)
             raise HTTPException(
                 status_code=422,
                 detail="not a readable run: evidence could not be derived from its files",
             ) from None
-        recovery_documents.put(key, export)
-        return JSONResponse(export)
+        recovery_documents.put(key, body)
+        return Response(content=body, media_type="application/json")
 
     # ------------------------------------------------------------------
     # GET /api/runs/{run_id}/views  (Recovery view: what each seat was shown)
@@ -1636,23 +1705,41 @@ def create_app(
     @app.get("/api/runs/{run_id}/views")
     async def run_views(
         run_id: str, tick: int | None = Query(default=None, ge=0, le=1_000_000),
-    ) -> JSONResponse:
+    ) -> Response:
         run_dir = _validate_run_id(run_id, runs_root)
-        _run_files_stamp(run_dir)  # refuses a run too large to read for one request
+        # Refuses a run too large to read for one request.
+        errors_key = ("seat-errors", str(run_dir), _run_files_stamp(run_dir))
+
+        def derive() -> bytes:
+            # The same withholding as the evidence route: a seat's error text does not
+            # reach the page through a view that happens to repeat it.
+            errors = recovery_documents.get(errors_key)
+            if errors is None:
+                errors = _seat_error_texts(run_dir)
+                recovery_documents.put(errors_key, errors)
+            views = _read_views(run_dir, tick)
+            served = _withhold(views, errors)
+            # The digest beside a view is of the recorded observation; say so when
+            # the served one is not it.
+            served["text_withheld"] = served != views
+            return _encode_response(served)
+
         try:
-            views = await run_in_threadpool(_read_views, run_dir, tick)
+            body = await run_in_threadpool(derive)
+        except HTTPException:
+            raise
         except Exception:  # noqa: BLE001 — never leak paths or internals
             raise HTTPException(
                 status_code=422, detail="observations.ndjson is not readable",
             ) from None
-        return JSONResponse(views)
+        return Response(content=body, media_type="application/json")
 
     # ------------------------------------------------------------------
     # GET /api/runs/{run_id}/board  (Recovery view: incident board, simulator truth)
     # ------------------------------------------------------------------
 
     @app.get("/api/runs/{run_id}/board")
-    async def run_board(run_id: str) -> JSONResponse:
+    async def run_board(run_id: str) -> Response:
         from aftershock.board import board_for_run
 
         run_dir = _validate_run_id(run_id, runs_root)
@@ -1661,21 +1748,24 @@ def create_app(
         key = ("board", str(run_dir), _run_files_stamp(run_dir))
         cached = recovery_documents.get(key)
         if cached is not None:
-            return JSONResponse(cached)
+            return Response(content=cached, media_type="application/json")
 
-        def derive() -> dict[str, Any]:
-            return _withhold(board_for_run(run_dir))
+        def derive() -> bytes:
+            return _encode_response(
+                _withhold(board_for_run(run_dir), _seat_error_texts(run_dir)))
 
         try:
-            board = await run_in_threadpool(derive)
+            body = await run_in_threadpool(derive)
+        except HTTPException:
+            raise
         except Exception:  # noqa: BLE001 — never leak paths or internals
             logger.exception("incident board failed for %s", run_id)
             raise HTTPException(
                 status_code=422,
                 detail="not a readable run: the incident board could not be read from its files",
             ) from None
-        recovery_documents.put(key, board)
-        return JSONResponse(board)
+        recovery_documents.put(key, body)
+        return Response(content=body, media_type="application/json")
 
     # ------------------------------------------------------------------
     # GET /api/bench
