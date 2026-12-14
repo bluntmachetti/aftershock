@@ -44,6 +44,10 @@ describe('order replay helpers', () => {
     expect(opened[0].reason).toMatch(/dependency check is in progress/)
     expect(opened[1].text).toMatch(/although the check found it unsafe/)
     expect(routeStatus(runs.recorded, 3, 'secondary')).toEqual({ text: 'Open but unsafe', tone: 'bad' })
+    // Its approval of the main route was withdrawn at step 14, before the route ever opened.
+    expect(feed(runs.recorded, 14).map((l) => l.text)).toContain(
+      'Incident command withdraws approval of the main route, which is still down.')
+    expect(lastActions(runs.recorded, 14).incident_command).toBe('Withdrew approval of the main route')
     expect(feed(runs.recorded, 39).some((l) => /approves the main route, which is still down/.test(l.text))).toBe(true)
   })
 

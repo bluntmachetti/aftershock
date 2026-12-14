@@ -17,7 +17,7 @@ export interface PastRun { key: string; text: string; outcome: OrderOutcome; rep
  * the next step. The simulation is deterministic, so everything already on screen is
  * unchanged and playback carries on from where it was.
  */
-export function useOrderPlayback() {
+export function useOrderPlayback(active = true) {
   const [settings, setSettings] = useState<OrderSettings>(DEFAULT_SETTINGS)
   const [replay, setReplay] = useState<OrderReplay | null>(null)
   const [step, setStep] = useState(-1)
@@ -60,7 +60,7 @@ export function useOrderPlayback() {
   }, [show])
 
   const launch = useCallback((s: OrderSettings) =>
-    load(() => api.orderRun(s), 0, 'The incident could not be started. Check that the server is running, then try again.'),
+    load(() => api.orderRun(s), 0, 'The incident could not be started. The server may be busy or stopped. Try again in a moment.'),
   [load])
 
   const openRecorded = useCallback((id: string) =>
@@ -85,12 +85,19 @@ export function useOrderPlayback() {
     setSettings((s) => ({ ...s, ...patch, silent: null, from_step: null }))
   }, [])
 
+  const resume = useCallback((on: boolean) => {
+    setError(null)
+    setPlaying(on)
+  }, [])
+
   const goTo = useCallback((to: number) => {
+    setError(null)
     setPlaying(false)
     setStep(Math.max(0, Math.min(to, reached)))
   }, [reached])
 
   const skip = useCallback(() => {
+    setError(null)
     setPlaying(false)
     setStep(last)
     setReached(last)
@@ -103,8 +110,9 @@ export function useOrderPlayback() {
     show(run.replay, run.replay.horizon - 1, run.replay.horizon - 1, false)
   }, [show])
 
+  // Playback waits while another tab is on screen, and carries on when this one is back.
   useEffect(() => {
-    if (!playing) return
+    if (!playing || !active) return
     if (step >= last) {
       setPlaying(false)
       return
@@ -114,7 +122,7 @@ export function useOrderPlayback() {
       setReached((r) => Math.max(r, step + 1))
     }, fast ? FAST_STEP_MS : STEP_MS)
     return () => clearTimeout(timer)
-  }, [playing, step, last, fast])
+  }, [playing, active, step, last, fast])
 
   // A finished incident joins the list of runs once.
   useEffect(() => {
@@ -129,6 +137,6 @@ export function useOrderPlayback() {
 
   return {
     settings, replay, step, reached, last, playing, fast, loading, error, history, done,
-    launch, openRecorded, silence, choose, goTo, skip, reopen, setPlaying, setFast,
+    launch, openRecorded, silence, choose, goTo, skip, reopen, resume, setFast,
   }
 }

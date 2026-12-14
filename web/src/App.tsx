@@ -54,6 +54,8 @@ export default function App() {
   const [tab, setTab] = useState<TabId>(() =>
     isOrdersLink(window.location.search) ? 'orders' : 'map',
   )
+  const ordersOpened = useRef(false)
+  if (tab === 'orders') ordersOpened.current = true
   const [timeline, dispatch] = useReducer(timelineReducer, initialTimelineState)
   const [runs, setRuns] = useState<RunSummary[]>([])
   // Map and Compare draw the town map; runs of other domains go to Recovery only.
@@ -370,7 +372,12 @@ export default function App() {
             onStateChange={setRecoveryState}
           />
         )}
-        {tab === 'orders' && <OrderConsole />}
+        {/* Kept once opened, so an incident and the list of runs survive a look at another tab. */}
+        {(tab === 'orders' || ordersOpened.current) && (
+          <div className="h-full" hidden={tab !== 'orders'}>
+            <OrderConsole active={tab === 'orders'} />
+          </div>
+        )}
       </main>
 
       {/* Provenance deep-dive — floats over the app as a right-anchored sheet.

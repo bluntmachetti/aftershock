@@ -131,6 +131,8 @@ _AMBIENT_KEEP = 60  # >= _MAX_LIVE_RUNS_LISTED so rotation never starves the lis
 # Order recovery console: replays held in memory (about 26 kB each).
 _ORDER_CACHE_ENTRIES = 512
 _ORDER_CACHE_BYTES = 16 * 1024 * 1024
+# Requests that may wait for the one computation at a time; the next is refused (503).
+_ORDER_MAX_WAITING = 8
 # Scenario tick budget (default + under-budget floor) comes from the shared
 # town.scenario.scenario_tick_budget helper so the CLI and the live API agree.
 _VALID_INJECT_KINDS = frozenset({"fire", "aftershock", "road_block"})
@@ -1532,6 +1534,7 @@ def create_app(
     recovery_documents = _DocumentCache()
     order_documents = _DocumentCache(_ORDER_CACHE_ENTRIES, _ORDER_CACHE_BYTES)
     order_lock = asyncio.Lock()
+    order_waiting = 0
 
     app.add_middleware(
         CORSMiddleware,
@@ -1874,8 +1877,15 @@ def create_app(
     # nothing kept on disk. One is computed at a time, and replays are cached.
 
     async def _order_document(key: Any, derive: Callable[[], Any]) -> Response:
+        nonlocal order_waiting
         body = order_documents.get(key)
-        if body is None:
+        if body is not None:
+            return Response(content=body, media_type="application/json")
+        if order_waiting >= _ORDER_MAX_WAITING:
+            raise HTTPException(status_code=503, detail="busy; try again shortly",
+                                headers={"Retry-After": "2"})
+        order_waiting += 1
+        try:
             async with order_lock:
                 body = order_documents.get(key)
                 if body is None:
@@ -1887,6 +1897,8 @@ def create_app(
                             status_code=500, detail="the incident could not be replayed",
                         ) from None
                     order_documents.put(key, body)
+        finally:
+            order_waiting -= 1
         return Response(content=body, media_type="application/json")
 
     @app.get("/api/orders/run")
@@ -1908,7 +1920,11 @@ def create_app(
 
     @app.get("/api/orders/recorded")
     async def order_recorded_list() -> Response:
-        return await _order_document("recorded", lambda: recorded_list(order_pilot_root))
+        # Keyed by the runs that are there, so a run added later is listed.
+        present = tuple(i for i, d in RECORDED.items()
+                        if (order_pilot_root / d / "run.json").is_file())
+        return await _order_document(
+            ("list", present), lambda: recorded_list(order_pilot_root))
 
     @app.get("/api/orders/recorded/{replay_id}")
     async def order_recorded(replay_id: str) -> Response:

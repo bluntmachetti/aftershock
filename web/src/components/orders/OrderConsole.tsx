@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { OrderOutcome, OrderRecordedEntry, OrderSettings } from '../../types'
 import { api } from '../../lib/api'
@@ -23,7 +23,7 @@ const MARKS: Record<Mark, { d: string; ink: string }> = {
   plain: { d: 'M-1 0H1', ink: C.ink },
 }
 const focus = 'focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-offset-2'
-const button = `min-h-[44px] rounded-[5px] border cursor-pointer disabled:cursor-default disabled:opacity-50 ${focus}`
+const button = `min-h-[44px] rounded-[5px] border cursor-pointer aria-disabled:cursor-default aria-disabled:opacity-50 ${focus}`
 const quiet = { color: C.ink, background: C.panel, borderColor: C.line, outlineColor: C.good }
 const panel = { background: C.panel }
 const heading = 'm-0 text-[17px] leading-[1.3] font-semibold'
@@ -68,8 +68,12 @@ function resultLine(o: OrderOutcome): string {
   return `${o.on_time} of ${o.counted} on time${rest ? `, ${rest}` : ''}${o.unsafe ? '' : ', none unsafe'}`
 }
 
-export function OrderConsole() {
-  const p = useOrderPlayback()
+/** `active` is false while another tab is on screen: the incident is kept, paused. */
+export function OrderConsole({ active = true }: { active?: boolean }) {
+  const p = useOrderPlayback(active)
+  // Buttons that cannot be used now stay focusable (aria-disabled), so pressing one never
+  // drops a keyboard user back to the top of the page.
+  const mainButton = useRef<HTMLButtonElement>(null)
   const { settings, replay, step, done, loading, playing } = p
   const [recorded, setRecorded] = useState<OrderRecordedEntry[]>([])
   useEffect(() => {
@@ -106,9 +110,11 @@ export function OrderConsole() {
         ? { text: 'Replay with a backup', to: { ...settings, backup: true } }
         : null
   const mainLabel = loading ? 'Loading' : !replay ? 'Start incident' : done ? 'Run again' : playing ? 'Pause' : 'Resume'
+  const noSkip = !replay || done || loading
   const onMain = () => {
+    if (loading) return
     if (!replay) void p.launch(settings)
-    else if (!done) p.setPlaying(!playing)
+    else if (!done) p.resume(!playing)
     else if (replay.id) void p.openRecorded(replay.id)
     else void p.launch(replay.settings)
   }
@@ -165,11 +171,11 @@ export function OrderConsole() {
         <section aria-label="Incident" className="order-1 md:order-none flex-[999_1_620px] min-w-0 rounded-md p-4 flex flex-col gap-3" style={panel}>
           <div className="flex flex-wrap gap-2.5 items-center">
             <button
-              type="button" onClick={onMain} disabled={loading}
+              type="button" ref={mainButton} onClick={onMain} aria-disabled={loading}
               className={`${button} min-w-[138px] px-[18px] text-base font-semibold`}
               style={hint ? { ...quiet, borderColor: C.action } : { color: C.panel, background: C.action, borderColor: C.action, outlineColor: C.good }}
             >{mainLabel}</button>
-            <button type="button" onClick={p.skip} disabled={!replay || done || loading} className={`${button} px-3.5 text-[15px] font-medium`} style={quiet}>Skip to end</button>
+            <button type="button" onClick={() => { if (!noSkip) p.skip() }} aria-disabled={noSkip} className={`${button} px-3.5 text-[15px] font-medium`} style={quiet}>Skip to end</button>
             <button type="button" onClick={() => p.setFast(!p.fast)} className={`${button} px-3.5 text-[15px] font-medium`} style={quiet}>{p.fast ? 'Speed: fast' : 'Speed: normal'}</button>
             <label className="flex-[1_1_220px] flex items-center gap-3 min-h-[44px]">
               <span className="flex-none w-[158px] text-[15px] font-semibold" data-testid="step">
@@ -183,8 +189,9 @@ export function OrderConsole() {
             </label>
           </div>
           {p.error && <p role="alert" className="m-0 text-[15px] font-semibold" style={{ color: C.bad }}>{p.error}</p>}
-          {replay && result && (
-            <div role="status" className="flex flex-wrap gap-x-5 gap-y-2.5 items-center justify-between px-3.5 py-3 rounded-[5px]" style={{ background: C.ink, color: C.panel }}>
+          {/* Always present, so that a screen reader announces the result when it arrives. */}
+          <div role="status" className="empty:hidden">{replay && result && (
+            <div className="flex flex-wrap gap-x-5 gap-y-2.5 items-center justify-between px-3.5 py-3 rounded-[5px]" style={{ background: C.ink, color: C.panel }}>
               <span className="text-lg leading-[1.35] font-semibold">
                 {result.head}
                 <span className="block text-[15px] font-normal">{result.rest}</span>
@@ -196,12 +203,15 @@ export function OrderConsole() {
               </span>
               {(hint || model) && (
                 <button
-                  type="button" onClick={() => void p.launch(hint ? hint.to : replay.settings)}
+                  type="button" onClick={() => {
+                    mainButton.current?.focus() // this button goes away with the result
+                    void p.launch(hint ? hint.to : replay.settings)
+                  }}
                   className={`${button} px-4 text-[15px] font-semibold border-0`} style={{ ...quiet, outlineColor: C.late }}
                 >{hint ? hint.text : 'Replay with scripted agents'}</button>
               )}
             </div>
-          )}
+          )}</div>
           <OrderFlow replay={replay} step={step} />
           <div className="border-t pt-3 flex flex-wrap gap-x-4 gap-y-2 items-center" style={{ borderColor: C.hair }}>
             <span className="text-[15px] font-semibold">Main route repair</span>
@@ -238,9 +248,9 @@ export function OrderConsole() {
                     </span>
                     {!model && (
                       <button
-                        type="button" disabled={!canSilence} onClick={() => p.silence(seat.id)}
+                        type="button" aria-disabled={!canSilence} onClick={() => { if (canSilence) p.silence(seat.id) }}
                         aria-label={off ? `Silenced: ${seat.name}` : `Silence ${seat.name}`}
-                        className={`${button} mt-auto text-sm font-semibold disabled:opacity-100`}
+                        className={`${button} mt-auto text-sm font-semibold aria-disabled:opacity-100`}
                         style={{ background: 'transparent', outlineColor: C.good, color: canSilence ? C.bad : C.muted, borderColor: canSilence ? C.bad : C.edge }}
                       >{off ? 'Silenced' : 'Silence'}</button>
                     )}

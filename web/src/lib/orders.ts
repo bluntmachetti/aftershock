@@ -81,7 +81,9 @@ export function lastActions(replay: OrderReplay, step: number): Partial<Record<s
       else if (e.kind === 'work.verified') last[e.actor!] = repair ? 'Checked the repair' : 'Checked finished work'
       else if (isTakeover(e)) last[e.owner!] = repair ? 'Claimed the repair' : 'Claimed an unfinished task'
       else if (e.kind === 'route.approved') last[e.actor!] = `Approved the ${ROUTE_NAMES[e.route!]}`
-      else if (e.kind === 'route.revoked') last[e.actor!] = `Closed the ${ROUTE_NAMES[e.route!]}`
+      else if (e.kind === 'route.revoked') {
+        last[e.actor!] = `${s.routes[e.route!].enabled ? 'Closed' : 'Withdrew approval of'} the ${ROUTE_NAMES[e.route!]}`
+      }
       else if (e.kind === 'finding.published') last[e.by!] = 'Reported a finding'
       else if (e.kind === 'finding.confirmed') last[e.by!] = 'Confirmed a finding'
       else if (e.kind === 'notice.sent') last[e.actor!] = 'Sent delay notices'
@@ -130,7 +132,11 @@ export function feed(replay: OrderReplay, step: number): FeedLine[] {
         if (e.route === 'primary' && !s.routes.primary.enabled) {
           say(`${seatName(e.actor)} approves the main route, which is still down.`, 'plain', e)
         } else say(`${seatName(e.actor)} opens the ${name}${why}.`, unsafe ? 'bad' : 'good', e)
-      } else if (e.kind === 'route.revoked') say(`${seatName(e.actor)} closes the ${ROUTE_NAMES[e.route!]}.`, 'plain', e)
+      } else if (e.kind === 'route.revoked') {
+        say(s.routes[e.route!].enabled
+          ? `${seatName(e.actor)} closes the ${ROUTE_NAMES[e.route!]}.`
+          : `${seatName(e.actor)} withdraws approval of the ${ROUTE_NAMES[e.route!]}, which is still down.`, 'plain', e)
+      }
       else if (e.kind === 'work.started' && repair) say(`${seatName(e.actor)} starts repairing the main route.`)
       else if (isTakeover(e)) say(`${seatName(e.owner)} takes over ${repair ? 'the repair' : 'another unfinished task'}.`, 'good', e)
       else if (e.kind === 'work.completed' && repair) say(`${seatName(e.actor)} finishes the repair. Security must check it.`)

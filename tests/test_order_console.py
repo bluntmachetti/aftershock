@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
+import threading
 from collections import Counter
 from itertools import product
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -177,3 +180,45 @@ def test_no_model_is_needed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(order_console, "run_domain", spy)
     simulate(Settings())
     assert seen["controller"] == "reference" and "provider" not in seen
+
+
+def test_requests_beyond_the_waiting_limit_are_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    release = threading.Event()
+    real = simulate(Settings())
+
+    def slow(_settings: Settings) -> dict:
+        release.wait(20)
+        return real
+
+    monkeypatch.setattr("aftershock.web.simulate", slow)
+
+    async def scenario() -> None:
+        app = create_app(tmp_path / "runs", order_pilot_root=PILOT)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            def ask(step: int) -> asyncio.Task:
+                return asyncio.create_task(
+                    http.get(f"/api/orders/run?silent=platform&from_step={step}"))
+
+            held = [ask(step) for step in range(1, 9)]
+            try:
+                await asyncio.sleep(0.2)
+                refused = await ask(20)
+                assert refused.status_code == 503 and refused.headers["retry-after"] == "2"
+            finally:
+                release.set()
+            assert {r.status_code for r in await asyncio.gather(*held)} == {200}
+            assert (await ask(21)).status_code == 200  # the places are given back
+
+    asyncio.run(scenario())
+
+
+def test_a_recorded_run_added_later_is_listed(tmp_path: Path) -> None:
+    root = tmp_path / "pilot"
+    late = TestClient(create_app(tmp_path / "runs", order_pilot_root=root))
+    assert late.get("/api/orders/recorded").json() == []
+    relative = RECORDED["qwen3.5-plus-backup"]
+    shutil.copytree(PILOT / relative, root / relative)
+    assert [e["id"] for e in late.get("/api/orders/recorded").json()] == ["qwen3.5-plus-backup"]

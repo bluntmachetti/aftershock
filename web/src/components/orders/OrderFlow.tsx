@@ -60,16 +60,25 @@ export function placeOrders(replay: OrderReplay, step: number): Dot[] {
   })
 }
 
+const statusOf = (replay: OrderReplay | null, step: number, route: OrderRoute) => replay
+  ? routeStatus(replay, step, route)
+  : { text: route === 'primary' ? 'Down' : 'Closed, not approved', tone: 'shut' as const }
+
 export function OrderFlow({ replay, step }: { replay: OrderReplay | null; step: number }) {
   const n = replay ? tally(replay, step) : null
   const done = !!replay && step === replay.horizon - 1
   const held = !!replay && heldBy(replay, step).size > 0
   return (
     <div className="overflow-x-auto" tabIndex={0} role="group" aria-label="Order flow">
+      <p className="sr-only" data-testid="flow-text">
+        {ROUTES.map((r) => `${ROUTE_TITLE[r]}: ${statusOf(replay, step, r).text}. `)}
+        {`${done ? 'Never released' : 'Waiting'} ${n?.waiting ?? 0}${n?.overdue ? `, ${n.overdue} past deadline` : ''}, `}
+        {`on time ${n?.on_time ?? 0}, late ${n?.late ?? 0}, unsafe ${n?.unsafe ?? 0}.`}
+        {held && ' One tampered order held back.'}
+      </p>
       <svg
         viewBox="0 0 784 332"
-        role="img"
-        aria-label="Orders move from the waiting list, through an open release route, to on time, late or unsafe. The event list describes each change."
+        aria-hidden="true"
         className="block w-full h-auto"
         style={{ minWidth: 640, fontFamily: 'inherit' }}
       >
@@ -81,9 +90,7 @@ export function OrderFlow({ replay, step }: { replay: OrderReplay | null; step: 
         <path d="M214 66V274" stroke={C.line} strokeWidth={1.5} />
         {ROUTES.map((route) => {
           const y = ROUTE_Y[route]
-          const status = replay
-            ? routeStatus(replay, step, route)
-            : { text: route === 'primary' ? 'Down' : 'Closed, not approved', tone: 'shut' as const }
+          const status = statusOf(replay, step, route)
           const t = TONE[status.tone]
           return (
             <g key={route} data-testid={`route-${route}`}>

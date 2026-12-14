@@ -1756,8 +1756,8 @@ One order-release incident, launched and played step by step. `?view=orders` ope
   simulation is deterministic, so the steps already shown do not change (tested).
 - **API, all ungated reads:** `GET /api/orders/run?repair=&backup=&playbook=&silent=&from_step=`,
   `GET /api/orders/recorded`, `GET /api/orders/recorded/{id}`. The settings span 3,288 incidents of
-  about 0.15 s each. One is computed at a time, replays are cached within 16 MiB, no model is called
-  and nothing is stored.
+  about 0.15 s each. One is computed at a time, at most 8 requests are held for it and the next gets 503
+  with `Retry-After`, replays are cached within 16 MiB, no model is called and nothing is stored.
 - **Labels.** A recorded model run names its model and the seats it played, cannot be silenced, and
   shows the model's stated reasons. Scripted agents never show a reason.
 

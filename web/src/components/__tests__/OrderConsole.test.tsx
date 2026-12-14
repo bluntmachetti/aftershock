@@ -10,6 +10,7 @@ vi.mock('../../lib/api', () => ({
   api: { orderRun: vi.fn(), orderRecorded: vi.fn(), orderRecordedList: vi.fn() },
 }))
 const runs = fixture as unknown as Record<'calm' | 'ownerLost' | 'trusted' | 'recorded', OrderReplay>
+let view: ReturnType<typeof render>
 const { id, settings, models, outcome } = runs.recorded
 
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve() })
@@ -29,7 +30,7 @@ beforeEach(async () => {
   vi.mocked(api.orderRecorded).mockReset().mockResolvedValue(runs.recorded)
   vi.mocked(api.orderRecordedList).mockReset()
     .mockResolvedValue([{ id: id!, settings, models, outcome }])
-  render(<OrderConsole />)
+  view = render(<OrderConsole />)
   await flush()
 })
 afterEach(() => { vi.useRealTimers() })
@@ -58,7 +59,7 @@ describe('OrderConsole', () => {
     expect(step()).toBe('Step 2 of 39')
     await advance(1)
     expect(screen.getByTestId('seat-platform')).toHaveTextContent('Silent since step 3')
-    expect(screen.getByRole('button', { name: 'Silence Security' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Silence Security' })).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('finishes with the result, a next step and an entry under Your runs', async () => {
@@ -89,7 +90,7 @@ describe('OrderConsole', () => {
   it('says what to do when the server cannot be reached', async () => {
     vi.mocked(api.orderRun).mockRejectedValueOnce(new Error('500'))
     await click('Start incident')
-    expect(screen.getByRole('alert')).toHaveTextContent('Check that the server is running')
+    expect(screen.getByRole('alert')).toHaveTextContent('The server may be busy or stopped')
     await click('Start incident')
     expect(screen.queryByRole('alert')).toBeNull()
     expect(step()).toBe('Step 0 of 39')
@@ -102,5 +103,62 @@ describe('OrderConsole', () => {
     fireEvent.click(screen.getByRole('radio', { name: '16 steps of work' }))
     await act(async () => { answer(runs.calm) })
     expect(step()).toBe('Ready to start')
+  })
+
+  it('keeps the incident when an agent cannot be silenced, and clears the error on resume', async () => {
+    await click('Start incident')
+    await advance(2)
+    vi.mocked(api.orderRun).mockRejectedValueOnce(new Error('503'))
+    await click('Silence Platform')
+    expect(screen.getByRole('alert')).toHaveTextContent('could not be silenced')
+    expect(step()).toBe('Step 2 of 39, paused')
+    await click('Resume')
+    expect(screen.queryByRole('alert')).toBeNull()
+    await advance(1)
+    expect(step()).toBe('Step 3 of 39')
+  })
+
+  it('reopens a finished run without asking the server again', async () => {
+    await click('Repair owner lost, no backup')
+    await click('Skip to end')
+    fireEvent.click(screen.getByRole('radio', { name: 'A backup can take over' }))
+    expect(step()).toBe('Ready to start')
+    const calls = vi.mocked(api.orderRun).mock.calls.length
+    await click(/^Platform silent from step 3, no backup/)
+    expect(step()).toBe('Step 39 of 39')
+    expect(screen.getByRole('status')).toHaveTextContent('12 of 55')
+    expect(vi.mocked(api.orderRun).mock.calls.length).toBe(calls)
+  })
+
+  it('keeps keyboard focus on the button pressed while an answer is on its way', async () => {
+    let answer: (r: OrderReplay) => void = () => {}
+    vi.mocked(api.orderRun).mockReturnValueOnce(new Promise((r) => { answer = r }))
+    const start = screen.getByRole('button', { name: 'Start incident' })
+    start.focus()
+    await click('Start incident')
+    expect(start).toHaveFocus()
+    expect(start).not.toBeDisabled()
+    fireEvent.click(start) // ignored while loading
+    expect(api.orderRun).toHaveBeenCalledTimes(1)
+    await act(async () => { answer(runs.calm) })
+    expect(start).toHaveFocus()
+  })
+
+  it('waits while another tab is on screen', async () => {
+    await click('Start incident')
+    await advance(1)
+    view.rerender(<OrderConsole active={false} />)
+    await advance(3)
+    expect(step()).toBe('Step 1 of 39')
+    view.rerender(<OrderConsole active />)
+    await advance(1)
+    expect(step()).toBe('Step 2 of 39')
+  })
+
+  it('gives the flow diagram in words', async () => {
+    await click('Repair owner lost, no backup')
+    await click('Skip to end')
+    expect(screen.getByTestId('flow-text')).toHaveTextContent(
+      /Main route: Down, repair failed\. .*Never released 16.*on time 12, late 27, unsafe 0\./)
   })
 })
