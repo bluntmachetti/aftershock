@@ -1112,7 +1112,9 @@ class _Verifier:
         """Compare per-order classes when the production summary lists them.
 
         Orders compared: every one the verifier counts as eligible or must-hold, or
-        classes ``prohibited``. Out-of-horizon orders are not compared otherwise.
+        classes ``prohibited``. An out-of-horizon order released in a prohibited way is
+        stated in the summary's ``ineligible`` section; such orders are not compared
+        otherwise.
         """
         if not summary:
             return []  # no structured production summary at all: nothing was claimed
@@ -1120,8 +1122,10 @@ class _Verifier:
         # comparison: the missing section is an empty claim, so every order the
         # verifier expects there is reported as a difference.
         claimed: dict[str, Any] = {}
-        for section in ("obligations", "must_hold"):
+        for section in ("obligations", "must_hold", "ineligible"):
             if section not in summary:
+                if section == "ineligible":
+                    continue  # optional: an order it should have stated is unclaimed below
                 self.add("S-SUMMARY-MISMATCH", f"outcome_summary has no {section!r} section; "
                          "its orders are compared as unclaimed", file=MANIFEST_FILE,
                          key=f"outcome_summary.{section}")

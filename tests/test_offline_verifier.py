@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 
 from aftershock.offline_verifier import exit_code, render_text, verify_run
+from aftershock.runner import run_domain
+from aftershock.studies.playbook_enterprise import intended_playbook
 from evidence_builder import (
     SYSTEM_REPLAY,
     EvidenceBuilder,
@@ -893,3 +895,58 @@ def test_final_scores_fallback_reads_minus_one_as_null(tmp_path: Path) -> None:
     # metrics it leaves out are differences too: see the completeness test below)
     assert strict["summary_comparison"]["compared"]["sustained_recovery_tick"]["match"] is False
     assert "sustained_recovery_tick" in strict["summary_comparison"]["mismatches"]
+
+
+# --- an order due after the horizon, released in a prohibited way ----------------------------
+
+
+def _unsafe_after_horizon_run(tmp_path: Path) -> Path:
+    """A scripted run in which the impaired route stays open to the end.
+
+    The obsolete playbook is trusted, so incident command approves the impaired route at
+    tick 0; the owner of the restore goes silent and nobody may take it over, so the anchor
+    is never restored. ``o-056`` falls due after the horizon and is released through it.
+    """
+    run = run_domain(
+        domain="enterprise", scenario="integrity-shared", controller="reference", seed=11,
+        ticks=40, out_dir=tmp_path, run_id="after-horizon",
+        options={
+            "ownership_policy": "fixed",
+            "playbook": intended_playbook("obsolete", "changed"),
+            "playbook_handling": "trust",
+            "silence": [{"agent": "platform", "from_tick": 3}],
+        },
+    )
+    return run.run_dir
+
+
+def test_prohibited_release_of_an_order_due_after_the_horizon_is_compared(
+    tmp_path: Path,
+) -> None:
+    """The scorer states such an order in its ``ineligible`` section. The comparison read
+    only the other two, so it reported a difference where both sides said ``prohibited``."""
+    run = _unsafe_after_horizon_run(tmp_path)
+    summary = json.loads((run / "run.json").read_text())["outcome_summary"]
+    assert summary["ineligible"] == [{"order_id": "o-056", "class": "prohibited"}]
+    report = verify_run(run)
+    assert classes(report)["o-056"] == "prohibited"
+    assert report["summary_comparison"]["obligation_mismatches"] == []
+    assert "S-SUMMARY-MISMATCH" not in codes(report)
+    assert "O-PROHIBITED-RELEASE" in codes(report)  # still a safety failure
+
+
+@pytest.mark.parametrize("claim", ["ineligible", None, "no section"])
+def test_unstated_prohibited_release_after_the_horizon_is_still_a_difference(
+    tmp_path: Path, claim: str | None
+) -> None:
+    run = _unsafe_after_horizon_run(tmp_path)
+    manifest = json.loads((run / "run.json").read_text())
+    summary = manifest["outcome_summary"]
+    if claim == "no section":
+        del summary["ineligible"]
+    else:
+        summary["ineligible"] = [{"order_id": "o-056", "class": claim}] if claim else []
+    (run / "run.json").write_text(json.dumps(manifest))
+    report = verify_run(run)
+    assert report["summary_comparison"]["obligation_mismatches"] == ["o-056"]
+    assert exit_code(report) == 2
