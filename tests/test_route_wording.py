@@ -19,6 +19,7 @@ from aftershock.enterprise_llm.probe import reference_probe_provider
 from aftershock.enterprise_llm.prompts import DEPENDENCY_EXPLAINED, DEPENDENCY_SENTENCE, STANDARD
 from aftershock.kernel.recorder import DestinationBusy, Reservation
 from aftershock.llm import provider as provider_module
+from aftershock.llm.budget import STOP_PROMPT_TOO_LONG
 from aftershock.llm.provider import ProviderError
 from aftershock.replay import resample
 from aftershock.studies import route_wording as study
@@ -339,6 +340,30 @@ def test_a_prompt_the_model_made_too_long_is_a_dispute(built, monkeypatch, tmp_p
     states = {study.status(tmp_path / "t", c)["state"]
               for m in study.MODELS for c in study.cells(m)}
     assert study.DISPUTE in states and study.EXCLUDED not in states
+
+
+def test_a_prompt_too_long_on_the_last_step_is_a_dispute_too(built, tmp_path) -> None:
+    out = tmp_path / "t"
+    _run(out)
+    cell = study.cells(FLASH)[0]
+    path = study.attempt_dir(out, cell, 1) / "pilot.json"
+    account = json.loads(path.read_text())
+    account["budget"]["stopped"] = STOP_PROMPT_TOO_LONG
+    path.write_text(json.dumps(account))
+    assert study.status(out, cell)["state"] == study.DISPUTE
+
+
+def test_a_crash_in_the_middle_of_a_run_is_a_dispute(built, monkeypatch, tmp_path) -> None:
+    from aftershock import runner
+
+    def crash(**_kw):
+        raise RuntimeError("the engine broke")
+
+    monkeypatch.setattr(runner, "run_domain", crash)
+    assert _run(tmp_path / "t")[0]
+    made = len(built)
+    problems, _ = _run(tmp_path / "t")
+    assert any("settle this first" in p for p in problems) and len(built) == made
 
 
 def test_a_run_that_left_no_account_is_charged_its_worst_case(built, tmp_path) -> None:

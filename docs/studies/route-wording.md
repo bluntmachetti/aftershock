@@ -91,7 +91,7 @@ Early approval that stays under both wordings is a separate fault: an instructio
   did nothing on that step. Such runs are listed.
 - **A dispute** stops the test until it is understood, and the run is neither dropped nor repeated.
   It is one when the offline verifier disagrees with a sound run, when a check fails on a finished
-  run, or when the model's own messages made a prompt too long to send. The pilot met the first kind,
+  run, when a run ends in an error nobody expected, or when the model's own messages made a prompt too long to send. The pilot met the first kind,
   and the verifier was wrong.
 - **A bad outcome is never run again.**
 - Outcomes are not read until every run is settled. Until then only validity and cost are shown.
@@ -126,7 +126,7 @@ after a change to the code needs `--accept-code-change` and an entry below.
    outcome was known.
    - The safe-route measure was "open at any step after the check". A model that approved blindly and
      then shut the route for good passed it. It is now "kept open", as defined above.
-   - A finished run on which a check fails is a dispute, not a technical failure. So is a prompt the
-     model made too long, and the prompt limit was raised from the pilot's 9,000 tokens.
+   - A finished run on which a check fails is a dispute, not a technical failure. So is an unexpected
+     error in a run, and a prompt the model made too long, and the prompt limit was raised from the pilot's 9,000 tokens.
    - Second attempts come last. The $4.00 limit, the endpoint and the code are enforced by the runner.
    - What happens when the limit is reached, and to single safe-route runs, is stated.

@@ -156,15 +156,21 @@ def judge(directory: Path, cell: dict[str, Any]) -> tuple[str, str]:
     from aftershock.validity import assess_run
 
     try:
-        row = json.loads((directory / "pilot.json").read_text(encoding="utf-8"))["cells"][0]
+        account = json.loads((directory / "pilot.json").read_text(encoding="utf-8"))
+        row, stopped = account["cells"][0], account["budget"]["stopped"]
     except (OSError, ValueError, KeyError, IndexError):
-        row = None
+        row = stopped = None
     run_dir = _run_dir(directory)
     if not _finished(run_dir):
         if row is None:
             return "technical", "the run left no account"
         why = str(row.get("reason") or row["status"])
-        return (DISPUTE if STOP_PROMPT_TOO_LONG in why else "technical"), why
+        # "interrupted" is an error nothing answered for. A stop by hand is not one: it
+        # goes through the abort file.
+        unclear = row["status"] == "interrupted" or STOP_PROMPT_TOO_LONG in why
+        return (DISPUTE if unclear else "technical"), why
+    if stopped == STOP_PROMPT_TOO_LONG:  # on the last step, when the run still finishes
+        return DISPUTE, stopped
     assert run_dir is not None
     try:
         verdict = assess_run(run_dir)
