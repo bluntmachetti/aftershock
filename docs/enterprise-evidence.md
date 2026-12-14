@@ -316,7 +316,11 @@ comparison, so an empty `metrics` object cannot pass as agreement. (The older
 When `outcome_summary` also has `obligations` and `must_hold` (lists of
 `{order_id, class}`), each order's class is compared with the verifier's for
 every order it counts as eligible or must-hold, or classes `prohibited`. An
-order missing from the production lists is a difference.
+order due after the horizon is compared only in that last case, with the class
+stated in the summary's `ineligible` list, and that list answers for no other
+order. An order missing from the production lists is a difference. (Version 2
+did not read the `ineligible` list, so it reported such an order as a difference
+even when both sides agreed.)
 
 Every difference is an `S-SUMMARY-MISMATCH` finding (with the order id for a
 class difference). The verifier reports differences; it never adjusts its own

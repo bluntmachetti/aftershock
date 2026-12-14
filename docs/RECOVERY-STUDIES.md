@@ -5,8 +5,8 @@ was built, what was measured and what the measurements do and do not show.
 
 Everything here is **scripted and offline**: no model was called, no credential
 is needed, and every number can be regenerated from a clean checkout once its
-dependencies are installed. A live-model pilot is prepared but has not been run
-([`live-pilot.md`](live-pilot.md)).
+dependencies are installed. A small live-model pilot was run afterwards and is reported apart from these studies
+([`bench/live/order-release-pilot`](../bench/live/order-release-pilot/README.md)).
 
 The 2026 hackathon results (`bench/results/`, `demo_runs/`, the README tables)
 are unchanged and still reproduce; see "Published runs" below.
@@ -472,11 +472,11 @@ uv run aftershock resimulate demo_runs/seed11-society --out /tmp/replays
 
 ## What has not been done
 
-- **No live-model run.** `aftershock live-pilot` is a dry run by default; with
+- **No comparative live-model trial.** Four live runs, one per setup, were made as a smoke
+  test ([results](../bench/live/order-release-pilot/README.md)). `aftershock live-pilot` is a dry run by default; with
   `--live` it refuses to start without an explicit dollar and call budget, a price
   for every model and a passing offline preflight, and it stops at the first
-  invalid run or when the budget or an abort file says so. It has been exercised
-  only with stand-in providers. See [`live-pilot.md`](live-pilot.md).
+  invalid run or when the budget or an abort file says so. See [`live-pilot.md`](live-pilot.md).
 - **No takeover-delay sweep, no switching cost, no partial information about who
   is silent.** These are the obvious next variables; see
   [`ROADMAP.md`](ROADMAP.md).

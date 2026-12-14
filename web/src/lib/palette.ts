@@ -226,3 +226,28 @@ export const BOARD_TONE_COLORS = {
 /** Outline for a board node whose state or badges changed since the previous
  *  recorded tick (reuses the contention yellow). */
 export const BOARD_CHANGED_COLOR = CONTENTION_COLOR
+
+// ---------------------------------------------------------------------------
+// Order recovery console — a light working surface of its own (ADDITIVE). Blue
+// is on time / working, amber is late, crimson is unsafe or silent; every state
+// also carries a word or a distinct mark shape.
+// ---------------------------------------------------------------------------
+export const ORDER_COLORS = {
+  ink: '#10233A',
+  muted: '#4A5B6D',
+  page: '#E9EEF2',
+  panel: '#FFFFFF',
+  tint: '#E3EAF1',
+  off: '#DDE4EA',
+  shut: '#EEF2F5',
+  hair: '#CBD5DE',
+  edge: '#B9C5D0',
+  line: '#8595A5',
+  empty: '#D5DEE6',
+  action: '#1F5A99',
+  good: '#2868AD',
+  late: '#E39A1C',
+  lateLine: '#7A4E00',
+  lateInk: '#8A5200',
+  bad: '#A3123A',
+} as const

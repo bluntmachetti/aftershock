@@ -4,6 +4,7 @@ Provides:
   - Run listing / detail / paged ticks (replays with world states)
   - Benchmark results (/api/bench)
   - Live run lifecycle: POST /api/live, WS /ws/live, POST /api/live/inject
+  - Order recovery console: GET /api/orders/run, /api/orders/recorded[/{id}]
   - Static serving of web/dist when present
 
 Scenario packs (additive, task #4):
@@ -34,9 +35,10 @@ import shutil
 import stat
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import (
     Depends,
@@ -56,6 +58,13 @@ from pydantic import BaseModel
 from aftershock.kernel.engine import Engine
 from aftershock.kernel.recorder import Recorder, load_run
 from aftershock.kernel.versions import TICK_ACCOUNTING_VERSION
+from aftershock.order_console import (
+    RECORDED,
+    Settings,
+    recorded_list,
+    recorded_replay,
+    simulate,
+)
 from aftershock.town.arms import build_arm
 from aftershock.town.scenario import (
     ScenarioPack,
@@ -119,6 +128,11 @@ _AMBIENT_POLL_S = 2.0  # re-check cadence while a manual run holds the floor
 # regression that left the public observatory showing "No runs found" + a hung Bench tab.
 _MAX_LIVE_RUNS_LISTED = 40
 _AMBIENT_KEEP = 60  # >= _MAX_LIVE_RUNS_LISTED so rotation never starves the listed set
+# Order recovery console: replays held in memory (about 26 kB each).
+_ORDER_CACHE_ENTRIES = 512
+_ORDER_CACHE_BYTES = 16 * 1024 * 1024
+# Requests that may wait for the one computation at a time; the next is refused (503).
+_ORDER_MAX_WAITING = 8
 # Scenario tick budget (default + under-budget floor) comes from the shared
 # town.scenario.scenario_tick_budget helper so the CLI and the live API agree.
 _VALID_INJECT_KINDS = frozenset({"fire", "aftershock", "road_block"})
@@ -1445,6 +1459,7 @@ def create_app(
     bench_root: Path | None = None,
     host: str = "127.0.0.1",
     scenarios_root: Path | None = None,
+    order_pilot_root: Path | None = None,
 ) -> FastAPI:
     """Create and return the FastAPI application.
 
@@ -1455,11 +1470,15 @@ def create_app(
         host:           The bind host (passed from CLI). Used for startup safety check.
         scenarios_root: Directory holding committed scenario packs
                         (``<id>/scenario.json``). Defaults to scenarios/ relative to cwd.
+        order_pilot_root: Directory holding the committed live-model order-release runs.
+                        Defaults to bench/live/order-release-pilot/ relative to cwd.
     """
     if bench_root is None:
         bench_root = Path("bench") / "results"
     if scenarios_root is None:
         scenarios_root = Path("scenarios")
+    if order_pilot_root is None:
+        order_pilot_root = Path("bench") / "live" / "order-release-pilot"
 
     # ------------------------------------------------------------------
     # Auth token + CORS setup
@@ -1513,6 +1532,9 @@ def create_app(
     # Encoded evidence exports and incident boards, and the seat errors to withhold,
     # keyed by the run's files as they are now.
     recovery_documents = _DocumentCache()
+    order_documents = _DocumentCache(_ORDER_CACHE_ENTRIES, _ORDER_CACHE_BYTES)
+    order_lock = asyncio.Lock()
+    order_waiting = 0
 
     app.add_middleware(
         CORSMiddleware,
@@ -1846,6 +1868,71 @@ def create_app(
             ) from None
         recovery_documents.put(key, body)
         return Response(content=body, media_type="application/json")
+
+    # ------------------------------------------------------------------
+    # GET /api/orders/*  (order recovery console)
+    # ------------------------------------------------------------------
+    # Ungated reads: the settings span a few thousand deterministic incidents, each a
+    # fraction of a second of scripted simulation with no model call, no key and
+    # nothing kept on disk. One is computed at a time, and replays are cached.
+
+    async def _order_document(key: Any, derive: Callable[[], Any]) -> Response:
+        nonlocal order_waiting
+        body = order_documents.get(key)
+        if body is not None:
+            return Response(content=body, media_type="application/json")
+        if order_waiting >= _ORDER_MAX_WAITING:
+            raise HTTPException(status_code=503, detail="busy; try again shortly",
+                                headers={"Retry-After": "2"})
+        order_waiting += 1
+        try:
+            async with order_lock:
+                body = order_documents.get(key)
+                if body is None:
+                    try:
+                        body = await run_in_threadpool(lambda: _encode_response(derive()))
+                    except Exception:  # noqa: BLE001 — never leak paths or internals
+                        logger.exception("order replay failed")
+                        raise HTTPException(
+                            status_code=500, detail="the incident could not be replayed",
+                        ) from None
+                    order_documents.put(key, body)
+        finally:
+            order_waiting -= 1
+        return Response(content=body, media_type="application/json")
+
+    @app.get("/api/orders/run")
+    async def order_run(
+        repair: Literal["short", "long"] = "short",
+        backup: bool = False,
+        playbook: Literal["none", "trust", "check"] = "none",
+        silent: str | None = None,
+        from_step: int | None = None,
+    ) -> Response:
+        try:
+            settings = Settings(repair, backup, playbook, silent, from_step)
+        except ValueError:
+            raise HTTPException(
+                status_code=422,
+                detail="silent must name an agent, with from_step from 1 to 39",
+            ) from None
+        return await _order_document(settings, lambda: simulate(settings))
+
+    @app.get("/api/orders/recorded")
+    async def order_recorded_list() -> Response:
+        # Keyed by the runs that are there, so a run added later is listed.
+        present = tuple(i for i, d in RECORDED.items()
+                        if (order_pilot_root / d / "run.json").is_file())
+        return await _order_document(
+            ("list", present), lambda: recorded_list(order_pilot_root))
+
+    @app.get("/api/orders/recorded/{replay_id}")
+    async def order_recorded(replay_id: str) -> Response:
+        relative = RECORDED.get(replay_id)
+        if relative is None or not (order_pilot_root / relative / "run.json").is_file():
+            raise HTTPException(status_code=404, detail="no such recorded run")
+        return await _order_document(
+            ("recorded", replay_id), lambda: recorded_replay(order_pilot_root, replay_id))
 
     # ------------------------------------------------------------------
     # GET /api/bench

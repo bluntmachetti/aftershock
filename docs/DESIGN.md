@@ -1742,6 +1742,25 @@ kinds, dynamics packs) — post-hackathon v2; live re-fetching of upstream data 
 invariant 2); scenario packs in `bench` (invariant 3); renaming injection kinds per hazard;
 `tur-2023` pack (S6).
 
+## Order recovery console (`src/aftershock/order_console.py`, web Orders tab)
+
+One order-release incident, launched and played step by step. `?view=orders` opens the tab.
+
+- **Two sources, one document.** `simulate(Settings)` runs the domain with scripted seats (seed 11)
+  in a temporary directory that is removed. `recorded_replay(root, id)` reads one of the four live
+  runs in `bench/live/order-release-pilot/`; ids come from a fixed table, never from a path.
+- **The server owns the rules.** Each step carries the recorded state of the routes, the repair and
+  the orders released, so the page only counts, words and draws. Before a document is returned, its
+  counts must equal the run's outcome summary; otherwise `ReplayMismatch` is raised.
+- **Silencing an agent** requests the same incident with that agent silent from the next step. The
+  simulation is deterministic, so the steps already shown do not change (tested).
+- **API, all ungated reads:** `GET /api/orders/run?repair=&backup=&playbook=&silent=&from_step=`,
+  `GET /api/orders/recorded`, `GET /api/orders/recorded/{id}`. The settings span 3,288 incidents of
+  about 0.15 s each. One is computed at a time, at most 8 requests are held for it and the next gets 503
+  with `Retry-After`, replays are cached within 16 MiB, no model is called and nothing is stored.
+- **Labels.** A recorded model run names its model and the seats it played, cannot be silenced, and
+  shows the model's stated reasons. Scripted agents never show a reason.
+
 ## After-action reports and the memory loop (`src/aftershock/llm/aar.py`)
 
 At the end of a society run, the flagship model writes the analysis — completing the

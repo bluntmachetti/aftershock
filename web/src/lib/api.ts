@@ -13,6 +13,9 @@ import type {
   EvidenceExport,
   ViewsResponse,
   IncidentBoard,
+  OrderReplay,
+  OrderRecordedEntry,
+  OrderSettings,
 } from '../types'
 
 const TOKEN_KEY = 'observatory-token'
@@ -85,6 +88,20 @@ async function post<T>(url: string, body: unknown): Promise<T> {
 }
 
 export const api = {
+  // Order recovery console. `orderRun` simulates scripted seats on the server (no model,
+  // nothing stored); `orderRecorded*` serve the committed live-model pilot runs.
+  orderRun: (s: OrderSettings): Promise<OrderReplay> => {
+    const q = new URLSearchParams({ repair: s.repair, backup: String(s.backup), playbook: s.playbook })
+    if (s.silent && s.from_step != null) {
+      q.set('silent', s.silent)
+      q.set('from_step', String(s.from_step))
+    }
+    return get(`/api/orders/run?${q}`)
+  },
+  orderRecordedList: (): Promise<OrderRecordedEntry[]> => get('/api/orders/recorded'),
+  orderRecorded: (id: string): Promise<OrderReplay> =>
+    get(`/api/orders/recorded/${encodeURIComponent(id)}`),
+
   runs: (): Promise<RunSummary[]> => get('/api/runs'),
 
   run: (runId: string): Promise<RunSummary> => get(`/api/runs/${runId}`),
