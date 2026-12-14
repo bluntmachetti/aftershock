@@ -52,8 +52,9 @@ Aftershock is two things:
 > before its runs: what happens when the owner of critical work goes silent, and what an
 > out-of-date playbook does. Summary and limits in
 > [Recovery studies](#recovery-studies-scripted-december-2026); full note in
-> [docs/RECOVERY-STUDIES.md](docs/RECOVERY-STUDIES.md). No live model was run for this work, and
-> the hackathon results below are unchanged.
+> [docs/RECOVERY-STUDIES.md](docs/RECOVERY-STUDIES.md). No live model was run for these
+> studies, and the hackathon results below are unchanged. Four live-model runs of the same incident,
+> a smoke test, are in [bench/live/order-release-pilot](bench/live/order-release-pilot/README.md).
 
 Built for the Global AI Hackathon Series with Qwen Cloud (Agent Society track), where it was
 named a Winner — Top 10 Honorable Mention Projects.
@@ -262,7 +263,14 @@ Three things to keep in mind when reading the numbers in the table:
   26 of the 30 archived model-tier society runs are invalid (2–9 unrouted escalations each; the
   other four predate the completeness marker and cannot be assessed). Their published numbers
   are left as recorded.
-- **A live-model pilot is prepared, budgeted and not run** ([docs/live-pilot.md](docs/live-pilot.md)).
+- **A live-model pilot has been run once per setup** (four runs, $0.16). The models took over the
+  silent agent's repair but opened an unsafe release route before its check was reported, so most
+  orders went out unsafely. One run each shows behaviour, not which model is better:
+  [results and limits](bench/live/order-release-pilot/README.md).
+
+To launch and watch these incidents, run `uv run aftershock serve` and open `/?view=orders`. The
+Orders tab runs the scripted incident on the server, lets you silence any agent part-way, and
+replays the four recorded model runs.
 
 ```bash
 uv run aftershock study owner-loss            --out /tmp/s-town --compare bench/studies/owner-loss-town/results.json

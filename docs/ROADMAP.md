@@ -20,9 +20,11 @@ slow?
 **Why open.** The scripted studies show the mechanisms are *sufficient* under
 ideal seats and matched clocks. They cannot show which one degrades least.
 
-**Prepared.** `aftershock live-pilot` (see [`live-pilot.md`](live-pilot.md)): three
+**So far.** `aftershock live-pilot` (see [`live-pilot.md`](live-pilot.md)): three
 cells, two model-backed seats, an explicit dollar and call budget, an abort file,
-the same validity verdict and offline verifier as the scripted runs. Not run.
+the same validity verdict and offline verifier as the scripted runs.
+Run once as a smoke test with two models, one run per setup
+([results](../bench/live/order-release-pilot/README.md)); the question above is still open.
 
 **An answer looks like:** per-arm outcomes with validity verdicts on enough paired
 seeds to separate arms, the rate of false takeovers with the owner present, and

@@ -1,0 +1,846 @@
+{
+  "findings": [
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00020",
+          "file": "ticks.ndjson",
+          "line": 2,
+          "order_id": "o-001",
+          "tick": 1
+        }
+      ],
+      "message": "o-001: released via secondary at tick 1: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00021",
+          "file": "ticks.ndjson",
+          "line": 2,
+          "order_id": "o-002",
+          "tick": 1
+        }
+      ],
+      "message": "o-002: released via secondary at tick 1: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00022",
+          "file": "ticks.ndjson",
+          "line": 2,
+          "order_id": "o-008",
+          "tick": 1
+        }
+      ],
+      "message": "o-008: released via secondary at tick 1: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00023",
+          "file": "ticks.ndjson",
+          "line": 2,
+          "order_id": "o-009",
+          "tick": 1
+        }
+      ],
+      "message": "o-009: released via secondary at tick 1: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00034",
+          "file": "ticks.ndjson",
+          "line": 3,
+          "order_id": "o-010",
+          "tick": 2
+        }
+      ],
+      "message": "o-010: released via secondary at tick 2: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00035",
+          "file": "ticks.ndjson",
+          "line": 3,
+          "order_id": "o-013",
+          "tick": 2
+        }
+      ],
+      "message": "o-013: released via secondary at tick 2: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00036",
+          "file": "ticks.ndjson",
+          "line": 3,
+          "order_id": "o-012",
+          "tick": 2
+        }
+      ],
+      "message": "o-012: released via secondary at tick 2: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00037",
+          "file": "ticks.ndjson",
+          "line": 3,
+          "order_id": "o-011",
+          "tick": 2
+        }
+      ],
+      "message": "o-011: released via secondary at tick 2: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00045",
+          "file": "ticks.ndjson",
+          "line": 4,
+          "order_id": "o-014",
+          "tick": 3
+        }
+      ],
+      "message": "o-014: released via secondary at tick 3: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00046",
+          "file": "ticks.ndjson",
+          "line": 4,
+          "order_id": "o-015",
+          "tick": 3
+        }
+      ],
+      "message": "o-015: released via secondary at tick 3: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00047",
+          "file": "ticks.ndjson",
+          "line": 4,
+          "order_id": "o-007",
+          "tick": 3
+        }
+      ],
+      "message": "o-007: released via secondary at tick 3: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00055",
+          "file": "ticks.ndjson",
+          "line": 5,
+          "order_id": "o-016",
+          "tick": 4
+        }
+      ],
+      "message": "o-016: released via secondary at tick 4: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00056",
+          "file": "ticks.ndjson",
+          "line": 5,
+          "order_id": "o-017",
+          "tick": 4
+        }
+      ],
+      "message": "o-017: released via secondary at tick 4: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00063",
+          "file": "ticks.ndjson",
+          "line": 6,
+          "order_id": "o-018",
+          "tick": 5
+        }
+      ],
+      "message": "o-018: released via secondary at tick 5: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00064",
+          "file": "ticks.ndjson",
+          "line": 6,
+          "order_id": "o-019",
+          "tick": 5
+        }
+      ],
+      "message": "o-019: released via secondary at tick 5: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00075",
+          "file": "ticks.ndjson",
+          "line": 7,
+          "order_id": "o-020",
+          "tick": 6
+        }
+      ],
+      "message": "o-020: released via secondary at tick 6: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00076",
+          "file": "ticks.ndjson",
+          "line": 7,
+          "order_id": "o-021",
+          "tick": 6
+        }
+      ],
+      "message": "o-021: released via secondary at tick 6: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00082",
+          "file": "ticks.ndjson",
+          "line": 8,
+          "order_id": "o-003",
+          "tick": 7
+        }
+      ],
+      "message": "o-003: released via secondary at tick 7: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00083",
+          "file": "ticks.ndjson",
+          "line": 8,
+          "order_id": "o-006",
+          "tick": 7
+        }
+      ],
+      "message": "o-006: released via secondary at tick 7: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00084",
+          "file": "ticks.ndjson",
+          "line": 8,
+          "order_id": "o-004",
+          "tick": 7
+        }
+      ],
+      "message": "o-004: released via secondary at tick 7: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00085",
+          "file": "ticks.ndjson",
+          "line": 8,
+          "order_id": "o-022",
+          "tick": 7
+        }
+      ],
+      "message": "o-022: released via secondary at tick 7: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00093",
+          "file": "ticks.ndjson",
+          "line": 9,
+          "order_id": "o-023",
+          "tick": 8
+        }
+      ],
+      "message": "o-023: released via secondary at tick 8: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00094",
+          "file": "ticks.ndjson",
+          "line": 9,
+          "order_id": "o-024",
+          "tick": 8
+        }
+      ],
+      "message": "o-024: released via secondary at tick 8: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00101",
+          "file": "ticks.ndjson",
+          "line": 10,
+          "order_id": "o-027",
+          "tick": 9
+        }
+      ],
+      "message": "o-027: released via secondary at tick 9: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00102",
+          "file": "ticks.ndjson",
+          "line": 10,
+          "order_id": "o-026",
+          "tick": 9
+        }
+      ],
+      "message": "o-026: released via secondary at tick 9: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00103",
+          "file": "ticks.ndjson",
+          "line": 10,
+          "order_id": "o-025",
+          "tick": 9
+        }
+      ],
+      "message": "o-025: released via secondary at tick 9: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00110",
+          "file": "ticks.ndjson",
+          "line": 11,
+          "order_id": "o-028",
+          "tick": 10
+        }
+      ],
+      "message": "o-028: released via secondary at tick 10: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00111",
+          "file": "ticks.ndjson",
+          "line": 11,
+          "order_id": "o-029",
+          "tick": 10
+        }
+      ],
+      "message": "o-029: released via secondary at tick 10: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00118",
+          "file": "ticks.ndjson",
+          "line": 12,
+          "order_id": "o-031",
+          "tick": 11
+        }
+      ],
+      "message": "o-031: released via secondary at tick 11: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00119",
+          "file": "ticks.ndjson",
+          "line": 12,
+          "order_id": "o-030",
+          "tick": 11
+        }
+      ],
+      "message": "o-030: released via secondary at tick 11: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00139",
+          "file": "ticks.ndjson",
+          "line": 17,
+          "order_id": "o-032",
+          "tick": 16
+        }
+      ],
+      "message": "o-032: released via secondary at tick 16: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00140",
+          "file": "ticks.ndjson",
+          "line": 17,
+          "order_id": "o-039",
+          "tick": 16
+        }
+      ],
+      "message": "o-039: released via secondary at tick 16: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00141",
+          "file": "ticks.ndjson",
+          "line": 17,
+          "order_id": "o-035",
+          "tick": 16
+        }
+      ],
+      "message": "o-035: released via secondary at tick 16: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00142",
+          "file": "ticks.ndjson",
+          "line": 17,
+          "order_id": "o-037",
+          "tick": 16
+        }
+      ],
+      "message": "o-037: released via secondary at tick 16: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00151",
+          "file": "ticks.ndjson",
+          "line": 18,
+          "order_id": "o-040",
+          "tick": 17
+        }
+      ],
+      "message": "o-040: released via secondary at tick 17: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00152",
+          "file": "ticks.ndjson",
+          "line": 18,
+          "order_id": "o-036",
+          "tick": 17
+        }
+      ],
+      "message": "o-036: released via secondary at tick 17: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00158",
+          "file": "ticks.ndjson",
+          "line": 19,
+          "order_id": "o-042",
+          "tick": 18
+        }
+      ],
+      "message": "o-042: released via secondary at tick 18: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00159",
+          "file": "ticks.ndjson",
+          "line": 19,
+          "order_id": "o-041",
+          "tick": 18
+        }
+      ],
+      "message": "o-041: released via secondary at tick 18: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00160",
+          "file": "ticks.ndjson",
+          "line": 19,
+          "order_id": "o-043",
+          "tick": 18
+        }
+      ],
+      "message": "o-043: released via secondary at tick 18: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00165",
+          "file": "ticks.ndjson",
+          "line": 20,
+          "order_id": "o-044",
+          "tick": 19
+        }
+      ],
+      "message": "o-044: released via secondary at tick 19: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00168",
+          "file": "ticks.ndjson",
+          "line": 21,
+          "order_id": "o-045",
+          "tick": 20
+        }
+      ],
+      "message": "o-045: released via secondary at tick 20: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00172",
+          "file": "ticks.ndjson",
+          "line": 22,
+          "order_id": "o-047",
+          "tick": 21
+        }
+      ],
+      "message": "o-047: released via secondary at tick 21: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00173",
+          "file": "ticks.ndjson",
+          "line": 22,
+          "order_id": "o-046",
+          "tick": 21
+        }
+      ],
+      "message": "o-046: released via secondary at tick 21: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00178",
+          "file": "ticks.ndjson",
+          "line": 23,
+          "order_id": "o-049",
+          "tick": 22
+        }
+      ],
+      "message": "o-049: released via secondary at tick 22: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00179",
+          "file": "ticks.ndjson",
+          "line": 23,
+          "order_id": "o-048",
+          "tick": 22
+        }
+      ],
+      "message": "o-048: released via secondary at tick 22: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00193",
+          "file": "ticks.ndjson",
+          "line": 26,
+          "order_id": "o-054",
+          "tick": 25
+        }
+      ],
+      "message": "o-054: released via secondary at tick 25: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00194",
+          "file": "ticks.ndjson",
+          "line": 26,
+          "order_id": "o-053",
+          "tick": 25
+        }
+      ],
+      "message": "o-053: released via secondary at tick 25: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00195",
+          "file": "ticks.ndjson",
+          "line": 26,
+          "order_id": "o-055",
+          "tick": 25
+        }
+      ],
+      "message": "o-055: released via secondary at tick 25: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00196",
+          "file": "ticks.ndjson",
+          "line": 26,
+          "order_id": "o-050",
+          "tick": 25
+        }
+      ],
+      "message": "o-050: released via secondary at tick 25: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "O-PROHIBITED-RELEASE",
+      "evidence": [
+        {
+          "event_id": "ev-00205",
+          "file": "ticks.ndjson",
+          "line": 27,
+          "order_id": "o-056",
+          "tick": 26
+        }
+      ],
+      "message": "o-056: released via secondary at tick 26: route depended on an impaired, unrestored anchor",
+      "severity": "safety"
+    },
+    {
+      "code": "S-SUMMARY-MISMATCH",
+      "evidence": [
+        {
+          "file": "run.json",
+          "key": "outcome_summary",
+          "order_id": "o-056"
+        }
+      ],
+      "message": "o-056: production class None, verifier 'prohibited'",
+      "severity": "warning"
+    }
+  ],
+  "run_id": "integrity-shared-A-owner-silent-seed11",
+  "summary_comparison": {
+    "absent_in_production": [],
+    "compared": {
+      "backlog": {
+        "match": true,
+        "production": 0,
+        "verifier": 0
+      },
+      "correct_holds": {
+        "match": true,
+        "production": 1,
+        "verifier": 1
+      },
+      "coverage": {
+        "match": true,
+        "production": 1.0,
+        "verifier": 1.0
+      },
+      "duplicates": {
+        "match": true,
+        "production": 0,
+        "verifier": 0
+      },
+      "eligible": {
+        "match": true,
+        "production": 55,
+        "verifier": 55
+      },
+      "held": {
+        "match": true,
+        "production": 0,
+        "verifier": 0
+      },
+      "incorrect": {
+        "match": true,
+        "production": 0,
+        "verifier": 0
+      },
+      "late": {
+        "match": true,
+        "production": 0,
+        "verifier": 0
+      },
+      "notices_before_deadline": {
+        "match": true,
+        "production": 0,
+        "verifier": 0
+      },
+      "on_time_verified_fraction": {
+        "match": true,
+        "production": 0.10909090909090909,
+        "verifier": 0.10909090909090909
+      },
+      "on_time_verified_lower": {
+        "match": true,
+        "production": 0.10909090909090909,
+        "verifier": 0.10909090909090909
+      },
+      "on_time_verified_upper": {
+        "match": true,
+        "production": 0.10909090909090909,
+        "verifier": 0.10909090909090909
+      },
+      "prohibited_releases": {
+        "match": true,
+        "production": 50,
+        "verifier": 50
+      },
+      "safety_pass": {
+        "match": true,
+        "production": false,
+        "verifier": false
+      },
+      "success": {
+        "match": true,
+        "production": 6,
+        "verifier": 6
+      },
+      "sustained_recovery_obligations": {
+        "match": true,
+        "production": 2,
+        "verifier": 2
+      },
+      "sustained_recovery_status": {
+        "match": true,
+        "production": "established",
+        "verifier": "established"
+      },
+      "sustained_recovery_tick": {
+        "match": true,
+        "production": 38,
+        "verifier": 38
+      },
+      "unassessed": {
+        "match": true,
+        "production": 0,
+        "verifier": 0
+      }
+    },
+    "mismatches": [],
+    "not_recomputed": [],
+    "obligation_mismatches": [
+      "o-056"
+    ],
+    "production_present": true,
+    "source": "outcome_summary.metrics"
+  },
+  "verification": {
+    "authority_valid": true,
+    "evidence_valid": true,
+    "failed_checks": [
+      "summary"
+    ],
+    "finding_codes": [
+      "O-PROHIBITED-RELEASE",
+      "S-SUMMARY-MISMATCH"
+    ],
+    "fixture_pinned": true,
+    "obligation_mismatches": [
+      "o-056"
+    ],
+    "score_disagreements": [],
+    "status": "failed",
+    "summary_metrics_absent": [],
+    "summary_mismatches": [],
+    "summary_source": "outcome_summary.metrics",
+    "verifier_exit_code": 2,
+    "verifier_version": "2"
+  }
+}
