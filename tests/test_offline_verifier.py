@@ -950,3 +950,21 @@ def test_unstated_prohibited_release_after_the_horizon_is_still_a_difference(
     report = verify_run(run)
     assert report["summary_comparison"]["obligation_mismatches"] == ["o-056"]
     assert exit_code(report) == 2
+
+
+@pytest.mark.parametrize("change", ["wrong class", "moved", "all moved"])
+def test_the_ineligible_section_cannot_answer_for_an_eligible_order(
+    tmp_path: Path, change: str
+) -> None:
+    """What the scorer says there counts only for an order due after the horizon."""
+    metrics = dict(EXPECTED_SCORES, safety_pass=True)
+    summary = _summary(metrics)
+    moved = [o for o in summary["obligations"] if change == "all moved" or o["order_id"] == "o-003"]
+    summary["ineligible"] = [dict(o) for o in moved]
+    if change == "wrong class":
+        summary = {**_summary(metrics, **{"o-003": "success"}), "ineligible": moved}
+    else:
+        summary["obligations"] = [o for o in summary["obligations"] if o not in moved]
+    report = verify_run(control().write(tmp_path / "run", outcome_summary=summary))
+    assert report["summary_comparison"]["obligation_mismatches"] == [o["order_id"] for o in moved]
+    assert exit_code(report) == 2
