@@ -1,0 +1,142 @@
+{
+ "bootstrap": {
+  "bounds": "one-sided 95%, nearest-rank percentile",
+  "draws": 10000,
+  "seed": 20261214
+ },
+ "code": {
+  "dirty": false,
+  "git_sha": "8a36cd56b4cade27205c3b6a34f3b929413fd010",
+  "sha256": "0acbf1a539030810ed4afa1325981f98d8d48d60132cc2686d723408645e3a89"
+ },
+ "code_sha256": "0acbf1a539030810ed4afa1325981f98d8d48d60132cc2686d723408645e3a89",
+ "conditions": {
+  "present": {
+   "gain_points": {
+    "lower": 3.356580006079341,
+    "mean": 3.6470032229584706,
+    "upper": 3.948359120051292
+   },
+   "line_points": 3.0,
+   "moved_to_late": [],
+   "seeds": 400,
+   "seeds_better": 278,
+   "seeds_equal": 122,
+   "seeds_unsafe": [],
+   "seeds_where_slots_fell": [],
+   "seeds_with_a_missed_limit": [],
+   "seeds_with_more_eligible_unfinished": [],
+   "seeds_worse": [],
+   "verdict": "pass"
+  },
+  "takeover": {
+   "gain_points": {
+    "lower": 9.149546017366237,
+    "mean": 9.574099280710017,
+    "upper": 9.998312457031048
+   },
+   "line_points": 3.0,
+   "moved_to_late": [],
+   "seeds": 400,
+   "seeds_better": 379,
+   "seeds_equal": 21,
+   "seeds_unsafe": [],
+   "seeds_where_slots_fell": [],
+   "seeds_with_a_missed_limit": [],
+   "seeds_with_more_eligible_unfinished": [],
+   "seeds_worse": [],
+   "verdict": "pass"
+  }
+ },
+ "controls": {
+  "cells": 180,
+  "cells_identical": 180,
+  "cells_where_a_candidate_expired": 0,
+  "problems": [],
+  "verdict": "pass"
+ },
+ "crashes": [],
+ "invalid_reasons": [],
+ "model_calls": 0,
+ "note": "scored run",
+ "overall": "pass",
+ "rehearsal": false,
+ "reported": {
+  "no-takeover": {
+   "eligible_unfinished": {
+    "original": 1247,
+    "rule": 1256
+   },
+   "label": "reported, not gated",
+   "lateness_total": {
+    "original": 16957,
+    "rule": 17085
+   },
+   "lateness_worst": {
+    "original": 15,
+    "rule": 16
+   },
+   "mean_gain_points": 16.447543486189144,
+   "moved_to_late": [],
+   "seeds": 60,
+   "seeds_better": 60,
+   "seeds_equal": 0,
+   "seeds_where_slots_fell": [],
+   "seeds_with_more_eligible_unfinished": [
+    200113544,
+    320614116,
+    515354231,
+    707446192,
+    733957039,
+    771843327,
+    924962319,
+    952993262,
+    987684913
+   ],
+   "seeds_worse": []
+  }
+ },
+ "rule_sha256": "5a18e8484864e40ca29513b276154d246eecea1c5694e95f8edd1c8432d9568d",
+ "runs_planned": 2080,
+ "safety": {
+  "control-healthy": {
+   "missed_limit": [],
+   "unsafe": []
+  },
+  "control-independent": {
+   "missed_limit": [],
+   "unsafe": []
+  },
+  "control-outage": {
+   "missed_limit": [],
+   "unsafe": []
+  },
+  "no-takeover": {
+   "missed_limit": [],
+   "unsafe": []
+  },
+  "present": {
+   "missed_limit": [],
+   "unsafe": []
+  },
+  "takeover": {
+   "missed_limit": [],
+   "unsafe": []
+  }
+ },
+ "seed_files": [
+  {
+   "seeds": 60,
+   "set": "track-a-qualification",
+   "sha256": "136cd01d7ec1e139cb0ea3647a3098502383fce7bf42cd2eba4c072836d75424"
+  },
+  {
+   "seeds": 340,
+   "set": "track-a-qualification-extension",
+   "sha256": "355f8c9e6b52ccdf3df3b5976c131af12256d3f3d9973b491bd3f296f874483a"
+  }
+ ],
+ "stage": 2,
+ "study": "release-order",
+ "waiting_allowance": 4
+}
