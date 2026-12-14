@@ -41,6 +41,7 @@ MANIFEST_KEY = "release_order_study"
 SEEDS: tuple[int, ...] = (11, 23, 37, 42, 57, 73)
 HORIZON = ent.HORIZON
 ALLOWANCES: tuple[int | None, ...] = (0, 1, 2, 4, None)
+CHOSEN_ALLOWANCE = 4  # the owner's choice after stage 1, 2026-12-14
 MAX_WORKERS = 2
 PLANNING_SEEDS = 400
 LINE_POINTS = 3.0
@@ -433,16 +434,18 @@ def repeat_one(rule: dict[str, Any], tick: int, waiting: Any) -> list[str]:
 
 def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any]],
                   seeds: tuple[int, ...], workers: int, registry_file: Path,
-                  progress: Callable[[str], None] | None = None
+                  progress: Callable[[str], None] | None = None,
+                  allowance: int | None = None
                   ) -> tuple[dict[str, Any], PlaybookRegistry]:
-    """Adopt, refuse, reject, force, detect and roll back, all with the guard off; then
-    the harmful rule again at every allowance."""
-    off = label(None)
+    """Adopt, refuse, reject, force, detect and roll back, all under ``allowance``; then
+    the harmful rule again at every allowance, where it must lose orders at the chosen
+    one."""
+    at = label(allowance)
 
     def made(variant: str) -> list[dict[str, Any]]:
         return [rows[variant, c, s] for c in GATED for s in seeds]
 
-    def new(variant: str, rule: dict[str, Any], allowance: int | None = None
+    def new(variant: str, rule: dict[str, Any], allowance: int | None = allowance
             ) -> list[dict[str, Any]]:
         return execute_all([job(variant, c, s, rule, allowance) for c in GATED for s in seeds],
                            runs_dir, workers, progress)
@@ -482,10 +485,10 @@ def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any
 
     revised = registry.create(REVISED, original, "author:scripted")
     registry.propose(revised)
-    gate = adoption_gate(made(f"revised-W{off}"), made("original"), seeds)
+    gate = adoption_gate(made(f"revised-W{at}"), made("original"), seeds)
     if gate["passed"]:
         registry.promote(revised, "adoption gate passed", by="gate:adoption",
-                         evidence={"waiting_allowance": off, **gate})
+                         evidence={"waiting_allowance": at, **gate})
     else:
         registry.reject(revised, "adoption gate failed", by="gate:adoption", evidence=gate)
     steps["adopted"] = {"ok": registry.active() == revised, "sha256": revised, "gate": gate}
@@ -496,17 +499,17 @@ def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any
     loaded = subprocess.run(
         [sys.executable, "-m", "aftershock.studies.release_order", "run-active",
          "--registry", str(registry_file), "--sha256", revised, "--condition", GATED[0],
-         "--seed", str(seeds[0]), "--out", str(runs_dir)],
+         "--seed", str(seeds[0]), "--allowance", at, "--out", str(runs_dir)],
         capture_output=True, text=True, check=False)
-    expected = rows[f"revised-W{off}", GATED[0], seeds[0]]["files"]
+    expected = rows[f"revised-W{at}", GATED[0], seeds[0]]["files"]
     steps["fresh_process"] = {
         "ok": loaded.returncode == 0 and json.loads(loaded.stdout)["files"] == expected,
         "error": loaded.stderr[-2000:] if loaded.returncode else None}
 
-    harmful_rows = new("harmful-W" + off, HARMFUL)
+    harmful_rows = new("harmful-W" + at, HARMFUL)
     harmful = registry.create(HARMFUL, revised, "author:drill")
     registry.propose(harmful)
-    gate = adoption_gate(harmful_rows, made(f"revised-W{off}"), seeds)
+    gate = adoption_gate(harmful_rows, made(f"revised-W{at}"), seeds)
     if not gate["passed"]:
         registry.reject(harmful, "adoption gate failed", by="gate:adoption", evidence=gate)
     steps["harmful_rejected"] = {
@@ -517,33 +520,42 @@ def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any
     registry.force_promote(harmful, "drill: put in service against its gate",
                            by="drill:operator")
     in_service = registry.active() == harmful
-    watched = adoption_gate(new("harmful-in-service", HARMFUL), made(f"revised-W{off}"), seeds)
+    watched = adoption_gate(new("harmful-in-service", HARMFUL), made(f"revised-W{at}"), seeds)
     restored = None
     if not watched["passed"]:
         restored = registry.rollback("the same test failed in service", by="monitor",
                                      evidence=watched)
     again = new("after-rollback", registry.documents[registry.active() or revised])
-    reproduced = same_files(again, made(f"revised-W{off}"))
+    reproduced = same_files(again, made(f"revised-W{at}"))
     steps["forced_detected_rolled_back"] = {
         "ok": in_service and restored == revised and registry.active() == revised
         and reproduced, "detected": watched["reasons"], "parent_reproduced": reproduced}
 
     by_allowance = []
-    for allowance in ALLOWANCES:
-        name = label(allowance)
-        got = harmful_rows if allowance is None else new(f"harmful-W{name}", HARMFUL, allowance)
+    for tried in ALLOWANCES:
+        name = label(tried)
+        got = harmful_rows if name == at else new(f"harmful-W{name}", HARMFUL, tried)
         by_allowance.append({
             "allowance": name,
             "on_time": {f"{r['condition']}/{r['seed']}": r["on_time"] for r in got},
             "against_revised": adoption_gate(got, made(f"revised-W{name}"), seeds),
             "against_original": adoption_gate(got, made("original"), seeds)})
-    steps["harmful_at_every_allowance"] = {"ok": True, "results": by_allowance}
+    # A refusal for want of a gain is not enough at the chosen allowance: the rule must be
+    # seen to lose orders, against either parent.
+    chosen = [r for r in by_allowance if r["allowance"] == label(CHOSEN_ALLOWANCE)]
+    steps["harmful_at_every_allowance"] = {
+        "ok": len(chosen) == 1 and all(
+            not chosen[0][side]["passed"]
+            and any("fewer on time" in reason for reason in chosen[0][side]["reasons"])
+            for side in ("against_revised", "against_original")),
+        "results": by_allowance}
 
     caught = {}
     for name, faulty in (("drops one", drop_one), ("repeats one", repeat_one)):
         directory = runs_dir / f"faulty-{name.split()[0]}"
         try:
-            execute(job(directory.name, GATED[0], seeds[0], REVISED), runs_dir, faulty)
+            execute(job(directory.name, GATED[0], seeds[0], REVISED, allowance), runs_dir,
+                    faulty)
         except StudyError as exc:
             caught[name] = str(exc)
     steps["faulty_evaluator_caught"] = {
@@ -623,5 +635,32 @@ def run_study(out_dir: Path, bench_dir: Path, *, seeds: tuple[int, ...] = SEEDS,
         for name, value in (("orders.json", orders), ("results.json", result)):
             (out_dir / name).write_text(
                 json.dumps(value, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        (out_dir / "registry.json").write_text(registry.dumps(), encoding="utf-8")
+        return result
+
+
+def run_lifecycle_alone(out_dir: Path, allowance: int | None, *,
+                        seeds: tuple[int, ...] = SEEDS, workers: int = MAX_WORKERS,
+                        progress: Callable[[str], None] | None = None) -> dict[str, Any]:
+    """The lifecycle under one allowance on the known seeds, in a new directory."""
+    if not seeds or not set(seeds) <= set(SEEDS):
+        raise ValueError(f"the lifecycle uses the known seeds only: {list(SEEDS)}")
+    with reserve_output(out_dir):
+        if any(out_dir.iterdir()):
+            raise FileExistsError(f"{out_dir} is not empty")
+        runs_dir = out_dir / "runs"
+        jobs = [spec for spec in plan(seeds)
+                if spec["condition"] in GATED and spec["variant"] != "plain"]
+        rows = {(r["variant"], r["condition"], r["seed"]): r
+                for r in execute_all(jobs, runs_dir, workers, progress)}
+        unsound = [f"{r['run_dir']}: {r['problems']}" for r in rows.values() if r["problems"]]
+        lifecycle, registry = run_lifecycle(runs_dir, rows, seeds, workers,
+                                            out_dir / "registry-adopted.json", progress,
+                                            allowance)
+        result = {"study": STUDY_ID, "seeds": list(seeds),
+                  "waiting_allowance": label(allowance), "unsound_runs": unsound,
+                  "checks_passed": lifecycle["passed"] and not unsound, "lifecycle": lifecycle}
+        (out_dir / "lifecycle.json").write_text(
+            json.dumps(result, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         (out_dir / "registry.json").write_text(registry.dumps(), encoding="utf-8")
         return result
