@@ -45,7 +45,7 @@ from aftershock.kernel.rng import rng_for
 from aftershock.playbooks import document_sha256
 from aftershock.studies import reserve_output
 from aftershock.studies.release_order import measures, study
-from aftershock.studies.release_order.limits import GROUPS, limit_problems
+from aftershock.studies.release_order.limits import GROUPS, describe_limits, limit_problems
 
 ALLOWANCE = study.CHOSEN_ALLOWANCE
 # The two seed files of the scored run, in order: how many seeds each holds and the
@@ -353,9 +353,9 @@ def limit_summary(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         got = [r for r in rows if r["condition"] == condition and "crashed" not in r]
         out[condition] = {
             "gated": condition in study.GATED,
-            **{name: sum(r["limits"][name] for r in got) for name in GROUPS},
+            **{name: sum(r["limits"][name] for r in got) for name in (*GROUPS, "tested")},
             "problems": [f"{condition} seed {r['seed']}: {p}" for r in got
-                         for p in limit_problems(r["limits"])]}
+                         for p in limit_problems(ALLOWANCE, r["limits"])]}
     return out
 
 
@@ -445,6 +445,10 @@ def _run(out_dir: Path, files: Sequence[tuple[Path, str]], code: str, rule: str,
         return result
 
 
+def limits_note(entry: dict[str, Any]) -> str:
+    return "; BUT its waiting limits were not shown to be kept" if entry["problems"] else ""
+
+
 def report_lines(result: dict[str, Any]) -> list[str]:
     lines = [result["note"], f"overall: {result['overall']}"]
     for name, entry in result["conditions"].items():
@@ -453,7 +457,8 @@ def report_lines(result: dict[str, Any]) -> list[str]:
                    f"and {b['upper']:.3f}" if b else "no figures")
         lines.append(f"{name}: {entry['verdict']} ({entry['seeds']} seeds; {figures}; "
                      f"{len(entry['seeds_worse'])} seeds worse; "
-                     f"{len(entry['moved_to_late'])} orders moved to late)")
+                     f"{len(entry['moved_to_late'])} orders moved to late)"
+                     f"{limits_note(result['limits'][name])}")
     controls = result["controls"]
     lines.append(f"controls: {controls['verdict']} ({controls['cells_identical']} of "
                  f"{controls['cells']} cells identical)")
@@ -472,8 +477,7 @@ def report_lines(result: dict[str, Any]) -> list[str]:
         lines.append(f"{name}: {len(entry['unsafe'])} seeds unsafe, "
                      f"{len(entry['missed_limit'])} with a missed limit")
     for name, entry in result["limits"].items():
-        lines.append(f"{name}: waiting limits {entry['met']} met, {entry['missed']} missed, "
-                     f"{entry['open']} open, {entry['never_set']} never set")
+        lines.append(f"{name}: {describe_limits(ALLOWANCE, entry)}")
         if entry["gated"]:
             lines += [f"LIMITS: {problem}" for problem in entry["problems"]]
     return lines + [f"INVALID: {reason}" for reason in result["invalid_reasons"]]

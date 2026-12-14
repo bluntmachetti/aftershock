@@ -36,18 +36,33 @@ def limit_groups(candidates: Iterable[str], shadow: Mapping[str, int],
     return groups
 
 
-def count_groups(groups: Mapping[str, list[str]]) -> dict[str, int]:
-    return {name: len(groups[name]) for name in GROUPS}
+def count_groups(groups: Mapping[str, list[str]], shadow: Mapping[str, int],
+                 allowance: int | None, ticks: int) -> dict[str, int]:
+    """The size of each group, and ``tested``: how many limits fell inside the run. A limit
+    after the run is ``met`` by any release at all, so it shows nothing about the guard."""
+    tested = 0 if allowance is None else sum(
+        shadow[i] + allowance <= ticks - 1 for name in ("met", "missed") for i in groups[name])
+    return {**{name: len(groups[name]) for name in GROUPS}, "tested": tested}
 
 
-def limit_problems(counts: Mapping[str, int]) -> list[str]:
-    """Why the limits of a policy that has some were not shown to be kept (empty: they
-    were). Orders whose limit was never set are for the report; they decide nothing."""
+def limit_problems(allowance: int | None, counts: Mapping[str, int]) -> list[str]:
+    """Why a run does not show that the limits were kept (empty: it does). An unrestricted
+    policy has none to keep. Limits never set are for the report; they decide nothing."""
+    if allowance is None:
+        return []
     problems = []
     if counts["missed"]:
-        problems.append("waiting limit missed")
-    if counts["met"] + counts["missed"] == 0:
-        problems.append("no waiting limit was tested")
+        problems.append(f"{counts['missed']} waiting limits missed")
+    if not counts["tested"]:
+        problems.append("no waiting limit was tested: none fell inside the run")
     if counts["open"]:
         problems.append(f"{counts['open']} waiting limits still open at the end of the run")
     return problems
+
+
+def describe_limits(allowance: int | None, counts: Mapping[str, int]) -> str:
+    if allowance is None:
+        return "no limits set"
+    return (f"waiting limits {counts['met']} met, {counts['missed']} missed, "
+            f"{counts['open']} open, {counts['never_set']} never set "
+            f"({counts['tested']} fell inside the run)")

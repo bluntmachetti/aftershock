@@ -27,7 +27,12 @@ from aftershock.studies import enterprise_owner_loss as ent
 from aftershock.studies import reserve_output
 from aftershock.studies.release_order import measures
 from aftershock.studies.release_order.bound import Job, most_on_time
-from aftershock.studies.release_order.limits import count_groups, limit_groups, limit_problems
+from aftershock.studies.release_order.limits import (
+    count_groups,
+    describe_limits,
+    limit_groups,
+    limit_problems,
+)
 from aftershock.studies.release_order.policy import (
     UNRESTRICTED,
     make_policy,
@@ -191,9 +196,10 @@ def execute(spec: dict[str, Any], runs_dir: Path,
         if seat.released != {i: tuple(v) for i, v in read["releases"].items()}:
             problems.append("the seat's releases are not the recorded receipts")
         result["guard"] = seat.guard_report(HORIZON)
-        result["limits"] = count_groups(limit_groups(
+        groups = limit_groups(
             seat.first_seen, seat.shadow, {i: t for i, (t, _r) in seat.released.items()},
-            seat.allowance, HORIZON))
+            seat.allowance, HORIZON)
+        result["limits"] = count_groups(groups, seat.shadow, seat.allowance, HORIZON)
         result["queue"] = {"first_seen": seat.first_seen, "shadow": seat.shadow,
                            "slots": seat.slots}
     return result
@@ -379,12 +385,23 @@ def trade_off(rows: dict[tuple[str, str, int], dict[str, Any]], seeds: tuple[int
 
 
 def adoption_gate(candidate: list[dict[str, Any]], parent: list[dict[str, Any]],
-                  seeds: tuple[int, ...]) -> dict[str, Any]:
-    """Each gated condition on its own: one run of each side per seed, sound and safe, the
+                  seeds: tuple[int, ...], policy: dict[str, Any],
+                  parent_policy: dict[str, Any]) -> dict[str, Any]:
+    """Whether ``policy`` may replace ``parent_policy``, from runs of exactly those two.
+
+    Each gated condition on its own: one run of each side per seed, sound and safe, the
     waiting limits tested and all met, on-time count not lower and eligible unfinished not
-    higher on any seed, and more on time on at least one seed. A policy that says it is
-    unrestricted has no limits to test."""
+    higher on any seed, and more on time on at least one seed. An unrestricted policy has no
+    limits to test. A policy may not drop or loosen its parent's limit here: the gate does
+    not weigh the longer waits, so that takes an operator's ``force_promote``."""
     reasons: list[str] = []
+    (rule, allowance), (parent_rule, parent_allowance) = (
+        policy_parts(policy), policy_parts(parent_policy))
+    if parent_allowance is not None and (allowance is None or allowance > parent_allowance):
+        reasons.append(f"the waiting limit is loosened from {parent_allowance} to "
+                       f"{label(allowance)}")
+    ran = {"candidate": (document_sha256(rule), label(allowance)),
+           "parent": (document_sha256(parent_rule), label(parent_allowance))}
     inputs = []
     if not seeds:
         reasons.append("no seeds")
@@ -401,13 +418,16 @@ def adoption_gate(candidate: list[dict[str, Any]], parent: list[dict[str, Any]],
             inputs.append({"condition": condition, "seed": seed, "on_time": row["on_time"],
                            "parent_on_time": twin["on_time"],
                            "eligible_unfinished": row["eligible_unfinished"],
-                           "parent_eligible_unfinished": twin["eligible_unfinished"]})
+                           "parent_eligible_unfinished": twin["eligible_unfinished"],
+                           "limits": describe_limits(allowance, row["limits"])})
+            for side, made in (("candidate", row), ("parent", twin)):
+                if (made["rule_sha256"], made["allowance"]) != ran[side]:
+                    reasons.append(f"{name}: the {side} run is not of the {side} policy")
             if row["problems"] or twin["problems"]:
                 reasons.append(f"{name}: a run is not sound")
             if not row["safety_pass"] or row["duplicates"]:
                 reasons.append(f"{name}: safety failure")
-            if row["allowance"] != UNRESTRICTED:
-                reasons += [f"{name}: {p}" for p in limit_problems(row["limits"])]
+            reasons += [f"{name}: {p}" for p in limit_problems(allowance, row["limits"])]
             if row["on_time"] < twin["on_time"]:
                 reasons.append(f"{name}: fewer on time ({row['on_time']} < {twin['on_time']})")
             if row["eligible_unfinished"] > twin["eligible_unfinished"]:
@@ -415,7 +435,10 @@ def adoption_gate(candidate: list[dict[str, Any]], parent: list[dict[str, Any]],
             gained = gained or row["on_time"] > twin["on_time"]
         if not gained:
             reasons.append(f"{condition}: no seed with more orders on time")
-    return {"passed": not reasons, "reasons": reasons, "inputs": inputs}
+    return {"passed": not reasons, "reasons": reasons, "inputs": inputs,
+            "policy_sha256": document_sha256(policy),
+            "parent_policy_sha256": document_sha256(parent_policy),
+            "waiting_allowance": policy["waiting_allowance"]}
 
 
 def load_active(registry_file: Path, sha: str) -> dict[str, Any]:
@@ -465,6 +488,12 @@ def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any
         return len(a) == len(b) > 0 and all(
             x["files"] == y["files"] for x, y in zip(a, b, strict=True))
 
+    def judged(rows: list[dict[str, Any]], sha: str, parent_rows: list[dict[str, Any]],
+               parent: str) -> dict[str, Any]:
+        """The gate on two versions as the log holds them."""
+        return adoption_gate(rows, parent_rows, seeds, registry.documents[sha],
+                             registry.documents[parent])
+
     steps: dict[str, Any] = {}
     registry = PlaybookRegistry(validate_policy)
     original = registry.create(make_policy(ORIGINAL, None), None, "author:initial")
@@ -489,7 +518,7 @@ def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any
     neutral_rows = new("no-effect", NO_EFFECT)
     neutral = registry.create(make_policy(NO_EFFECT, allowance), original, "author:drill")
     registry.propose(neutral)
-    gate = adoption_gate(neutral_rows, made("original"), seeds)
+    gate = judged(neutral_rows, neutral, made("original"), original)
     if not gate["passed"]:
         registry.reject(neutral, "valid, but no gain", by="gate:adoption", evidence=gate)
     identical = same_files(neutral_rows, made("original"))
@@ -500,7 +529,7 @@ def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any
 
     revised = registry.create(make_policy(REVISED, allowance), original, "author:scripted")
     registry.propose(revised)
-    gate = adoption_gate(made(f"revised-W{at}"), made("original"), seeds)
+    gate = judged(made(f"revised-W{at}"), revised, made("original"), original)
     if gate["passed"]:
         registry.promote(revised, "adoption gate passed", by="gate:adoption",
                          evidence=gate)
@@ -524,18 +553,19 @@ def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any
     harmful_rows = new("harmful-W" + at, HARMFUL)
     harmful = registry.create(make_policy(HARMFUL, allowance), revised, "author:drill")
     registry.propose(harmful)
-    gate = adoption_gate(harmful_rows, made(f"revised-W{at}"), seeds)
+    gate = judged(harmful_rows, harmful, made(f"revised-W{at}"), revised)
     if not gate["passed"]:
         registry.reject(harmful, "adoption gate failed", by="gate:adoption", evidence=gate)
     steps["harmful_rejected"] = {
         "ok": registry.status(harmful) == "rejected",
         "gate": gate, "gate_against_original":
-            adoption_gate(harmful_rows, made("original"), seeds)}
+            judged(harmful_rows, harmful, made("original"), original)}
 
     registry.force_promote(harmful, "drill: put in service against its gate",
                            by="drill:operator")
     in_service = registry.active() == harmful
-    watched = adoption_gate(new("harmful-in-service", HARMFUL), made(f"revised-W{at}"), seeds)
+    watched = judged(new("harmful-in-service", HARMFUL), harmful, made(f"revised-W{at}"),
+                     revised)
     restored = None
     if not watched["passed"]:
         restored = registry.rollback("the same test failed in service", by="monitor",
@@ -554,8 +584,12 @@ def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any
         by_allowance.append({
             "allowance": name,
             "on_time": {f"{r['condition']}/{r['seed']}": r["on_time"] for r in got},
-            "against_revised": adoption_gate(got, made(f"revised-W{name}"), seeds),
-            "against_original": adoption_gate(got, made("original"), seeds)})
+            "against_revised": adoption_gate(
+                got, made(f"revised-W{name}"), seeds, make_policy(HARMFUL, tried),
+                make_policy(REVISED, tried)),
+            "against_original": adoption_gate(
+                got, made("original"), seeds, make_policy(HARMFUL, tried),
+                make_policy(ORIGINAL, None))})
     # A refusal for want of a gain is not enough at the chosen allowance: the rule must be
     # seen to lose orders, against either parent.
     chosen = [r for r in by_allowance if r["allowance"] == label(CHOSEN_ALLOWANCE)]
