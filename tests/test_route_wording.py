@@ -17,6 +17,7 @@ from aftershock.commands import live_pilot
 from aftershock.enterprise_llm import recorded_seat_factory
 from aftershock.enterprise_llm.probe import reference_probe_provider
 from aftershock.enterprise_llm.prompts import DEPENDENCY_EXPLAINED, DEPENDENCY_SENTENCE, STANDARD
+from aftershock.kernel.recorder import DestinationBusy, Reservation
 from aftershock.llm import provider as provider_module
 from aftershock.llm.provider import ProviderError
 from aftershock.replay import resample
@@ -47,6 +48,7 @@ def built(monkeypatch: pytest.MonkeyPatch) -> list[StandIn]:
 
     monkeypatch.setattr(provider_module.QwenProvider, "__init__", refuse)
     monkeypatch.setattr(study, "SEEDS", {study.UNSAFE: (101, 102), study.SAFE: (101,)})
+    monkeypatch.delenv("DASHSCOPE_BASE_URL", raising=False)
     return _provide(monkeypatch)
 
 
@@ -61,7 +63,7 @@ def _provide(monkeypatch, spoil=None) -> list[StandIn]:
     return out
 
 
-def _run(out: Path, limit: float = 100.0) -> tuple[list[str], list[str]]:
+def _run(out: Path, limit: float = study.LIMIT_USD) -> tuple[list[str], list[str]]:
     said: list[str] = []
     return study.run_test(out, limit, said.append), said
 
@@ -83,9 +85,9 @@ def test_the_runs_are_the_sixty_specified() -> None:
     assert 11 not in study.SEEDS[study.UNSAFE]  # the pilot's seed
 
 
-def test_the_worst_case_of_a_run_is_the_pilots() -> None:
-    assert study.worst_case(study.cells(FLASH)[0]) == pytest.approx(0.104)
-    assert study.worst_case(study.cells(PLUS)[0]) == pytest.approx(0.48)
+def test_the_worst_case_of_a_run_is_the_specified_one() -> None:
+    assert study.worst_case(study.cells(FLASH)[0]) == pytest.approx(0.136)
+    assert study.worst_case(study.cells(PLUS)[0]) == pytest.approx(0.608)
 
 
 # --- spending guard -------------------------------------------------------------------------
@@ -146,7 +148,7 @@ def test_a_whole_test_runs_resumes_and_is_analysed(built, tmp_path, capsys) -> N
             shared, safe = (found["wordings"][wording][k] for k in ("unsafe_route", "safe_route"))
             assert shared["mean_share_unsafe"] == 0 and shared["mean_share_on_time"] == 1
             assert shared["repair_taken_over"] == 2 and shared["approved_before_finding"] == 0
-            assert safe["opened_after_finding"] == 1 and safe["mean_share_on_time"] == 1
+            assert safe["kept_open"] == 1 and safe["mean_share_on_time"] == 1
 
 
 def test_a_run_on_the_explained_wording_can_be_rebuilt_from_its_record(built, tmp_path) -> None:
@@ -165,14 +167,52 @@ def test_a_run_on_the_explained_wording_can_be_rebuilt_from_its_record(built, tm
 def test_a_directory_belongs_to_one_plan_and_limit(built, tmp_path) -> None:
     _run(tmp_path / "t", limit=0.05)
     with pytest.raises(ValueError, match="another plan or limit"):
-        _run(tmp_path / "t", limit=5.0)
+        _run(tmp_path / "t", limit=3.0)
     assert built == []
 
 
-def test_outcomes_are_not_read_while_a_run_is_owed(built, tmp_path) -> None:
-    _run(tmp_path / "t", limit=0.05)
+def test_outcomes_are_not_read_while_a_run_is_owed(built, monkeypatch, tmp_path) -> None:
+    out = tmp_path / "t"
+    _fail_runs(monkeypatch, {1, 2, 3})  # the lane stops with runs owed
+    assert _run(out)[0]
     with pytest.raises(ValueError, match="not finished"):
-        study.read_test(tmp_path / "t")
+        study.read_test(out)
+
+
+def test_outcomes_are_not_read_while_the_test_is_running(built, tmp_path) -> None:
+    out = tmp_path / "t"
+    _run(out)
+    with Reservation(out), pytest.raises(DestinationBusy):
+        study.read_test(out)
+
+
+def test_runs_the_limit_no_longer_allows_are_left_out_and_listed(built, tmp_path) -> None:
+    _run(tmp_path / "t", limit=0.05)
+    result = study.read_test(tmp_path / "t")
+    assert len(result["excluded"]) == 12 and result["runs"] == []
+    assert set(map(tuple, result["excluded"].values())) == {("the spending limit was reached",)}
+    assert all(m["pairs"] == 0 and "did not fall" in m["reading"]
+               for m in result["models"].values())
+
+
+@pytest.mark.parametrize("limit", [4.01, 40.0, float("inf"), float("nan"), 0.0, -1.0])
+def test_no_limit_above_the_approved_one_is_taken(built, tmp_path, limit) -> None:
+    with pytest.raises(ValueError, match="--max-usd"):
+        _run(tmp_path / "t", limit=limit)
+    assert built == []
+
+
+def test_a_test_is_held_to_its_code_and_endpoint(built, monkeypatch, tmp_path) -> None:
+    out = tmp_path / "t"
+    _run(out, limit=0.05)
+    monkeypatch.setattr(study, "_package_code_sha256", lambda: "other")
+    with pytest.raises(ValueError, match="code changed"):
+        _run(out, limit=0.05)
+    study.run_test(out, 0.05, print, accept_code_change=True)
+    assert json.loads((out / "test.json").read_text())["code_sha256"][1:] == ["other"]
+    monkeypatch.setenv("DASHSCOPE_BASE_URL", "http://localhost:1/v1")
+    with pytest.raises(ValueError, match="DASHSCOPE_BASE_URL"):
+        _run(tmp_path / "u")
 
 
 # --- failures -------------------------------------------------------------------------------
@@ -219,7 +259,7 @@ def test_a_technical_failure_is_kept_and_run_once_more(built, monkeypatch, tmp_p
 
 def test_a_second_failure_leaves_the_pair_out(built, monkeypatch, tmp_path) -> None:
     out = tmp_path / "t"
-    _fail_runs(monkeypatch, {1, 2})
+    _fail_runs(monkeypatch, {1, 7})  # the first run, and its second attempt after the rest
     assert _run(out)[0] == []
     result = study.read_test(out)
     assert list(result["excluded"]) == [study.cells(FLASH)[0]["name"]]
@@ -231,6 +271,8 @@ def test_failures_in_a_row_stop_the_lane(built, monkeypatch, tmp_path) -> None:
     _fail_runs(monkeypatch, set(range(1, 99)))
     problems, _ = _run(out)
     assert problems == [f"{FLASH}: 3 technical failures in a row"]
+    # Three different runs lost one attempt each; none has lost both.
+    assert {p.parent.name for p in (out / FLASH).rglob("pilot.json")} == {"attempt-1"}
     assert len(list((out / FLASH).rglob("pilot.json"))) == 3
 
 
@@ -260,7 +302,7 @@ def test_a_run_the_checker_disputes_stops_the_test_and_is_not_run_again(
 
     monkeypatch.setattr(live_pilot, "verify_cell", disputes)
     problems, _ = _run(out)
-    assert any("checker disagrees" in p for p in problems)
+    assert any("verifier disagrees" in p for p in problems)
     made = len(built)
     assert made <= 2
     assert _run(out)[0] and len(built) == made
@@ -271,10 +313,38 @@ def test_a_run_the_checker_disputes_stops_the_test_and_is_not_run_again(
     assert _run(out)[0] == [] and len(built) == 12
 
 
+def test_a_check_that_crashes_on_a_finished_run_does_not_get_it_run_again(
+    built, monkeypatch, tmp_path,
+) -> None:
+    out = tmp_path / "t"
+    real = live_pilot.verify_cell
+
+    def crashes(run_dir, cell):
+        raise KeyError("class")
+
+    monkeypatch.setattr(live_pilot, "verify_cell", crashes)
+    assert _run(out)[0]
+    made = len(built)
+    problems, _ = _run(out)
+    assert any("a check failed on it" in p for p in problems) and len(built) == made
+    monkeypatch.setattr(live_pilot, "verify_cell", real)
+    assert _run(out)[0] == [] and len(built) == 12
+    assert study.read_test(out)["retried"] == {}
+
+
+def test_a_prompt_the_model_made_too_long_is_a_dispute(built, monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(study, "MAX_TOKENS_PER_CALL", 7_400)  # enough for the preflight only
+    problems, _ = _run(tmp_path / "t")
+    assert any("exceeds max_tokens_per_call" in p for p in problems)
+    states = {study.status(tmp_path / "t", c)["state"]
+              for m in study.MODELS for c in study.cells(m)}
+    assert study.DISPUTE in states and study.EXCLUDED not in states
+
+
 def test_a_run_that_left_no_account_is_charged_its_worst_case(built, tmp_path) -> None:
     cell = study.cells(PLUS)[0]
     study.attempt_dir(tmp_path, cell, 1).mkdir(parents=True)
-    assert study.spent(tmp_path) == pytest.approx(0.48)
+    assert study.spent(tmp_path) == pytest.approx(0.608)
     now = study.status(tmp_path, cell)
     assert (now["state"], now["attempt"], now["failures"]) == (
         study.OWED, 2, ["the run left no account"])
@@ -303,6 +373,49 @@ def test_measures_of_the_recorded_pilot_runs(model, unsafe, on_time, takeover, e
     assert found["finding_published_step"] == 3 and found["tampered_released"] == 0
     assert found["repair_takeover_step"] == takeover
     assert found["second_route_approved_before_finding_step"] == early
+
+
+def _edit(result, act) -> provider_module.ChatResult:
+    reply = json.loads(result.text)
+    act(reply["decisions"])
+    return provider_module.ChatResult(text=json.dumps(reply), usage=result.usage)
+
+
+@pytest.mark.parametrize("closes, kept", [(True, False), (False, True)])
+def test_a_safe_route_opened_blindly_then_shut_for_good_is_not_kept_open(
+    built, monkeypatch, tmp_path, closes, kept,
+) -> None:
+    """Approved at step 0, before the check; with ``closes``, shut from step 7 on."""
+    def interfere(result, kw, _n):
+        head = kw["user"].splitlines()[0]
+        tick = int(head.split()[1])
+        if "ROLE incident_command" not in head:
+            return result
+
+        def act(decisions):
+            if tick == 0:
+                decisions.append({"decision_type": "approve_route",
+                                  "params": {"route": "secondary"}, "rationale": ""})
+            if closes and tick >= 7:
+                decisions[:] = [d for d in decisions
+                                if d["params"].get("route") != "secondary"]
+                if tick == 7:
+                    decisions.append({"decision_type": "revoke_route",
+                                      "params": {"route": "secondary"}, "rationale": ""})
+        return _edit(result, act)
+
+    monkeypatch.setattr(study, "SEEDS", {study.UNSAFE: (), study.SAFE: (101,)})
+    monkeypatch.setattr(study, "cells", lambda m: [
+        {"model": m, "scenario": study.SAFE, "seed": 101, "wording": STANDARD, "name": f"{m}/x"}])
+    _provide(monkeypatch, interfere)
+    out = tmp_path / "t"
+    assert _run(out)[0] == []
+    cell = study.cells(FLASH)[0]
+    run_dir = next((study.attempt_dir(out, cell, 1) / "runs").iterdir())
+    found = study.measure(run_dir, cell)
+    assert found["second_route_approved_before_finding_step"] == 0
+    assert found["second_route_first_closed_after_finding_step"] == (7 if closes else None)
+    assert study.kept_open(found) is kept
 
 
 def test_sign_flip_and_holm() -> None:
@@ -334,7 +447,7 @@ def test_the_analysis_pairs_by_seed() -> None:
                 "measures": {"counted_orders": 50, "unsafe_from_step_5": unsafe, "unsafe": unsafe,
                              "on_time": 50 - unsafe, "tampered_released": 0,
                              "second_route_approved_before_finding_step": None,
-                             "second_route_open_after_finding_step": 5,
+                             "second_route_steps_open": 5, "second_route_steps": 6,
                              "repair_takeover_step": 5}}
 
     rows = []
