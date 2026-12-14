@@ -221,12 +221,18 @@ def test_a_version_is_judged_against_the_policy_in_service() -> None:
     registry.propose(limited)
     assert study.decide(registry, limited, gate_rows(W4, 6), gate_rows(ORIGINAL, 5),
                         (11,))["passed"]
-    # A child of the original, which has no limit, does not replace the one that has.
-    free = registry.create(FREE, original, "t")
+    free = registry.create(FREE, limited, "t")
     registry.propose(free)
     refused = study.decide(registry, free, gate_rows(FREE, 7), gate_rows(W4, 6), (11,))
     assert refused["reasons"] == ["the waiting limit is loosened from 4 to unrestricted"]
     assert registry.active() == limited and registry.status(free) == "rejected"
+    # Rolling back a child of the original would restore the original, which has no limit.
+    tighter = make_policy(study.REVISED, 3)
+    stray = registry.create(tighter, original, "t")
+    registry.propose(stray)
+    with pytest.raises(study.StudyError, match="not created from the policy in service"):
+        study.decide(registry, stray, gate_rows(tighter, 7), gate_rows(W4, 6), (11,))
+    assert registry.active() == limited and registry.status(stray) == "candidate"
 
 
 def test_a_forced_policy_is_then_judged_on_its_results() -> None:

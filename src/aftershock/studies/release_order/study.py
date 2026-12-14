@@ -447,10 +447,14 @@ def decide(registry: PlaybookRegistry, sha: str, candidate: list[dict[str, Any]]
            active: list[dict[str, Any]], seeds: tuple[int, ...],
            refusal: str = "adoption gate failed") -> dict[str, Any]:
     """Promote or reject a proposed version by the gate, always against the policy that the
-    log says is in service, whatever parent the version was created from."""
+    log says is in service. A version created from any other is refused: rolling it back
+    would restore that parent, not the policy it replaced."""
     serving = registry.active()
     if serving is None:
         raise StudyError("no policy is in service to judge against")
+    if registry.history(sha)[0]["parent_sha256"] != serving:
+        raise StudyError(f"{sha[:12]} was not created from the policy in service, "
+                         f"{serving[:12]}")
     gate = adoption_gate(candidate, active, seeds, registry.documents[sha],
                          registry.documents[serving])
     if gate["passed"]:
@@ -563,7 +567,8 @@ def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any
     gate = decide(registry, harmful, harmful_rows, made(f"revised-W{at}"), seeds)
     steps["harmful_rejected"] = {
         "ok": registry.status(harmful) == "rejected"
-        and any("fewer on time" in reason for reason in gate["reasons"]),
+        and any("fewer on time" in reason for reason in gate["reasons"])
+        and not any("run is not of" in reason for reason in gate["reasons"]),
         "gate": gate, "gate_against_original":
             adoption_gate(harmful_rows, made("original"), seeds, registry.documents[harmful],
                           registry.documents[original])}
