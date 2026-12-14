@@ -263,9 +263,10 @@ Three things to keep in mind when reading the numbers in the table:
   26 of the 30 archived model-tier society runs are invalid (2–9 unrouted escalations each; the
   other four predate the completeness marker and cannot be assessed). Their published numbers
   are left as recorded.
-- **A live-model pilot has been run once per setup** (four runs, $0.16). The models took over the
-  silent agent's repair but opened an unsafe release route before its check was reported, so most
-  orders went out unsafely. One run each shows behaviour, not which model is better:
+- **A live-model pilot has been run once per setup** (four runs, $0.16). Where takeover was
+  allowed, the models took over the silent agent's repair. In all four runs they opened the unsafe
+  release route before its check was reported, and kept or reopened it afterwards, so most orders
+  went out unsafely. One run each shows behaviour, not which model is better:
   [results and limits](bench/live/order-release-pilot/README.md).
 
 To launch and watch these incidents, run `uv run aftershock serve` and open `/?view=orders`. The
