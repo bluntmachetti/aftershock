@@ -320,8 +320,8 @@ def trade_off(rows: dict[tuple[str, str, int], dict[str, Any]], seeds: tuple[int
                 name = f"{condition} seed {seed} W={label(allowance)}"
                 effects = compared["side_effects"]
                 if not (effects["schedule_equal"] and effects["releases_per_tick_equal"]
-                        and effects["one_receipt_per_order"]) \
-                        or effects["new_rejections"] or effects["agent_errors"]:
+                        and effects["one_receipt_per_order"]
+                        and effects["agent_errors_equal"]) or effects["new_rejections"]:
                     failures.append(f"{name}: side effects {effects}")
                 if not row["safety_pass"] or row["duplicates"]:
                     failures.append(f"{name}: prohibited or duplicate release")

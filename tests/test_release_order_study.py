@@ -244,6 +244,15 @@ def test_lateness_and_waiting_count_what_is_never_released() -> None:
     assert measures.time_to_clear(run) == 6
 
 
+def test_only_errors_the_original_does_not_have_are_side_effects() -> None:
+    run = {"orders": {}, "releases": {}, "schedule": [], "releases_per_tick": {},
+           "rejections": [], "receipts": 0, "escalations": [], "notices": [],
+           "agent_errors": [[3, "platform", "silenced@3"]]}
+    assert measures.compare(run, run)["side_effects"]["agent_errors_equal"]
+    worse = {**run, "agent_errors": [*run["agent_errors"], [4, "operations", "timeout"]]}
+    assert not measures.compare(run, worse)["side_effects"]["agent_errors_equal"]
+
+
 # --- the adoption gate ----------------------------------------------------------------------
 
 

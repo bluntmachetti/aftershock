@@ -151,7 +151,9 @@ def compare(original: dict[str, Any], run: dict[str, Any]) -> dict[str, Any]:
             "new_rejections": [r for r in run["rejections"]
                                if r not in original["rejections"]],
             "one_receipt_per_order": run["receipts"] == len(run["releases"]),
-            "agent_errors": run["agent_errors"],
+            # A planned silence is recorded as an error of the silent seat, in the
+            # original's run too; anything beyond the original's is a difference.
+            "agent_errors_equal": original["agent_errors"] == run["agent_errors"],
         },
         "may_differ": {
             "escalations_equal": original["escalations"] == run["escalations"],
