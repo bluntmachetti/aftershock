@@ -161,4 +161,16 @@ describe('OrderConsole', () => {
     expect(screen.getByTestId('flow-text')).toHaveTextContent(
       /Main route: Down, repair failed\. .*Never released 16.*on time 12, late 27, unsafe 0\./)
   })
+
+  it('asks again for the recorded runs on return to the tab when the first request failed', async () => {
+    view.unmount()
+    vi.mocked(api.orderRecordedList).mockRejectedValueOnce(new Error('503'))
+    view = render(<OrderConsole />)
+    await flush()
+    expect(screen.queryByText('Watch AI models try it')).toBeNull()
+    view.rerender(<OrderConsole active={false} />)
+    view.rerender(<OrderConsole active />)
+    await flush()
+    expect(screen.getByText('Watch AI models try it')).toBeInTheDocument()
+  })
 })

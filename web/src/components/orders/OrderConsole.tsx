@@ -76,11 +76,14 @@ export function OrderConsole({ active = true }: { active?: boolean }) {
   const mainButton = useRef<HTMLButtonElement>(null)
   const { settings, replay, step, done, loading, playing } = p
   const [recorded, setRecorded] = useState<OrderRecordedEntry[]>([])
+  // Asked again on each return to the tab until it has been answered.
+  const needList = active && recorded.length === 0
   useEffect(() => {
+    if (!needList) return
     let live = true
     api.orderRecordedList().then((r) => { if (live) setRecorded(r) }).catch(() => {})
     return () => { live = false }
-  }, [])
+  }, [needList])
 
   const model = replay ? modelOf(replay.models) : null
   // The same incident with scripted agents, to set beside a finished recording.
@@ -190,7 +193,7 @@ export function OrderConsole({ active = true }: { active?: boolean }) {
           </div>
           {p.error && <p role="alert" className="m-0 text-[15px] font-semibold" style={{ color: C.bad }}>{p.error}</p>}
           {/* Always present, so that a screen reader announces the result when it arrives. */}
-          <div role="status" className="empty:hidden">{replay && result && (
+          <div role="status" className="empty:-mt-3">{replay && result && (
             <div className="flex flex-wrap gap-x-5 gap-y-2.5 items-center justify-between px-3.5 py-3 rounded-[5px]" style={{ background: C.ink, color: C.panel }}>
               <span className="text-lg leading-[1.35] font-semibold">
                 {result.head}

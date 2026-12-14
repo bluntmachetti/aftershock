@@ -44,7 +44,9 @@ The two `no-takeover` pilots stopped after their first cell, and their `pilot.js
 verification failed. The run was sound and the checker was wrong. It did not read the part of the
 run's summary that lists orders due after the last tick, so when one of them (`o-056`) was released
 unsafely it reported a difference between two records that agreed. The checker was corrected with
-regression tests. Both runs now verify, with no new model call. `pilot.json` and `diagnostics/` are
+regression tests. Arm D was checked when it ran by an interim correction that still called itself
+version 2 and was too lenient. All four runs have since been checked with version 3 and verify, with
+no new model call. `pilot.json` and `diagnostics/` are
 kept as they were written.
 
 Cost, from the recorded token counts and list prices: $0.16 for the 320 calls.
