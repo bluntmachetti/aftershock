@@ -26,6 +26,7 @@ of that work can move. By default the pilot runs:
 | seeds | `11` |
 | model-backed seats | `application`, `incident_command` (the two seats whose judgement the takeover depends on) |
 | model | `qwen3.5-flash` for every model-backed seat (`--role-model role=model,...` to choose per seat) |
+| wording | `standard` (`--prompt-set NAME` for another named set; the run records which) |
 | horizon | 40 ticks per cell, owner silent in every cell |
 
 Every other seat stays scripted. A model-backed seat goes through exactly the same kernel path as a

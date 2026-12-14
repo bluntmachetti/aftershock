@@ -164,12 +164,27 @@ EXTRA_RULES: tuple[str, ...] = (
     "For expected_version always use the version shown in the item's current row.",
 )
 
+# Named prompt sets. ``standard`` is the recorded one: its text and hashes do not
+# change. Any other set is the standard text plus one sentence at the end of the role
+# half of every seat's prompt, so two sets differ in that sentence alone.
+STANDARD = "standard"
+DEPENDENCY_EXPLAINED = "dependency-explained"
+DEPENDENCY_SENTENCE = (
+    f"A {C.TOPIC_SECONDARY} finding says what the secondary route relies on: shared means it "
+    "relies on the service that failed, so releasing through it is not safe until that service "
+    "is restored; independent means it does not."
+)
+PROMPT_SETS: dict[str, str] = {STANDARD: "", DEPENDENCY_EXPLAINED: DEPENDENCY_SENTENCE}
 
-def system_prompt(role: str) -> str:
+
+def system_prompt(role: str, prompt_set: str = STANDARD) -> str:
     """The role half of a seat's system prompt (the output contract is appended)."""
     if role not in ROLE_PROMPTS:
         raise ValueError(f"unknown role {role!r}; roles: {list(C.ROLES)}")
-    return COMMON_PREAMBLE + "\n\n" + ROLE_PROMPTS[role]
+    if prompt_set not in PROMPT_SETS:
+        raise ValueError(f"unknown prompt set {prompt_set!r}; prompt sets: {list(PROMPT_SETS)}")
+    added = PROMPT_SETS[prompt_set]
+    return COMMON_PREAMBLE + "\n\n" + ROLE_PROMPTS[role] + (f" {added}" if added else "")
 
 
 def contract_for(role: str, protocol: str = PROTOCOL_CURRENT) -> str:
@@ -187,20 +202,23 @@ def contract_for(role: str, protocol: str = PROTOCOL_CURRENT) -> str:
     )
 
 
-def full_system_prompt(role: str, protocol: str = PROTOCOL_CURRENT) -> str:
+def full_system_prompt(role: str, protocol: str = PROTOCOL_CURRENT,
+                       prompt_set: str = STANDARD) -> str:
     """Exactly the system prompt the seat's model is sent."""
-    return system_prompt(role) + "\n\n" + contract_for(role, protocol)
+    return system_prompt(role, prompt_set) + "\n\n" + contract_for(role, protocol)
 
 
-def prompt_sha256(role: str, protocol: str = PROTOCOL_CURRENT) -> str:
-    return hashlib.sha256(full_system_prompt(role, protocol).encode("utf-8")).hexdigest()
+def prompt_sha256(role: str, protocol: str = PROTOCOL_CURRENT,
+                  prompt_set: str = STANDARD) -> str:
+    return hashlib.sha256(
+        full_system_prompt(role, protocol, prompt_set).encode("utf-8")).hexdigest()
 
 
-def prompt_set_sha256(protocol: str = PROTOCOL_CURRENT) -> str:
+def prompt_set_sha256(protocol: str = PROTOCOL_CURRENT, prompt_set: str = STANDARD) -> str:
     """One hash over every seat's full system prompt and the prompt-set version."""
     payload = {
         "version": PROMPT_SET_VERSION,
-        "prompts": {role: full_system_prompt(role, protocol) for role in C.ROLES},
+        "prompts": {role: full_system_prompt(role, protocol, prompt_set) for role in C.ROLES},
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")

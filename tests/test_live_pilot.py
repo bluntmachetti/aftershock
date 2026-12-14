@@ -444,7 +444,8 @@ def _args(out: Path, **overrides: object) -> argparse.Namespace:
     values: dict[str, object] = {
         "out": str(out), "scenario": live_pilot.DEFAULT_SCENARIO, "arms": "D", "seeds": "11",
         "llm_roles": ",".join(live_pilot.DEFAULT_LLM_ROLES), "role_model": None,
-        "model": live_pilot.DEFAULT_MODEL, "max_usd": 1.0, "max_calls": 300,
+        "model": live_pilot.DEFAULT_MODEL, "prompt_set": live_pilot.DEFAULT_PROMPT_SET,
+        "max_usd": 1.0, "max_calls": 300,
         "max_tokens_per_call": live_pilot.DEFAULT_MAX_TOKENS_PER_CALL,
         "max_output_tokens": live_pilot.DEFAULT_MAX_OUTPUT_TOKENS, "abort_file": None,
         "timeout_s": 5.0, "live": True,
@@ -492,8 +493,9 @@ def test_one_scripted_seat_in_place_of_a_model_seat_is_refused(monkeypatch, tmp_
     monkeypatch.setattr(live_pilot, "PROVIDER_FACTORY", lambda _timeout: probe)
     real = enterprise_llm.seat_factory
 
-    def only_application(roles, models, provider, protocol):
-        return real(["application"], {"application": models["application"]}, provider, protocol)
+    def only_application(roles, models, provider, protocol, **kw):
+        return real(["application"], {"application": models["application"]}, provider, protocol,
+                    **kw)
 
     monkeypatch.setattr(enterprise_llm, "seat_factory", only_application)
     assert live_pilot.run_live(plan, pre, args) == live_pilot.EXIT_STOPPED
@@ -512,8 +514,8 @@ def test_model_seats_whose_calls_bypass_the_budget_are_not_accepted(monkeypatch,
     monkeypatch.setattr(live_pilot, "PROVIDER_FACTORY", lambda _timeout: counted)
     real = enterprise_llm.seat_factory
     monkeypatch.setattr(enterprise_llm, "seat_factory",
-                        lambda roles, models, _provider, protocol:
-                        real(roles, models, elsewhere, protocol))
+                        lambda roles, models, _provider, protocol, **kw:
+                        real(roles, models, elsewhere, protocol, **kw))
     assert live_pilot.run_live(plan, pre, args) == live_pilot.EXIT_STOPPED
     pilot = _pilot(out)
     cell = pilot["cells"][0]
@@ -821,8 +823,8 @@ def test_model_seats_silenced_outside_the_plan_are_not_accepted(monkeypatch, tmp
     monkeypatch.setattr(live_pilot, "PROVIDER_FACTORY", lambda _timeout: probe)
     real = enterprise_llm.seat_factory
 
-    def silenced(roles, models, provider, protocol):
-        build = real(roles, models, provider, protocol)
+    def silenced(roles, models, provider, protocol, **kw):
+        build = real(roles, models, provider, protocol, **kw)
 
         def seats(setup):
             agents = build(setup)

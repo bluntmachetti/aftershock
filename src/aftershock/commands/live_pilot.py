@@ -86,12 +86,13 @@ from aftershock.commands import Handler
 DOMAIN = "enterprise"
 CONTROLLER = "reference"
 PILOT_ID = "enterprise-owner-loss-live-pilot"
-PILOT_VERSION = 2
+PILOT_VERSION = 3
 DEFAULT_SCENARIO = "integrity-shared"
 DEFAULT_ARMS = ("B", "C", "D")
 DEFAULT_SEEDS = (11,)
 DEFAULT_LLM_ROLES = ("application", "incident_command")
 DEFAULT_MODEL = "qwen3.5-flash"
+DEFAULT_PROMPT_SET = "standard"
 # The largest prompt in offline runs of the pilot arms is about 6400 UTF-8 bytes, so
 # 9000 tokens of prompt room plus a 1000-token reply cap leaves headroom.
 DEFAULT_MAX_TOKENS_PER_CALL = 10_000
@@ -143,6 +144,9 @@ def register(sub: Any) -> dict[str, Handler]:
     p.add_argument("--model", default=DEFAULT_MODEL,
                    help=f"Model for model-backed seats without a --role-model "
                         f"(default {DEFAULT_MODEL})")
+    p.add_argument("--prompt-set", default=DEFAULT_PROMPT_SET,
+                   help="Named wording of the model-backed seats' instructions "
+                        f"(default {DEFAULT_PROMPT_SET})")
     p.add_argument("--max-usd", type=float, default=None,
                    help="Spending limit in USD (required with --live)")
     p.add_argument("--max-calls", type=int, default=None,
@@ -192,6 +196,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     """The pilot's cells, seats, models and worst-case calls and cost. Pure; raises ValueError."""
     from aftershock.domains import get_domain
     from aftershock.enterprise_llm import controller_plan, prompt_set_sha256, resolve_role_models
+    from aftershock.enterprise_llm.prompts import PROMPT_SETS
     from aftershock.kernel.routing import policy_for
     from aftershock.llm.budget import worst_case_call_usd
     from aftershock.studies import enterprise_owner_loss as study
@@ -214,6 +219,9 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("--max-tokens-per-call must be positive")
     if not 0 < args.max_output_tokens < args.max_tokens_per_call:
         raise ValueError("--max-output-tokens must be positive and below --max-tokens-per-call")
+    if args.prompt_set not in PROMPT_SETS:
+        raise ValueError(f"--prompt-set must be one of {sorted(PROMPT_SETS)}, "
+                         f"got {args.prompt_set!r}")
     models = resolve_role_models(roles, parse_role_models(args.role_model), args.model)
     dom = get_domain(DOMAIN)
     protocol = policy_for("current").version
@@ -263,8 +271,9 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         "cells": cells,
         "llm_roles": list(models),
         "role_models": dict(models),
-        "seats": controller_plan(models, protocol),
-        "prompt_set_sha256": prompt_set_sha256(protocol),
+        "seats": controller_plan(models, protocol, args.prompt_set),
+        "prompt_set": args.prompt_set,
+        "prompt_set_sha256": prompt_set_sha256(protocol, args.prompt_set),
         "max_tokens_per_call": args.max_tokens_per_call,
         "max_output_tokens": args.max_output_tokens,
         "max_input_bound_tokens": args.max_tokens_per_call - args.max_output_tokens,
@@ -290,7 +299,8 @@ def _build_setup(plan: dict[str, Any], cell: dict[str, Any], provider: Any) -> A
         scenario=cell["scenario"], controller=CONTROLLER, seed=cell["seed"],
         provider=provider, options=cell["options"], protocol=plan["protocol"],
     )
-    factory = seat_factory(plan["llm_roles"], plan["role_models"], provider, plan["protocol"])
+    factory = seat_factory(plan["llm_roles"], plan["role_models"], provider, plan["protocol"],
+                           prompt_set=plan["prompt_set"])
     return dataclasses.replace(setup, agents=factory(setup))
 
 
@@ -306,7 +316,7 @@ def _cell_intent(plan: dict[str, Any], cell: dict[str, Any]) -> dict[str, dict[s
 
     return intended_controllers(
         plan["role_models"], protocol=plan["protocol"],
-        silence=cell["options"].get("silence") or [],
+        silence=cell["options"].get("silence") or [], prompt_set=plan["prompt_set"],
     )
 
 
@@ -811,9 +821,11 @@ def _run_cells(plan: dict[str, Any], out: Path, budgeted: Any, pilot: dict[str, 
                 record_observations=True, agent_timeout_s=agent_timeout_s,
                 tick_listener=abort_when_exhausted(budgeted, final_tick=plan["ticks"] - 1),
                 agent_factory=seat_factory(plan["llm_roles"], plan["role_models"], budgeted,
-                                           plan["protocol"]),
+                                           plan["protocol"],
+                                           prompt_set=plan["prompt_set"]),
                 manifest_extra={
                     "live_pilot": {"pilot": PILOT_ID, "label": "live",
+                                   "prompt_set": plan["prompt_set"],
                                    "prompt_set_sha256": plan["prompt_set_sha256"],
                                    "role_models": plan["role_models"]},
                     # The intent the run declares and is held to: per seat its kind,
@@ -948,7 +960,7 @@ def print_plan(plan: dict[str, Any], pre: dict[str, Any], abort_file: Path) -> N
                   f"prompt {seat['prompt_sha256'][:16]}")
         else:
             print(f"    {role:<17} scripted")
-    print(f"  prompt set sha256 {plan['prompt_set_sha256']}")
+    print(f"  prompt set {plan['prompt_set']}  sha256 {plan['prompt_set_sha256']}")
     print(f"  every model priced: {'yes' if plan['all_models_priced'] else 'NO'}"
           + (f" (unpriced: {', '.join(plan['unpriced_models'])})"
              if plan["unpriced_models"] else ""))

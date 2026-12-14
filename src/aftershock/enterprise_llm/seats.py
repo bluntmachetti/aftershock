@@ -17,7 +17,7 @@ from typing import Any
 from aftershock.domains import DomainSetup
 from aftershock.enterprise import constants as C
 from aftershock.enterprise.actions import ROLE_DECISIONS
-from aftershock.enterprise_llm.prompts import contract_for, prompt_sha256, system_prompt
+from aftershock.enterprise_llm.prompts import STANDARD, contract_for, prompt_sha256, system_prompt
 from aftershock.enterprise_llm.render import render_enterprise
 from aftershock.interventions import SilencedAgent
 from aftershock.kernel.agents import Agent
@@ -56,6 +56,7 @@ def live_seats(
     protocol: str = PROTOCOL_CURRENT,
     *,
     temperature: float = DEFAULT_TEMPERATURE,
+    prompt_set: str = STANDARD,
 ) -> dict[str, LLMAgent]:
     """One model-backed seat per role in ``roles``, each on its own model."""
     models = resolve_role_models(roles, role_models)
@@ -65,7 +66,7 @@ def live_seats(
             name=role,
             display_name=C.ROLE_DISPLAY_NAMES[role],
             allowed_decisions=ROLE_DECISIONS[role],
-            system_prompt=system_prompt(role),
+            system_prompt=system_prompt(role, prompt_set),
             model=model,
             temperature=temperature,
         )
@@ -83,12 +84,14 @@ def seat_factory(
     protocol: str = PROTOCOL_CURRENT,
     *,
     temperature: float = DEFAULT_TEMPERATURE,
+    prompt_set: str = STANDARD,
 ) -> Callable[[DomainSetup], dict[str, Agent]]:
     """A ``run_domain(agent_factory=...)`` hook replacing only the chosen roles."""
     models = resolve_role_models(roles, role_models)
 
     def factory(setup: DomainSetup) -> dict[str, Agent]:
-        replaced = live_seats(models, models, provider, protocol, temperature=temperature)
+        replaced = live_seats(models, models, provider, protocol,
+                              temperature=temperature, prompt_set=prompt_set)
         agents: dict[str, Agent] = dict(setup.agents)
         for role, seat in replaced.items():
             if role not in agents:
@@ -113,6 +116,7 @@ def recorded_seat_factory(
     on the recorded model, protocol and temperature, in every seat the run recorded
     as one. Whether the result *is* the recorded configuration (the prompts may
     have changed since) is for the caller of the hook to check; ``resample`` does.
+    A live pilot's run also names its prompt set; one that names none is ``standard``.
     """
     domain = manifest.get("domain")
     if not isinstance(domain, Mapping) or domain.get("id") != C.DOMAIN_ID:
@@ -128,6 +132,8 @@ def recorded_seat_factory(
     }
     models = {seat: str(entry.get("model")) for seat, entry in model_seats.items()}
     protocol = str(manifest.get("protocol_version") or PROTOCOL_CURRENT)
+    pilot = manifest.get("live_pilot")
+    prompt_set = str((pilot.get("prompt_set") if isinstance(pilot, Mapping) else None) or STANDARD)
     temperatures = {entry.get("temperature") for entry in model_seats.values()}
     temperature = (
         float(temperatures.pop()) if len(temperatures) == 1 and None not in temperatures
@@ -138,7 +144,7 @@ def recorded_seat_factory(
         if not models:
             return dict(setup.agents)
         return seat_factory(tuple(models), models, provider, protocol,
-                            temperature=temperature)(setup)
+                            temperature=temperature, prompt_set=prompt_set)(setup)
 
     return rebuild
 
@@ -147,6 +153,7 @@ def intended_controllers(
     role_models: Mapping[str, str], roles: Iterable[str] = C.ROLES, *,
     protocol: str | None = None,
     silence: Iterable[Mapping[str, Any]] | None = None,
+    prompt_set: str = STANDARD,
 ) -> dict[str, dict[str, Any]]:
     """Seat -> {"kind", "model"} intent: ``llm`` for chosen roles, ``scripted`` otherwise.
 
@@ -175,7 +182,7 @@ def intended_controllers(
         else:
             out[role] = {"kind": "llm", "model": role_models[role]}
             if protocol is not None:
-                out[role]["prompt_sha256"] = prompt_sha256(role, protocol)
+                out[role]["prompt_sha256"] = prompt_sha256(role, protocol, prompt_set)
         if windows is not None:
             out[role]["silence"] = sorted(
                 windows[role],
@@ -185,13 +192,14 @@ def intended_controllers(
 
 
 def controller_plan(
-    role_models: Mapping[str, str], protocol: str = PROTOCOL_CURRENT
+    role_models: Mapping[str, str], protocol: str = PROTOCOL_CURRENT,
+    prompt_set: str = STANDARD,
 ) -> dict[str, dict[str, Any]]:
     """Per seat: kind, model and prompt hash (model-backed) or ``scripted``."""
     return {
         role: (
             {"kind": "llm", "model": role_models[role],
-             "prompt_sha256": prompt_sha256(role, protocol)}
+             "prompt_sha256": prompt_sha256(role, protocol, prompt_set)}
             if role in role_models else {"kind": "scripted"}
         )
         for role in C.ROLES
