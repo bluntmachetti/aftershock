@@ -15,6 +15,9 @@
  *     open the Recovery tab on a run (optionally side by side with a second
  *     run) at logical `tick`. Exact run ids only.
  *
+ *   ?view=orders
+ *     open the order recovery console.
+ *
  * Scrub/playback are reflected back into the URL via `history.replaceState`,
  * THROTTLED (>=250ms) so 8x playback never spams history. The writer preserves
  * every existing non-secret query param — `api.ts` already scrubbed `?token`
@@ -52,11 +55,17 @@ export interface RecoveryLink {
 
 export type DeepLink = RunLink | CompareLink | RecoveryLink
 
+/** True for `?view=orders`. It names no run, so it does not wait for the run list. */
+export function isOrdersLink(search: string): boolean {
+  return new URLSearchParams(search).get('view') === 'orders'
+}
+
 /** The URL state the app reflects (write side). */
 export type ReflectedState =
   | { kind: 'run'; runId: string; tick: number }
   | { kind: 'compare'; leftRunId: string; rightRunId: string; seed?: number; tick: number }
   | { kind: 'recovery'; runId: string; compareRunId: string | null; tick: number }
+  | { kind: 'orders' }
   | { kind: 'none' }
 
 /** Parse a non-negative integer query param; null when absent/blank/invalid. */
@@ -173,7 +182,7 @@ export function parseDeepLink(
 /**
  * Build the query string that reflects the given app state, PRESERVING any
  * existing non-secret params already on `search`. Only the deep-link keys
- * (`run`, `compare`, `seed`, `t`, `recovery`, `vs`) are rewritten; everything else is kept as-is.
+ * (`run`, `compare`, `seed`, `t`, `recovery`, `vs`, `view`) are rewritten; everything else is kept as-is.
  * Returns the full `pathname + search` to hand to `history.replaceState`.
  */
 export function buildReflectedUrl(
@@ -192,8 +201,11 @@ export function buildReflectedUrl(
   params.delete('t')
   params.delete('recovery')
   params.delete('vs')
+  params.delete('view')
 
-  if (state.kind === 'recovery') {
+  if (state.kind === 'orders') {
+    params.set('view', 'orders')
+  } else if (state.kind === 'recovery') {
     params.set('recovery', state.runId)
     if (state.compareRunId) params.set('vs', state.compareRunId)
     params.set('t', String(state.tick))

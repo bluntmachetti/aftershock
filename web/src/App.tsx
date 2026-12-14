@@ -9,6 +9,7 @@ import {
 import { api } from './lib/api'
 import { isTownRun } from './lib/recovery'
 import {
+  isOrdersLink,
   parseDeepLink,
   useUrlReflection,
 } from './lib/deeplink'
@@ -19,10 +20,11 @@ import { BenchTab } from './components/BenchTab'
 import { LiveTab } from './components/LiveTab'
 import { CompareTab } from './components/CompareTab'
 import { RecoveryTab } from './components/recovery/RecoveryTab'
+import { OrderConsole } from './components/orders/OrderConsole'
 import { Scoreboard } from './components/Scoreboard'
 import { DataChip, ProvenancePanel } from './components/ProvenancePanel'
 
-const TABS: TabId[] = ['map', 'bench', 'live', 'compare', 'recovery']
+const TABS: TabId[] = ['map', 'bench', 'live', 'compare', 'recovery', 'orders']
 
 // Page size for deep-link paging — match the single-run loader's 50.
 const PAGE = 50
@@ -49,7 +51,9 @@ interface CompareInit {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<TabId>('map')
+  const [tab, setTab] = useState<TabId>(() =>
+    isOrdersLink(window.location.search) ? 'orders' : 'map',
+  )
   const [timeline, dispatch] = useReducer(timelineReducer, initialTimelineState)
   const [runs, setRuns] = useState<RunSummary[]>([])
   // Map and Compare draw the town map; runs of other domains go to Recovery only.
@@ -244,6 +248,7 @@ export default function App() {
   // Reflect the active tab's scrub/playback state. COMPARE reflects the shared
   // controller; MAP reflects the single-run cursor. Other tabs write nothing.
   const reflectState = ((): ReflectedState => {
+    if (tab === 'orders') return { kind: 'orders' }
     if (tab === 'recovery' && recoveryState?.kind === 'recovery') return recoveryState
     if (tab === 'compare' && compareState?.leftRunId && compareState.rightRunId) {
       const seed = runs.find((r) => r.run_id === compareState.leftRunId)?.seed
@@ -289,24 +294,24 @@ export default function App() {
   return (
     <div className="flex flex-col h-screen bg-eoc-ground text-eoc-primary overflow-hidden">
       {/* Header */}
-      <header className="flex items-center justify-between px-4 py-2 border-b border-eoc-border bg-eoc-surface shrink-0">
+      <header className="flex flex-wrap gap-y-1 items-center justify-between px-4 py-2 border-b border-eoc-border bg-eoc-surface shrink-0">
         <div className="flex items-center gap-3">
           <div className="w-2 h-2 rounded-full bg-signal-amber animate-pulse" />
           <span className="font-mono text-signal-amber text-sm tracking-widest uppercase">
             Aftershock Observatory
           </span>
         </div>
-        <Scoreboard tick={timeline.ticks[timeline.cursor] ?? null} />
+        {tab !== 'orders' && <Scoreboard tick={timeline.ticks[timeline.cursor] ?? null} />}
         <div className="flex items-center gap-2">
           {/* DATA chip — mounted ONLY when the active MAP run carries a
               scenario; a synthetic run renders nothing here (no inert chip). */}
-          {activeScenario && (
+          {activeScenario && tab !== 'orders' && (
             <DataChip
               active={provenanceOpen}
               onClick={() => setProvenanceOpen((v) => !v)}
             />
           )}
-          <nav className="flex gap-1">
+          <nav className="flex flex-wrap gap-1">
             {TABS.map((t) => (
               <button
                 key={t}
@@ -365,6 +370,7 @@ export default function App() {
             onStateChange={setRecoveryState}
           />
         )}
+        {tab === 'orders' && <OrderConsole />}
       </main>
 
       {/* Provenance deep-dive — floats over the app as a right-anchored sheet.

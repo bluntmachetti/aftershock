@@ -491,7 +491,7 @@ export interface LiveWsMessage {
 
 // ---- UI state ----
 
-export type TabId = 'map' | 'bench' | 'live' | 'compare' | 'recovery'
+export type TabId = 'map' | 'bench' | 'live' | 'compare' | 'recovery' | 'orders'
 
 export interface TimelineState {
   runId: string | null
@@ -755,3 +755,70 @@ export type IncidentBoard =
       columns: { id: string; title: string }[]
       frames: Record<string, BoardFrame>
     }
+
+// ---- Order recovery console (GET /api/orders/*) ----
+
+export type OrderSeat =
+  | 'incident_command' | 'security' | 'identity' | 'platform'
+  | 'application' | 'operations' | 'communications'
+export type OrderRoute = 'primary' | 'secondary' | 'manual'
+export type OrderResult = 'on_time' | 'late' | 'unsafe'
+
+export interface OrderSettings {
+  repair: 'short' | 'long'
+  backup: boolean
+  playbook: 'none' | 'trust' | 'check'
+  silent: OrderSeat | null
+  from_step: number | null
+}
+
+export interface OrderOutcome {
+  counted: number
+  on_time: number
+  late: number
+  unsafe: number
+  never: number
+  safety_pass: boolean
+}
+
+/** One recorded event; which optional fields are set depends on `kind`. */
+export interface OrderEvent {
+  kind: string
+  actor?: string
+  by?: string
+  item_id?: string
+  topic?: string
+  route?: OrderRoute
+  owner?: string
+  previous_owner?: string | null
+  mechanism?: string
+  order_id?: string
+  order_ids?: string[]
+  /** What a model-backed seat gave as its reason. Never set for a scripted seat. */
+  reason?: string
+}
+
+export interface OrderStep {
+  step: number
+  routes: Record<OrderRoute, { enabled: boolean; approved: boolean; safe: boolean }>
+  repair: { state: string; progress: number; owner: OrderSeat }
+  shared_dependency_confirmed: boolean
+  released: { order_id: string; route: OrderRoute; result: OrderResult }[]
+  events: OrderEvent[]
+}
+
+export interface OrderReplay {
+  replay_version: number
+  /** Set for a recorded live-model run only. */
+  id?: string
+  settings: OrderSettings
+  models: Partial<Record<OrderSeat, string>>
+  seed: number
+  horizon: number
+  repair_steps: number
+  orders: { order_id: string; arrival: number; deadline: number; counted: boolean; must_hold: boolean }[]
+  steps: OrderStep[]
+  outcome: OrderOutcome
+}
+
+export type OrderRecordedEntry = Required<Pick<OrderReplay, 'id' | 'settings' | 'models' | 'outcome'>>
