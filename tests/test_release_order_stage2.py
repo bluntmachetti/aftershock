@@ -25,6 +25,7 @@ def row(condition: str = GATED[0], seed: int = 100, gain: int = 10, **changes: A
             "original_on_time": 50, "on_time": 50 + gain, "unsafe": False,
             "original_unsafe": False, "eligible_unfinished": 0,
             "original_eligible_unfinished": 0, "missed_limits": [], "slots_fell_at": [],
+            "limits": {"met": 60, "missed": 0, "open": 0, "never_set": 0},
             "candidates_expired": 3, "files_identical": False, "to_late": [],
             "measures": {"lateness": {"total": 7, "worst": 5}},
             "original_measures": {"lateness": {"total": 4, "worst": 3}}, **changes}

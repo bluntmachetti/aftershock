@@ -1,5 +1,5 @@
 """``python -m aftershock.studies.release_order``: stage 1; the lifecycle under the chosen
-allowance; stage 2 and what its freeze names; one run of the active rule of a saved log."""
+allowance; stage 2 and what its freeze names; one run of the active policy of a saved log."""
 
 from __future__ import annotations
 
@@ -9,10 +9,7 @@ import sys
 from pathlib import Path
 
 from aftershock.studies.release_order import stage2, study
-
-
-def _allowance(text: str) -> int | None:
-    return None if text == study.label(None) else int(text)
+from aftershock.studies.release_order.policy import policy_parts
 
 
 def _say(line: str) -> None:
@@ -28,12 +25,12 @@ def main(argv: list[str] | None = None) -> int:
                        help="the recorded studies (default: bench/studies)")
     stage.add_argument("--workers", type=int, default=study.MAX_WORKERS, choices=(1, 2))
     stage.add_argument("--overwrite", action="store_true")
-    one = commands.add_parser("run-active", help="load the active rule by hash and run it")
+    one = commands.add_parser("run-active", help="load the active policy (rule and waiting limit) "
+                              "by hash and run it")
     one.add_argument("--registry", type=Path, required=True)
     one.add_argument("--sha256", required=True)
     one.add_argument("--condition", choices=sorted(study.CONDITIONS), required=True)
     one.add_argument("--seed", type=int, choices=study.SEEDS, required=True)
-    one.add_argument("--allowance", type=_allowance, default=None)
     one.add_argument("--out", type=Path, required=True)
     cycle = commands.add_parser("lifecycle", help="the lifecycle under the chosen allowance")
     cycle.add_argument("--out", type=Path, required=True)
@@ -52,10 +49,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "run-active":
-        rule = study.load_active(args.registry, args.sha256)
+        rule, allowance = policy_parts(study.load_active(args.registry, args.sha256))
         row = study.execute(study.job("fresh-process", args.condition, args.seed, rule,
-                                      args.allowance), args.out)
-        print(json.dumps({"files": row["files"], "problems": row["problems"]}, sort_keys=True))
+                                      allowance), args.out)
+        print(json.dumps({"files": row["files"], "problems": row["problems"],
+                          "waiting_allowance": row["allowance"]}, sort_keys=True))
         return 1 if row["problems"] else 0
 
     if args.command == "identity":

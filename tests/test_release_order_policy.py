@@ -1,0 +1,223 @@
+"""A promoted policy keeps its waiting limit, and limits nobody could check do not pass."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from aftershock.playbooks import PlaybookRegistry, document_sha256
+from aftershock.studies.release_order import stage2, study
+from aftershock.studies.release_order.__main__ import main
+from aftershock.studies.release_order.limits import (
+    count_groups,
+    limit_groups,
+    limit_problems,
+)
+from aftershock.studies.release_order.policy import (
+    UNRESTRICTED,
+    make_policy,
+    policy_parts,
+    validate_policy,
+)
+from aftershock.studies.release_order.rules import RuleError, validate_rule
+
+RULE_SHA256 = "5a18e8484864e40ca29513b276154d246eecea1c5694e95f8edd1c8432d9568d"
+RECORDED = Path(__file__).resolve().parents[1] / "bench" / "studies" / "order-release-rule"
+
+
+# --- the policy document --------------------------------------------------------------------
+
+
+def test_a_policy_is_the_rule_and_its_limit_under_one_hash() -> None:
+    policy = make_policy(study.REVISED, 4)
+    assert policy_parts(policy) == (study.REVISED, 4)
+    assert document_sha256(policy["rule"]) == RULE_SHA256  # the rule's own hash is unchanged
+    hashes = {document_sha256(make_policy(study.REVISED, w)) for w in (0, 1, 4, None)}
+    assert len(hashes | {RULE_SHA256}) == 5
+    assert make_policy(study.REVISED, None)["waiting_allowance"] == UNRESTRICTED
+    assert policy_parts(make_policy(study.REVISED, None)) == (study.REVISED, None)
+
+
+@pytest.mark.parametrize("change", [
+    {"waiting_allowance": None}, {"waiting_allowance": -1}, {"waiting_allowance": True},
+    {"waiting_allowance": 4.0}, {"waiting_allowance": "4"}, {"policy_format": 2},
+    {"policy_format": True}, {"rule": study.INVALID}, {"rule": None}, {"extra": 1},
+])
+def test_malformed_policies_are_refused(change: dict) -> None:
+    with pytest.raises(RuleError):
+        validate_policy({**make_policy(study.REVISED, 4), **change})
+
+
+def test_a_policy_without_a_limit_is_refused() -> None:
+    with pytest.raises(RuleError, match="bare rule"):
+        validate_policy(study.REVISED)
+    policy = make_policy(study.REVISED, 4)
+    del policy["waiting_allowance"]
+    with pytest.raises(RuleError, match="exactly the keys"):
+        validate_policy(policy)
+    with pytest.raises(RuleError, match="bare rule"):
+        PlaybookRegistry(validate_policy).create(study.REVISED, None, "t")
+
+
+# --- reloading ------------------------------------------------------------------------------
+
+
+def save(path: Path, document: dict[str, Any], validate: Any = validate_policy) -> str:
+    registry = PlaybookRegistry(validate)
+    sha = registry.create(document, None, "t")
+    registry.propose(sha)
+    registry.promote(sha, "t")
+    path.write_text(registry.dumps(), encoding="utf-8")
+    return sha
+
+
+def run_active(path: Path, sha: str, out: Path, *more: str) -> int:
+    return main(["run-active", "--registry", str(path), "--sha256", sha, "--condition",
+                 "present", "--seed", "11", "--out", str(out), *more])
+
+
+@pytest.mark.parametrize(("allowance", "shown"), [(4, "4"), (None, UNRESTRICTED)])
+def test_reloading_runs_under_the_promoted_limit(
+        allowance: int | None, shown: str, tmp_path: Path,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    sha = save(tmp_path / "log.json", make_policy(study.REVISED, allowance))
+    assert run_active(tmp_path / "log.json", sha, tmp_path / "out") == 0
+    printed = json.loads(capsys.readouterr().out)
+    direct = study.execute(study.job("direct", "present", 11, study.REVISED, allowance),
+                           tmp_path)
+    assert printed["waiting_allowance"] == direct["allowance"] == shown
+    assert printed["files"] == direct["files"]
+    (manifest,) = (tmp_path / "out").glob("*/*/run.json")
+    assert json.loads(manifest.read_text())[study.MANIFEST_KEY]["waiting_allowance"] == shown
+
+
+def test_the_limit_cannot_be_overridden_or_edited_on_reload(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "log.json"
+    sha = save(path, make_policy(study.REVISED, 4))
+    with pytest.raises(SystemExit):
+        run_active(path, sha, tmp_path / "out", "--allowance", UNRESTRICTED)
+    assert "--allowance" in capsys.readouterr().err
+    data = json.loads(path.read_text())
+    data["documents"][sha]["waiting_allowance"] = UNRESTRICTED
+    path.write_text(json.dumps(data))
+    with pytest.raises(study.StudyError, match="altered"):
+        study.load_active(path, sha)
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_log_that_promoted_a_bare_rule_is_refused(tmp_path: Path) -> None:
+    """The format before the limit was part of the version."""
+    sha = save(tmp_path / "log.json", study.REVISED, validate_rule)
+    assert sha == RULE_SHA256
+    with pytest.raises(RuleError, match="bare rule"):
+        study.load_active(tmp_path / "log.json", sha)
+
+
+# --- limits ---------------------------------------------------------------------------------
+
+
+def test_every_order_is_in_one_group() -> None:
+    shadow = {"early": 0, "met": 1, "late": 1, "lost": 2, "open": 7, "met-after": 8}
+    released = {"early": 0, "met": 4, "late": 5, "met-after": 9, "extra": 3}
+    groups = limit_groups([*shadow, "extra", "waits"], shadow, released, 3, 10)
+    assert groups == {"met": ["early", "met", "met-after"], "missed": ["late", "lost"],
+                      "open": ["open"], "never_set": ["extra", "waits"]}
+    # The last tick of the run is inside it.
+    assert limit_groups(["a"], {"a": 6}, {}, 3, 10)["missed"] == ["a"]
+    none = limit_groups([*shadow], shadow, released, None, 10)
+    assert count_groups(none) == {"met": 0, "missed": 0, "open": 0, "never_set": 6}
+
+
+def counts(met: int = 5, missed: int = 0, open_: int = 0, never_set: int = 0
+           ) -> dict[str, int]:
+    return {"met": met, "missed": missed, "open": open_, "never_set": never_set}
+
+
+BAD = [counts(met=0), counts(open_=1), counts(missed=1), counts(met=0, open_=3),
+       counts(met=0, never_set=3)]
+
+
+@pytest.mark.parametrize("bad", BAD)
+def test_missed_open_and_untested_limits_are_problems(bad: dict) -> None:
+    assert limit_problems(counts()) == limit_problems(counts(never_set=9)) == []
+    assert limit_problems(bad)
+
+
+@pytest.mark.parametrize("bad", BAD)
+def test_the_adoption_gate_fails_on_them(bad: dict) -> None:
+    def rows(on_time: int, **changes: Any) -> list[dict[str, Any]]:
+        return [{"condition": c, "seed": 11, "on_time": on_time, "eligible_unfinished": 0,
+                 "safety_pass": True, "duplicates": 0, "problems": [], "allowance": "4",
+                 "limits": counts(), **changes} for c in study.GATED]
+
+    assert study.adoption_gate(rows(6), rows(5), (11,))["passed"]
+    assert not study.adoption_gate(rows(6, limits=bad), rows(5), (11,))["passed"]
+    # An unrestricted policy says that it has no limits, so there is nothing to test.
+    free = rows(6, limits=counts(met=0, never_set=9), allowance=UNRESTRICTED)
+    assert study.adoption_gate(free, rows(5), (11,))["passed"]
+
+
+@pytest.mark.parametrize("bad", BAD)
+def test_stage_two_fails_on_them_in_a_gated_condition_only(bad: dict) -> None:
+    def summary(condition: str) -> dict[str, dict[str, Any]]:
+        return stage2.limit_summary([
+            {"condition": study.GATED[0], "seed": 1, "limits": counts()},
+            {"condition": condition, "seed": 2, "limits": bad},
+            {"condition": condition, "seed": 3, "crashed": "x"}])
+
+    gated = summary(study.GATED[1])
+    assert stage2.with_limits("pass", gated) == "fail"
+    assert stage2.with_limits("invalid", gated) == "invalid"
+    assert "seed 2" in gated[study.GATED[1]]["problems"][0]
+    reported = summary(stage2.REPORTED[0])
+    assert stage2.with_limits("pass", reported) == "pass"
+    assert reported[stage2.REPORTED[0]]["problems"]
+
+
+def test_a_run_that_ends_too_early_has_open_limits(tmp_path: Path) -> None:
+    row = study.execute(study.job("x", "no-takeover", 11, study.REVISED, 4), tmp_path)
+    guard, limits = row["guard"], row["limits"]
+    assert guard["kept"] and limits["missed"] == 0  # nothing broken, and yet:
+    assert limits["open"] > 0 and limits["never_set"] > 0
+    assert guard["tested"] + len(guard["untestable"]) == limits["met"] + limits["open"]
+    assert sum(limits.values()) == len(row["queue"]["first_seen"])
+
+
+# --- what the report says about the recorded run --------------------------------------------
+
+
+def test_the_report_states_the_recorded_limits_and_cost_without_gain() -> None:
+    text = " ".join((RECORDED / "RESULTS.md").read_text(encoding="utf-8").split())
+    cells = json.loads((RECORDED / "cells.json").read_text(encoding="utf-8"))
+
+    def of(*conditions: str) -> list[dict[str, Any]]:
+        return [r for r in cells if r["condition"] in conditions]
+
+    def late(r: dict[str, Any]) -> int:
+        return r["measures"]["lateness"]["total"] - r["original_measures"]["lateness"]["total"]
+
+    for condition in study.GATED:
+        assert sum(r["guard"]["tested"] for r in of(condition)) == 24_298
+        assert not any(r["guard"]["untestable"] for r in of(condition))
+    assert "all 24,298 limits" in text
+    assert sum(r["guard"]["tested"] for r in of(*stage2.CONTROLS)) == 11_063
+    assert "11,063" in text
+    reported = of(*stage2.REPORTED)
+    assert sum(r["guard"]["tested"] for r in reported) == 2_100
+    assert sum(len(r["guard"]["untestable"]) for r in reported) == 240 == 50 + 190
+    assert sum(r["original_measures"]["unfinished_total"] for r in reported) == 1_289
+    for words in ("2,150 limits were met", "190 were still open", "1,289 orders"):
+        assert words in text
+
+    gated = of(*study.GATED)
+    no_gain = [sum(late(r) > 0 and r["on_time"] == r["original_on_time"] for r in of(c))
+               for c in study.GATED]
+    assert no_gain == [62, 13]
+    assert sum(late(r) > 0 for r in gated) == 731 and not any(late(r) < 0 for r in gated)
+    assert ("In 75 of 800 comparisons (62 of 400 with the owner present, 13 of 400 with a "
+            "takeover) total lateness rose and no extra order was on time. Total lateness "
+            "rose in 731 of 800 and fell in none.") in text

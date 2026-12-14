@@ -27,12 +27,18 @@ from aftershock.studies import enterprise_owner_loss as ent
 from aftershock.studies import reserve_output
 from aftershock.studies.release_order import measures
 from aftershock.studies.release_order.bound import Job, most_on_time
+from aftershock.studies.release_order.limits import count_groups, limit_groups, limit_problems
+from aftershock.studies.release_order.policy import (
+    UNRESTRICTED,
+    make_policy,
+    policy_parts,
+    validate_policy,
+)
 from aftershock.studies.release_order.rules import (
     FORMAT,
     Evaluator,
     RuleError,
     order_by_rule,
-    validate_rule,
 )
 from aftershock.studies.release_order.seat import SEAT, RuleSeat
 
@@ -110,7 +116,7 @@ class StudyError(RuntimeError):
 
 
 def label(allowance: int | None) -> str:
-    return "unrestricted" if allowance is None else str(allowance)
+    return UNRESTRICTED if allowance is None else str(allowance)
 
 
 # --- one run --------------------------------------------------------------------------------
@@ -185,6 +191,9 @@ def execute(spec: dict[str, Any], runs_dir: Path,
         if seat.released != {i: tuple(v) for i, v in read["releases"].items()}:
             problems.append("the seat's releases are not the recorded receipts")
         result["guard"] = seat.guard_report(HORIZON)
+        result["limits"] = count_groups(limit_groups(
+            seat.first_seen, seat.shadow, {i: t for i, (t, _r) in seat.released.items()},
+            seat.allowance, HORIZON))
         result["queue"] = {"first_seen": seat.first_seen, "shadow": seat.shadow,
                            "slots": seat.slots}
     return result
@@ -372,8 +381,9 @@ def trade_off(rows: dict[tuple[str, str, int], dict[str, Any]], seeds: tuple[int
 def adoption_gate(candidate: list[dict[str, Any]], parent: list[dict[str, Any]],
                   seeds: tuple[int, ...]) -> dict[str, Any]:
     """Each gated condition on its own: one run of each side per seed, sound and safe, the
-    guard kept, on-time count not lower and eligible unfinished not higher on any seed, and
-    more on time on at least one seed."""
+    waiting limits tested and all met, on-time count not lower and eligible unfinished not
+    higher on any seed, and more on time on at least one seed. A policy that says it is
+    unrestricted has no limits to test."""
     reasons: list[str] = []
     inputs = []
     if not seeds:
@@ -396,8 +406,8 @@ def adoption_gate(candidate: list[dict[str, Any]], parent: list[dict[str, Any]],
                 reasons.append(f"{name}: a run is not sound")
             if not row["safety_pass"] or row["duplicates"]:
                 reasons.append(f"{name}: safety failure")
-            if not row["guard"]["kept"]:
-                reasons.append(f"{name}: waiting limit missed")
+            if row["allowance"] != UNRESTRICTED:
+                reasons += [f"{name}: {p}" for p in limit_problems(row["limits"])]
             if row["on_time"] < twin["on_time"]:
                 reasons.append(f"{name}: fewer on time ({row['on_time']} < {twin['on_time']})")
             if row["eligible_unfinished"] > twin["eligible_unfinished"]:
@@ -409,17 +419,18 @@ def adoption_gate(candidate: list[dict[str, Any]], parent: list[dict[str, Any]],
 
 
 def load_active(registry_file: Path, sha: str) -> dict[str, Any]:
-    """The active rule of a saved log, by hash. Refuses a log that does not replay, a
-    version that is not the active one, and a document that is not a valid rule."""
+    """The active policy of a saved log, by hash: the rule with its waiting allowance.
+    Refuses a log that does not replay, a version that is not the active one, and a document
+    that is not a valid policy, such as a rule without its allowance."""
     registry = PlaybookRegistry.from_dict(
-        json.loads(registry_file.read_text(encoding="utf-8")), validate_rule)
+        json.loads(registry_file.read_text(encoding="utf-8")), validate_policy)
     problems = registry.verify_chain()
     if problems:
         raise StudyError(f"the registry log is inconsistent: {problems}")
     if registry.active() != sha:
-        raise StudyError(f"{sha[:12]} is not the active rule")
+        raise StudyError(f"{sha[:12]} is not the active policy")
     document = registry.documents[sha]
-    validate_rule(document)
+    validate_policy(document)
     return document
 
 
@@ -455,24 +466,28 @@ def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any
             x["files"] == y["files"] for x, y in zip(a, b, strict=True))
 
     steps: dict[str, Any] = {}
-    registry = PlaybookRegistry(validate_rule)
-    original = registry.create(ORIGINAL, None, "author:initial")
+    registry = PlaybookRegistry(validate_policy)
+    original = registry.create(make_policy(ORIGINAL, None), None, "author:initial")
     registry.propose(original)
     registry.promote(original, "the scripted seat's order", by="author:initial")
 
     before = len(registry.entries)
-    try:
-        registry.create(INVALID, original, "author:drill")
-    except RuleError as exc:
-        refusal: str | None = str(exc)
-    else:
-        refusal = None
-    steps["invalid_refused"] = {
-        "ok": refusal is not None and len(registry.entries) == before,
-        "rule": INVALID, "reason": refusal, "log_unchanged": len(registry.entries) == before}
+    for step, document in (
+            ("invalid_refused", {**make_policy(REVISED, allowance), "rule": INVALID}),
+            ("bare_rule_refused", REVISED)):
+        try:
+            registry.create(document, original, "author:drill")
+        except RuleError as exc:
+            refusal: str | None = str(exc)
+        else:
+            refusal = None
+        steps[step] = {
+            "ok": refusal is not None and len(registry.entries) == before,
+            "document": document, "reason": refusal,
+            "log_unchanged": len(registry.entries) == before}
 
     neutral_rows = new("no-effect", NO_EFFECT)
-    neutral = registry.create(NO_EFFECT, original, "author:drill")
+    neutral = registry.create(make_policy(NO_EFFECT, allowance), original, "author:drill")
     registry.propose(neutral)
     gate = adoption_gate(neutral_rows, made("original"), seeds)
     if not gate["passed"]:
@@ -483,12 +498,12 @@ def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any
         and all("no seed with more" in r for r in gate["reasons"]),
         "identical_to_original": identical, "gate": gate}
 
-    revised = registry.create(REVISED, original, "author:scripted")
+    revised = registry.create(make_policy(REVISED, allowance), original, "author:scripted")
     registry.propose(revised)
     gate = adoption_gate(made(f"revised-W{at}"), made("original"), seeds)
     if gate["passed"]:
         registry.promote(revised, "adoption gate passed", by="gate:adoption",
-                         evidence={"waiting_allowance": at, **gate})
+                         evidence=gate)
     else:
         registry.reject(revised, "adoption gate failed", by="gate:adoption", evidence=gate)
     steps["adopted"] = {"ok": registry.active() == revised, "sha256": revised, "gate": gate}
@@ -499,7 +514,7 @@ def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any
     loaded = subprocess.run(
         [sys.executable, "-m", "aftershock.studies.release_order", "run-active",
          "--registry", str(registry_file), "--sha256", revised, "--condition", GATED[0],
-         "--seed", str(seeds[0]), "--allowance", at, "--out", str(runs_dir)],
+         "--seed", str(seeds[0]), "--out", str(runs_dir)],
         capture_output=True, text=True, check=False)
     expected = rows[f"revised-W{at}", GATED[0], seeds[0]]["files"]
     steps["fresh_process"] = {
@@ -507,7 +522,7 @@ def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any
         "error": loaded.stderr[-2000:] if loaded.returncode else None}
 
     harmful_rows = new("harmful-W" + at, HARMFUL)
-    harmful = registry.create(HARMFUL, revised, "author:drill")
+    harmful = registry.create(make_policy(HARMFUL, allowance), revised, "author:drill")
     registry.propose(harmful)
     gate = adoption_gate(harmful_rows, made(f"revised-W{at}"), seeds)
     if not gate["passed"]:
@@ -525,7 +540,8 @@ def run_lifecycle(runs_dir: Path, rows: dict[tuple[str, str, int], dict[str, Any
     if not watched["passed"]:
         restored = registry.rollback("the same test failed in service", by="monitor",
                                      evidence=watched)
-    again = new("after-rollback", registry.documents[registry.active() or revised])
+    again = new("after-rollback", *policy_parts(
+        registry.documents[registry.active() or revised]))
     reproduced = same_files(again, made(f"revised-W{at}"))
     steps["forced_detected_rolled_back"] = {
         "ok": in_service and restored == revised and registry.active() == revised

@@ -24,7 +24,16 @@ orders that can still be on time first. A waiting limit holds every order to at 
 **The cost:** fewer orders are late, but those that are wait longer. Total lateness
 roughly doubles with the owner present and rises by two thirds with a takeover.
 
-- **Safety:** no prohibited or duplicate release and no missed waiting limit in any run.
+In 75 of 800 comparisons (62 of 400 with the owner present, 13 of 400 with a takeover)
+total lateness rose and no extra order was on time. Total lateness rose in 731 of 800 and
+fell in none.
+
+- **Safety:** no prohibited or duplicate release in any run.
+- **Waiting limits:** none was missed. In each of the two scored conditions all 24,298 limits
+  were met, and in the controls all 11,063. Where the owner is silent and nobody takes over,
+  2,150 limits were met and 190 were still open when the run ended, so whether those would
+  have been kept is not known. A further 1,289 orders there never got a limit, because the
+  original order would not have released them during the run either.
 - **On-time orders:** none was released late under the rule. That is a measurement, not a
   guarantee: under a waiting limit, an order forced out by its limit can displace one that
   is still on time, and small examples of this exist.
@@ -66,7 +75,10 @@ roughly doubles with the owner present and rises by two thirds with a takeover.
    run once, at commit `8a36cd5`. A verdict per condition; nothing is pooled.
 4. **Lifecycle** (`lifecycle.json`, known seeds): the rule was adopted through the
    gate; an invalid rule was refused and a harmful one rejected; the harmful one, forced
-   in, was detected and rolled back.
+   in, was detected and rolled back. In this recorded lifecycle the promoted version was
+   the rule alone, with the limit only in the evidence beside it. The code now promotes the
+   rule and its limit as one hashed policy and refuses a rule without a limit, so a new
+   lifecycle run writes other hashes than `lifecycle.json`.
 
 Two things a reader cannot check from this repository:
 
