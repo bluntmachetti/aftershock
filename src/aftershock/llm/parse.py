@@ -49,6 +49,23 @@ class LLMParseError(Exception):
     """Raised when the LLM output cannot be parsed or validated. Carries a short reason."""
 
 
+_NULL_RECIPIENTS = frozenset({"", "null", "none"})
+
+
+def normalise_recipient(value: str | None) -> str | None:
+    """Map null-like recipient strings to None; pass anything else through unchanged.
+
+    Models often write the JSON skeleton's placeholder literally ("null", "None") or
+    an empty string when they mean "no recipient". Those (any case, surrounding
+    whitespace ignored) become None. Every other value — including an unknown agent
+    id — is returned as-is so the kernel can judge it and report back a reason.
+    Applied under the current protocol only; the legacy path never normalised.
+    """
+    if value is None or value.strip().lower() in _NULL_RECIPIENTS:
+        return None
+    return value
+
+
 _FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
 

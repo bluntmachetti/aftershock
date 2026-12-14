@@ -31,20 +31,31 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import (
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Query,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from aftershock.kernel.engine import Engine
 from aftershock.kernel.recorder import Recorder, load_run
+from aftershock.kernel.versions import TICK_ACCOUNTING_VERSION
 from aftershock.town.arms import build_arm
 from aftershock.town.scenario import (
     ScenarioPack,
@@ -254,12 +265,28 @@ def _validate_run_id(run_id: str, runs_root: Path) -> Path:
     """Validate run_id and return the resolved run directory.
 
     Raises HTTPException(404) for any invalid or path-traversal input. Resolves
-    nested episode dirs (see ``_resolve_run_dir``) transparently.
+    nested episode dirs (see ``_resolve_run_dir``) transparently. A run directory
+    holding a link that leaves the served root is refused the same way: the id
+    check covers the directory, and this covers the files read from inside it.
     """
     candidate = _resolve_run_dir(run_id, runs_root)
-    if candidate is None:
+    if candidate is None or _has_link_leaving(candidate, runs_root):
         raise HTTPException(status_code=404, detail="not found")
     return candidate
+
+
+def _has_link_leaving(run_dir: Path, runs_root: Path) -> bool:
+    """True if an entry directly inside ``run_dir`` is a link to outside ``runs_root``."""
+    resolved_root = runs_root.resolve()
+    with os.scandir(run_dir) as entries:
+        for entry in entries:
+            if not entry.is_symlink():
+                continue
+            try:
+                Path(entry.path).resolve().relative_to(resolved_root)
+            except ValueError:
+                return True
+    return False
 
 
 def _validate_scenario_id(scenario_id: str, scenarios_root: Path) -> Path:
@@ -385,6 +412,357 @@ def _count_ndjson_lines(path: Path) -> int:
     return total
 
 
+def _primary_metric_spec(manifest: dict[str, Any], domain_id: str | None) -> dict[str, Any] | None:
+    """The primary metric's {name, unit, direction} from the manifest, else the domain.
+
+    Manifests written by the domain runner carry their metric specs; older Town
+    manifests do not, so the domain's own declaration fills in (``lives_saved``).
+    """
+    specs = manifest.get("metrics")
+    if not isinstance(specs, list):
+        if domain_id is None:
+            return None
+        try:
+            from aftershock.domains import get_domain
+
+            specs = [m.to_dict() for m in get_domain(domain_id).metrics()]
+        except Exception:  # noqa: BLE001 — an unknown domain simply has no metric spec
+            return None
+    for spec in specs:
+        if isinstance(spec, dict) and spec.get("primary") and spec.get("name"):
+            return {"name": spec["name"], "unit": spec.get("unit"),
+                    "direction": spec.get("direction")}
+    return None
+
+
+def _controller_kinds(manifest: dict[str, Any]) -> list[str] | None:
+    """Sorted seat controller kinds (scripted / llm / ...) the manifest records, or None.
+
+    A wrapped seat (``kind: gated``) reports the controller it wraps; a seat that
+    plays back a recording reports ``replay``, and ``replay`` is also added when the
+    run is a replay of another run. Older manifests do not describe their
+    controllers; for those this is None (not guessed).
+    """
+    controllers = (manifest.get("effective_config") or {}).get("controllers")
+    kinds: set[str] = set()
+    if isinstance(controllers, dict):
+        for desc in controllers.values():
+            if not isinstance(desc, dict):
+                continue
+            if str(desc.get("class", "")).endswith(".ReplayAgent"):
+                kinds.add("replay")
+            elif desc.get("controller_kind") or desc.get("kind"):
+                kinds.add(str(desc.get("controller_kind") or desc["kind"]))
+    if manifest.get("replay"):
+        kinds.add("replay")
+    return sorted(kinds) if kinds else None
+
+
+def _recovery_fields(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Additive, domain-aware /api/runs fields, read from the manifest alone (cheap).
+
+    ``scenario_id`` (not ``scenario``) because the list row's ``scenario`` already
+    carries the real-data pack block the Map tab reads.
+    """
+    from aftershock.replay import run_spec
+
+    try:
+        spec = run_spec(manifest, 0)
+        domain, scenario_id, controller = spec.domain, spec.scenario, spec.controller
+    except Exception:  # noqa: BLE001 — a manifest we cannot read still lists, without these
+        domain = scenario_id = controller = None
+    metric = _primary_metric_spec(manifest, domain)
+    if metric is not None:
+        value = (manifest.get("final_scores") or {}).get(metric["name"])
+        metric = {**metric, "value": value if isinstance(value, int | float) else None}
+    return {
+        "domain": domain,
+        "scenario_id": scenario_id,
+        "controller": controller,
+        "controller_kinds": _controller_kinds(manifest),
+        "primary_metric": metric,
+    }
+
+
+_NO_OBSERVATIONS = "this run was not recorded with observations"
+
+
+# --- Recovery routes: how much they read, and what text they pass on -----------------------
+
+# Most bytes of regular files directly inside a run directory that the Recovery routes
+# will read for one request. A run of the recorded studies is one to two megabytes.
+_RECOVERY_MAX_RUN_BYTES = 16 * 1024 * 1024
+# Most bytes one Recovery response may be. The largest from a recorded study run is the
+# incident board, about 0.2 MB.
+_RECOVERY_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+# Responses derived from a run's files (evidence export, incident board, the seat errors
+# to withhold) kept in memory, as encoded bytes.
+_RECOVERY_CACHE_ENTRIES = 16
+# ... and the most bytes of them, whatever their number.
+_RECOVERY_CACHE_BYTES = 32 * 1024 * 1024
+_RUN_TOO_LARGE = "not a readable run: its files exceed the size the Recovery view reads"
+_RESPONSE_TOO_LARGE = "not a readable run: the document derived from it is too large to serve"
+_WITHHELD_ERROR = "[error text withheld from the web view; it is in the run's own files]"
+_WITHHELD_PATH = "[path withheld]"
+# What is taken for an address or a path, and replaced:
+#   - anything with a scheme (``https://…``, ``file://…``);
+#   - an absolute path, of one segment or more, with one or more leading slashes
+#     (``/x``, ``/srv/a/b``, ``//server/share``);
+#   - a path from a home directory (``~/x``, ``~name/x``), from here (``./x``, ``../x``)
+#     or from a variable (``$HOME/x``, ``${TMP}/x``);
+#   - a Windows path with a drive (``C:\x``, ``C:/x``) or a server (``\\server\share``).
+# A slash that follows a word character or a percent sign ("orders/tick", "3/4",
+# "and/or", "50%/tick") is not a path.
+# A long unbroken token costs time in proportion to its length: the scheme is looked
+# for in the 16 characters before "://", not in the whole token, and a home or variable
+# name of any length is read once, from a place the pattern can start at only once
+# (the character before it must not be one the name itself could hold).
+_PATH_END = r"[^\s'\":,;<>)\]}]"
+_PATH_OR_URL_RE = re.compile(
+    r"[A-Za-z][A-Za-z0-9+.-]{0,15}://[^\s'\"<>)\]}]+"
+    rf"|(?<![\w./~%$}}\\-])(?:~[\w.-]*|\.{{1,2}}|\$\{{?[A-Za-z_]\w*\}}?)?"
+    rf"/+(?:(?!/){_PATH_END})+(?:/{_PATH_END}*)*"
+    r"|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s'\"<>)\]}]+"
+    r"|(?<!\\)\\\\[^\s\\'\"<>)\]}]+(?:\\[^\s'\"<>)\]}]*)*"
+)
+# How much of a seat's error text other records quote (see validity.py).
+_QUOTED_ERROR_CHARS = 160
+# An error text shorter than this is withheld only where it is the whole of a value.
+# Replacing a word such as "tick" wherever it occurs would damage the record and hide
+# nothing.
+_SHORT_ERROR_CHARS = 16
+# Searching a response for seat error text costs (texts to look for) x (text searched).
+# The allowance is in characters compared, with a fixed charge per string; a study run
+# with a few hundred distinct errors uses well under a tenth of it. Past it the route
+# refuses rather than serve text it has not searched.
+_WITHHOLD_MAX_WORK = 2_000_000_000
+_WITHHOLD_STRING_CHARGE = 64
+_TOO_MUCH_TO_WITHHOLD = ("not a readable run: more seat error text than the web view "
+                         "searches a response for; the run's own files are complete")
+
+
+class _TooMuchToWithhold(Exception):
+    """Withholding the seat errors from this response would exceed the work allowance."""
+
+
+def _run_files_stamp(run_dir: Path) -> tuple[tuple[str, int, int], ...]:
+    """(name, size, modification time) of each regular file directly inside ``run_dir``.
+
+    Raises HTTPException(422) when together they exceed ``_RECOVERY_MAX_RUN_BYTES``.
+    The stamp changes whenever a file is added, removed or rewritten, so it keys the
+    cache of documents derived from those files.
+    """
+    stamp: list[tuple[str, int, int]] = []
+    total = 0
+    with os.scandir(run_dir) as entries:
+        for entry in entries:
+            try:
+                info = entry.stat()
+            except OSError:
+                continue  # a dangling link: the readers report the file as missing
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            total += info.st_size
+            stamp.append((entry.name, info.st_size, info.st_mtime_ns))
+    if total > _RECOVERY_MAX_RUN_BYTES:
+        raise HTTPException(status_code=422, detail=_RUN_TOO_LARGE)
+    return tuple(sorted(stamp))
+
+
+class _DocumentCache:
+    """A small most-recently-used store of what was derived from a run's files,
+    bounded both in entries and in the bytes it holds."""
+
+    def __init__(self, entries: int = _RECOVERY_CACHE_ENTRIES,
+                 max_bytes: int = _RECOVERY_CACHE_BYTES) -> None:
+        self._entries = entries
+        self._max_bytes = max_bytes
+        self._items: OrderedDict[Any, Any] = OrderedDict()
+
+    @staticmethod
+    def _size(value: Any) -> int:
+        if isinstance(value, bytes | str):
+            return len(value)
+        if isinstance(value, tuple | list):
+            return sum(_DocumentCache._size(item) for item in value)
+        return 1
+
+    def get(self, key: Any) -> Any | None:
+        if key not in self._items:
+            return None
+        self._items.move_to_end(key)
+        return self._items[key]
+
+    def put(self, key: Any, value: Any) -> None:
+        self._items[key] = value
+        self._items.move_to_end(key)
+        while self._items and (
+            len(self._items) > self._entries
+            or sum(self._size(item) for item in self._items.values()) > self._max_bytes
+        ):
+            self._items.popitem(last=False)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+def _withhold(value: Any, errors: tuple[str, ...] = ()) -> Any:
+    """A copy of ``value`` safe to serve.
+
+    In every string value, each text in ``errors`` is replaced by a fixed marker
+    (a text shorter than ``_SHORT_ERROR_CHARS`` only where it is the whole value),
+    and every path- or URL-like run of characters by another. Keys are part of the
+    shape of a record: only path- and URL-like text is replaced in them, never an
+    error text, and two keys that would become the same are kept apart with a
+    number, so nothing is renamed out of a schema and nothing is dropped. Applied to
+    every Recovery response.
+
+    Raises ``_TooMuchToWithhold`` when searching for ``errors`` would cost more than
+    ``_WITHHOLD_MAX_WORK``; nothing is returned half-searched.
+    """
+    whole = frozenset(e for e in errors if len(e) < _SHORT_ERROR_CHARS)
+    anywhere = tuple(e for e in errors if len(e) >= _SHORT_ERROR_CHARS)
+    shortest = min(map(len, anywhere), default=0)
+    work = 0
+
+    def text(string: str) -> str:
+        nonlocal work
+        if string in whole:
+            return _WITHHELD_ERROR
+        # A string shorter than every error text cannot contain one.
+        if anywhere and len(string) >= shortest:
+            work += len(anywhere) * (len(string) + _WITHHOLD_STRING_CHARGE)
+            if work > _WITHHOLD_MAX_WORK:
+                raise _TooMuchToWithhold
+            for error in anywhere:
+                if error in string:
+                    string = string.replace(error, _WITHHELD_ERROR)
+        return _PATH_OR_URL_RE.sub(_WITHHELD_PATH, string)
+
+    def walk(item: Any) -> Any:
+        if isinstance(item, str):
+            return text(item)
+        if isinstance(item, dict):
+            out: dict[Any, Any] = {}
+            numbered: dict[str, int] = {}
+            for key, inner in item.items():
+                served_key = _PATH_OR_URL_RE.sub(_WITHHELD_PATH, key) if isinstance(
+                    key, str) else key
+                if served_key != key:
+                    # Rewritten: keep it apart from every other key of this object.
+                    base, n = served_key, numbered.get(served_key, 0)
+                    while True:
+                        n += 1
+                        served_key = base if n == 1 else f"{base} ({n})"
+                        if served_key not in item and served_key not in out:
+                            break
+                    numbered[base] = n
+                out[served_key] = walk(inner)
+            return out
+        if isinstance(item, list):
+            return [walk(inner) for inner in item]
+        return item
+
+    return walk(value)
+
+
+def _error_texts(texts: Any) -> tuple[str, ...]:
+    """The texts to withhold for a set of seat errors: each whole, and the prefix other
+    records quote. Longest first, so a quoted prefix never leaves the rest behind."""
+    wanted: set[str] = set()
+    for text in texts:
+        if isinstance(text, str) and text:
+            wanted.add(text)
+            wanted.add(text[:_QUOTED_ERROR_CHARS])
+    return tuple(sorted(wanted, key=lambda e: (-len(e), e)))
+
+
+def _seat_error_texts(run_dir: Path) -> tuple[str, ...]:
+    """What failing seats reported in this run, read from ``ticks.ndjson``.
+
+    Every response error that is not a scheduled silence. A run without the file, or
+    with lines that do not parse, simply has none to withhold here: the routes that
+    need the file report that themselves.
+    """
+    from aftershock.interventions import is_scheduled_silence
+
+    path = run_dir / "ticks.ndjson"
+    if not path.is_file():
+        return ()
+    found: set[str] = set()
+    with path.open(encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            responses = row.get("responses") if isinstance(row, dict) else None
+            for response in responses if isinstance(responses, list) else []:
+                error = response.get("error") if isinstance(response, dict) else None
+                if isinstance(error, str) and error and not is_scheduled_silence(error):
+                    found.add(error)
+    return _error_texts(found)
+
+
+def _public_evidence(export: dict[str, Any]) -> dict[str, Any]:
+    """The evidence export as the web serves it.
+
+    What a failing seat reported is free text written at run time: an exception
+    message can name local paths, an endpoint or model output. It is withheld
+    wherever the export repeats it (the seat's error, and the records that quote
+    it); the pointer to the record stays, so the text can be read in the run's own
+    files. A scheduled silence is a fixed marker and is kept. Every other string
+    has path- and URL-like text replaced.
+    """
+    return _withhold(export, _error_texts(
+        entry.get("error") for entry in export.get("agent_errors") or []
+        if not entry.get("scheduled_silence")))
+
+
+def _encode_response(document: Any) -> bytes:
+    """``document`` as the JSON bytes of a response; HTTPException(422) if too large."""
+    body = json.dumps(document, ensure_ascii=False, allow_nan=False,
+                      separators=(",", ":")).encode("utf-8")
+    if len(body) > _RECOVERY_MAX_RESPONSE_BYTES:
+        raise HTTPException(status_code=422, detail=_RESPONSE_TOO_LARGE)
+    return body
+
+
+def _read_views(run_dir: Path, tick: int | None) -> dict[str, Any]:
+    """What each seat was shown, exactly as recorded in ``observations.ndjson``.
+
+    Never reconstructs a view from world state: a run without the file reports
+    ``available: false``. The recorded model input (``rendered``) is not served.
+    Without ``tick`` only the list of recorded ticks is returned, never every view.
+    """
+    path = run_dir / "observations.ndjson"
+    if not path.is_file():
+        return {"available": False, "reason": _NO_OBSERVATIONS, "ticks": {}}
+    ticks: dict[str, dict[str, Any]] = {}
+    recorded: set[int] = set()
+    with path.open(encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            row_tick = int(row["tick"])
+            recorded.add(row_tick)
+            if row_tick != tick:
+                continue
+            ticks.setdefault(str(row_tick), {})[str(row["agent_id"])] = {
+                "role": row.get("role"),
+                "digest": row.get("digest"),
+                "observation": row.get("observation"),
+            }
+    return {
+        "available": True,
+        "ticks_recorded": sorted(recorded),
+        "omitted": ["rendered"],
+        "ticks": {k: dict(sorted(v.items())) for k, v in sorted(ticks.items(),
+                                                                 key=lambda kv: int(kv[0]))},
+    }
+
+
 def _scan_runs(runs_root: Path) -> list[dict[str, Any]]:
     """Scan runs_root for valid run directories, newest first.
 
@@ -463,6 +841,8 @@ def _scan_runs(runs_root: Path) -> list[dict[str, Any]]:
             # Branch metadata (only on counterfactual runs); the Compare tab reads
             # divergeTick from this list row to draw the DIVERGES marker.
             "counterfactual": manifest.get("counterfactual"),
+            # Additive domain-aware fields for the Recovery view.
+            **_recovery_fields(manifest),
         }
         results.append((run_id.startswith("live-"), mtime, result))
 
@@ -700,6 +1080,7 @@ async def _run_live(
             "run_id": summary_run.run_id,
             "seed": summary_run.seed,
             "ticks_run": summary_run.ticks_run,
+            "tick_accounting_version": TICK_ACCOUNTING_VERSION,
             "final_scores": summary_run.final_scores,
             "cost": summary_run.cost,
             "run_dir": summary_run.run_dir,
@@ -787,6 +1168,7 @@ def _replay_summary(run_dir: Path, ticks_run: int) -> dict[str, Any]:
         "run_id": manifest.get("run_id", run_dir.name),
         "seed": manifest.get("seed"),
         "ticks_run": ticks_run,
+        "tick_accounting_version": TICK_ACCOUNTING_VERSION,
         "final_scores": manifest.get("final_scores", {}),
         "cost": manifest.get("cost", {}),
         "run_dir": str(run_dir),
@@ -860,9 +1242,14 @@ def _cf_run_id(live_id: str, req: CounterfactualRequest) -> str:
     and the background runner so Compare can select the branch once it appears.
 
     Must match _RUN_ID_RE (^[A-Za-z0-9._-]+$) so the run is loadable via
-    /api/runs/{id} — hence "-at{N}" rather than "@{N}"."""
-    tag = req.kind if req.kind == "none" else f"{req.kind}-at{req.at_tick}"
-    return f"cf-{live_id[:8]}-{tag}"
+    /api/runs/{id} — hence "-at{N}" rather than "@{N}". The tag carries the target
+    and a hash of the full intervention spec, so two branches never share a dir."""
+    from aftershock.town.counterfactual import Intervention, counterfactual_tag
+
+    intervention = Intervention(
+        at_tick=req.at_tick, kind=req.kind, target=req.target, params=dict(req.params)
+    )
+    return f"cf-{live_id[:8]}-{counterfactual_tag(intervention)}"
 
 
 async def _run_counterfactual_live(
@@ -922,6 +1309,7 @@ async def _run_counterfactual_live(
             "run_id": summary_run.run_id,
             "seed": summary_run.seed,
             "ticks_run": summary_run.ticks_run,
+            "tick_accounting_version": TICK_ACCOUNTING_VERSION,
             "final_scores": summary_run.final_scores,
             "cost": summary_run.cost,
             "run_dir": summary_run.run_dir,
@@ -1122,6 +1510,9 @@ def create_app(
                         await run_task
 
     app = FastAPI(title="Aftershock Observatory", lifespan=_lifespan)
+    # Encoded evidence exports and incident boards, and the seat errors to withhold,
+    # keyed by the run's files as they are now.
+    recovery_documents = _DocumentCache()
 
     app.add_middleware(
         CORSMiddleware,
@@ -1345,6 +1736,116 @@ def create_app(
             "worlds": worlds_page,
             "total": total,
         })
+
+    # ------------------------------------------------------------------
+    # GET /api/runs/{run_id}/evidence  (Recovery view)
+    # ------------------------------------------------------------------
+
+    @app.get("/api/runs/{run_id}/evidence")
+    async def run_evidence(run_id: str) -> Response:
+        from aftershock.evidence import export_run
+
+        run_dir = _validate_run_id(run_id, runs_root)
+        # Fixed messages: the underlying errors name the absolute run directory.
+        if not (run_dir / "run.json").is_file():
+            raise HTTPException(status_code=422, detail="not a readable run: no run.json")
+        if not (run_dir / "ticks.ndjson").is_file():
+            raise HTTPException(status_code=422, detail="not a readable run: no ticks.ndjson")
+        key = ("evidence", str(run_dir), _run_files_stamp(run_dir))
+        cached = recovery_documents.get(key)
+        if cached is not None:
+            return Response(content=cached, media_type="application/json")
+
+        def derive() -> bytes:
+            return _encode_response(_public_evidence(export_run(run_dir, include_index=False)))
+
+        try:
+            body = await run_in_threadpool(derive)
+        except HTTPException:
+            raise
+        except _TooMuchToWithhold:
+            raise HTTPException(status_code=422, detail=_TOO_MUCH_TO_WITHHOLD) from None
+        except Exception:  # noqa: BLE001 — never leak paths or internals
+            logger.exception("evidence export failed for %s", run_id)
+            raise HTTPException(
+                status_code=422,
+                detail="not a readable run: evidence could not be derived from its files",
+            ) from None
+        recovery_documents.put(key, body)
+        return Response(content=body, media_type="application/json")
+
+    # ------------------------------------------------------------------
+    # GET /api/runs/{run_id}/views  (Recovery view: what each seat was shown)
+    # ------------------------------------------------------------------
+
+    @app.get("/api/runs/{run_id}/views")
+    async def run_views(
+        run_id: str, tick: int | None = Query(default=None, ge=0, le=1_000_000),
+    ) -> Response:
+        run_dir = _validate_run_id(run_id, runs_root)
+        # Refuses a run too large to read for one request.
+        errors_key = ("seat-errors", str(run_dir), _run_files_stamp(run_dir))
+
+        def derive() -> bytes:
+            # The same withholding as the evidence route: a seat's error text does not
+            # reach the page through a view that happens to repeat it.
+            errors = recovery_documents.get(errors_key)
+            if errors is None:
+                errors = _seat_error_texts(run_dir)
+                recovery_documents.put(errors_key, errors)
+            views = _read_views(run_dir, tick)
+            served = _withhold(views, errors)
+            # The digest beside a view is of the recorded observation; say so when
+            # the served one is not it.
+            served["text_withheld"] = served != views
+            return _encode_response(served)
+
+        try:
+            body = await run_in_threadpool(derive)
+        except HTTPException:
+            raise
+        except _TooMuchToWithhold:
+            raise HTTPException(status_code=422, detail=_TOO_MUCH_TO_WITHHOLD) from None
+        except Exception:  # noqa: BLE001 — never leak paths or internals
+            raise HTTPException(
+                status_code=422, detail="observations.ndjson is not readable",
+            ) from None
+        return Response(content=body, media_type="application/json")
+
+    # ------------------------------------------------------------------
+    # GET /api/runs/{run_id}/board  (Recovery view: incident board, simulator truth)
+    # ------------------------------------------------------------------
+
+    @app.get("/api/runs/{run_id}/board")
+    async def run_board(run_id: str) -> Response:
+        from aftershock.board import board_for_run
+
+        run_dir = _validate_run_id(run_id, runs_root)
+        if not (run_dir / "run.json").is_file():
+            raise HTTPException(status_code=422, detail="not a readable run: no run.json")
+        key = ("board", str(run_dir), _run_files_stamp(run_dir))
+        cached = recovery_documents.get(key)
+        if cached is not None:
+            return Response(content=cached, media_type="application/json")
+
+        def derive() -> bytes:
+            return _encode_response(
+                _withhold(board_for_run(run_dir), _seat_error_texts(run_dir)))
+
+        try:
+            body = await run_in_threadpool(derive)
+        except HTTPException:
+            raise
+        except _TooMuchToWithhold:
+            raise HTTPException(status_code=422, detail=_TOO_MUCH_TO_WITHHOLD) from None
+        except Exception:  # noqa: BLE001 — never leak paths or internals
+            logger.exception("incident board failed for %s", run_id)
+            raise HTTPException(
+                status_code=422,
+                detail="not a readable run: the incident board could not be read from its files",
+            ) from None
+        recovery_documents.put(key, body)
+        return Response(content=body, media_type="application/json")
 
     # ------------------------------------------------------------------
     # GET /api/bench

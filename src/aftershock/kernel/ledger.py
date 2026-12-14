@@ -15,11 +15,13 @@ class CostLedger:
         self._prompt: int = 0
         self._completion: int = 0
         self._cost: float = 0.0
+        # ``calls`` counts recorded model calls, so usage from a model with no known
+        # price stays visible (tokens + calls) even though its cost_usd is 0.0.
         self._by_agent: dict[str, dict[str, Any]] = defaultdict(
-            lambda: {"prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0}
+            lambda: {"prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0, "calls": 0}
         )
         self._by_model: dict[str, dict[str, Any]] = defaultdict(
-            lambda: {"prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0}
+            lambda: {"prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0, "calls": 0}
         )
 
     def record(self, tick: int, agent_id: str, usage: TokenUsage) -> None:  # noqa: ARG002
@@ -31,12 +33,14 @@ class CostLedger:
         a["prompt_tokens"] += usage.prompt_tokens
         a["completion_tokens"] += usage.completion_tokens
         a["cost_usd"] += usage.cost_usd
+        a["calls"] += 1
 
         if usage.model:
             m = self._by_model[usage.model]
             m["prompt_tokens"] += usage.prompt_tokens
             m["completion_tokens"] += usage.completion_tokens
             m["cost_usd"] += usage.cost_usd
+            m["calls"] += 1
 
     def totals(self) -> dict[str, Any]:
         return {

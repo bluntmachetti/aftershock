@@ -14,7 +14,10 @@ src/aftershock/
 │   ├── registry.py  # decision types: validate/apply plugins
 │   ├── roles.py     # roles-as-YAML with decision envelopes
 │   ├── agents.py    # Agent ABC
-│   ├── negotiation.py  # proposal routing + Resolver protocol
+│   ├── negotiation.py  # Resolver protocol + DefaultResolver
+│   ├── routing.py   # versioned protocol policy (LEGACY / CURRENT) + addressing table
+│   ├── trace.py     # deterministic lifecycle trace events
+│   ├── versions.py  # protocol / run-format / tick-accounting version markers
 │   └── engine.py    # the tick loop
 ├── town/            # the disaster-response society
 │   ├── state.py     # TownState, districts, missions, resource pools
@@ -42,7 +45,8 @@ src/aftershock/
    issuing agent's next observation (`Observation.rejections`).
 4. **Rationale is simulation-inert.** Stored for replay, never read by the engine.
 5. **Provenance.** Every tick writes a `TickRecord` (observation digests, all responses,
-   rulings, accepted/rejected decisions, events, scores, world digest) as one NDJSON line.
+   rulings, accepted/rejected decisions, events, scores, world digest) as one NDJSON line,
+   plus its lifecycle events to `trace.ndjson` (additive; `TickRecord` is unchanged).
 6. **The kernel does no IO** except through `recorder.py`, and never imports from `town/`.
 
 ## Kernel module contracts
@@ -67,16 +71,129 @@ def canonical_json(obj: Any) -> str
     # separators; ensure_ascii. The single source of truth for hashing.
 def digest(obj: Any) -> str           # sha256 hexdigest of canonical_json(obj)
 
+class DestinationBusy(FileExistsError)   # another execution holds the directory
+
+class Reservation:                       # an exclusive hold on one output directory
+    def __init__(self, directory: Path, *, follow_links: bool = True) -> None
+        # held on return, or DestinationBusy; never waits. A context manager.
+    held: bool; created: bool
+    def holds(self, directory: Path) -> bool
+    def still_names(self) -> bool
+    def release(self) -> None
+
 class Recorder:
-    def __init__(self, out_dir: Path, run_id: str, manifest: dict[str, Any]) -> None
-        # creates out_dir/run_id/, writes run.json (manifest), opens ticks.ndjson
-    def write_tick(self, record: TickRecord) -> None   # one canonical-JSON line, flushed
+    def __init__(self, out_dir: Path, run_id: str, manifest: dict[str, Any], *,
+                 trace: bool = True, record_observations: bool = False,
+                 exist_ok: bool = True, reservation: Reservation | None = None) -> None
+        # reserves out_dir/run_id/ (or uses the reservation it is lent), writes
+        # run.json (manifest), opens ticks.ndjson, world.ndjson, trace.ndjson (when
+        # trace) and observations.ndjson (when record_observations)
+    def write_tick(self, record: TickRecord, world_state: dict | None = None) -> None
+        # one canonical-JSON line each to ticks.ndjson / world.ndjson, flushed
+    def write_trace(self, events: list[dict]) -> None        # no-op when trace=False
+    def write_observation(self, record: dict) -> None        # no-op unless enabled
+    def write_final_summary(self, final_scores, cost, extra: dict | None = None) -> None
+        # rewrites run.json with final_scores, cost and extra merged in
     def close(self) -> None                            # also a context manager
     @property
     def run_dir(self) -> Path
 
-def load_run(run_dir: Path) -> tuple[dict[str, Any], list[TickRecord]]
+def load_run(run_dir: Path) -> tuple[dict[str, Any], list[TickRecord], list[dict] | None]
+def load_trace(run_dir: Path) -> list[dict] | None         # None when trace.ndjson absent
+def load_observations(run_dir: Path) -> list[dict] | None  # None when not recorded
+def verify_run_files(run_dir: Path) -> list[str]
+    # problems (empty = consistent): run.json has the ticks_completed marker;
+    # ticks.ndjson and world.ndjson each hold exactly ticks_completed parseable lines;
+    # ticks are 0..n-1 consecutive; each world line's tick matches.
 ```
+
+Run directory files: `run.json` (manifest; finalized with `final_scores`, `cost`,
+`ticks_completed`, `end_reason`, `tick_accounting_version`, `protocol_version`,
+`run_format_version`), `ticks.ndjson`, `world.ndjson`, `trace.ndjson`, and optionally
+`observations.ndjson` — one line per (tick, agent):
+`{"tick", "agent_id", "role", "digest", "observation", "rendered"}`, where `rendered` is
+`Agent.input_record()` queried after `act` returns. A run directory is *finalized* iff
+`run.json` has `ticks_completed`; runs recorded before these markers lack it and still
+load (`load_trace` / `load_observations` return `None`).
+
+**A run directory holds only its own run's files.** The recorder truncates the files it
+writes and leaves every other file where it is, so `runner.run_domain` — whose finalized
+manifest hashes every file in the directory into `run.json["files"]` — clears the
+directory itself. Without `overwrite` it refuses (`FileExistsError`) a directory that
+holds a `run.json` *or any other file*. With `overwrite`, once the request has passed
+every check that can refuse it, it removes each file in the directory before the domain's
+prepare hook and the recorder run. A run recorded without observations therefore never
+carries, hashes or serves the `observations.ndjson` of a run it replaced, nor that run's
+`aborted.json` or analysis files. Subdirectories are not touched. A run id must be the
+name of one directory (`ValueError` for `.`, `..` or anything with a path separator) and
+the run directory may not be a link (`ValueError`), so the directory that is written to
+and cleared is always inside the output directory. "Every check that can refuse it" means
+the checks on the request: domain, scenario, controller, options, run id, the declared
+controllers, and that the manifest can be written as JSON. That the directory is not a
+link is checked when the request arrives and again immediately before the clearing,
+because the domain's build and the caller's `agent_factory` run in between. A failure
+after the clearing, in the domain's prepare hook or in the run itself, leaves the
+directory incomplete: the replaced run is gone and the new `run.json` has no
+`ticks_completed`.
+
+**An output directory has one writer at a time.** The checks above are made by looking at
+a directory and then acting on what was seen; two executions that choose the same
+directory at the same moment would both see it free. So whoever is about to look at a
+destination, clear it or write to it first takes a `recorder.Reservation` on it and keeps
+it until the last file there is final. Taking it is one atomic step that never waits: the
+directory is held on return, or `DestinationBusy` (a `FileExistsError`) is raised and
+nothing has been touched. Of two overlapping executions one is refused and the other's
+files are not cleared, truncated or mixed with its own; this holds between threads and
+between processes.
+
+- *What is held.* The directory itself (`flock` on the directory, plus a table for the
+  threads of one process), not its name and not a file in it. Nothing is added to the
+  directory, so no manifest or file hash changes, and the same directory reached by
+  another path is the same hold. A missing directory is created to be held; if the
+  reservation is released with the directory still empty, it is removed again, and so is
+  each parent the reservation created that is empty then, so a request refused before it
+  writes leaves nothing. A parent is not held by the reservation that made it, so it is
+  removed only if it can be taken first: one that another execution has reserved
+  meanwhile (a pilot's `--out`, made a moment earlier by a run aimed inside it) stays.
+- *When it ends.* On release, when the object is collected, and when the process ends,
+  however it ends: the operating system drops the lock of a killed process and there is
+  no lock file to go stale. What a retry finds is an ordinary directory, finished or not,
+  and is treated as such (refused without `overwrite`, replaced with it).
+- *Who takes it.* `Recorder` for as long as it has the run's files open, so no two
+  recorders write one run directory at once, whichever command started them.
+  `runner.run_domain` from before its first look at the run directory until the manifest
+  is final, lending the hold to its recorder; just before clearing it also checks that the
+  path still names the directory it holds. The Town study holds each cell's directory the
+  same way, and each study holds its `--out` for the whole study. The Town study's
+  `--overwrite`, which clears the earlier output as a whole, first looks for a run
+  directory in it that is held and refuses if there is one, before removing anything. It
+  then removes each run directory under a hold on it and on the group it is in, and the
+  group only once it is empty, so a run that begins there after the look and is still
+  being written is not deleted either: the study is refused, but by then part of the
+  earlier output is gone. The live pilot holds its
+  `--out` and the run directory of every planned cell from before the provider is built
+  until `pilot.json` is in place (`docs/live-pilot.md`). `bench`, the ablations and
+  repeated seeds hold every cell of their plan ("One writer per cell" below).
+- *`overwrite`.* Replaces a run that is there. It does not replace one that is still being
+  written: that request is refused like any other while the directory is held.
+- *What is occupied.* A destination is in the way when it holds something: a directory
+  with anything in it, a file, a link. An empty directory is not a run. (A writer that
+  loses the race for a new directory can leave the empty directory it made to the one
+  that holds it.)
+- *Limits.* The hold binds the code that takes it; a program that writes to the directory
+  without asking is not stopped. That includes one that moves the directory: `run_domain`
+  checks that its path still names the held directory before it clears, and the prepare
+  hook and the recorder then write through the path, so a rename made in that moment by
+  code that does not take the hold is not noticed. The hold covers the directory it is
+  taken on, not what is inside: a study does not hold each of its hundreds of finished run
+  directories until it ends, so a run aimed with `overwrite` at a finished cell of a study
+  that is still running replaces that cell (the study's `--compare` and the recorded file
+  hashes show it); the pilot, with a handful of paid cells, does hold them all.
+  On a platform without `fcntl`, or a filesystem that keeps no such lock on a directory (NFS), only the per-process table exists: threads are ordered, separate
+  processes are not (the tidying of empty directories included), and a run is not stopped
+  for the lack. Tidying holds an empty parent for the moment it takes to remove it; a
+  reservation of that parent made in that moment is refused although no run is using it.
+  Nothing is lost by it, and the same command can be given again.
 
 ### ledger.py
 
@@ -99,6 +216,10 @@ class DecisionHandler(ABC):
         # rejection reason, or None if valid
     @abstractmethod
     def apply(self, world: Any, params: BaseModel, tick: int, rng: random.Random) -> list[WorldEvent]
+    def authorize(self, world, params, actor: str) -> str | None      # default: None
+        # actor-aware check, run after validate with decision.agent_id
+    def apply_as(self, world, params, tick, rng, actor: str) -> list[WorldEvent]
+        # default: self.apply(world, params, tick, rng)
 
 class DecisionRegistry:
     def register(self, handler: DecisionHandler) -> None      # duplicate type ⇒ ValueError
@@ -106,10 +227,15 @@ class DecisionRegistry:
     def validate(self, world, decision: Decision, allowed: tuple[str, ...] | None
                  ) -> tuple[BaseModel | None, str | None]
         # Checks, in order: known decision_type; envelope (allowed=None means any);
-        # Params parse (pydantic errors become the reason); handler.validate.
+        # Params parse (pydantic errors become the reason); handler.validate;
+        # handler.authorize(world, params, decision.agent_id).
         # Returns (params, None) on success, (None, reason) on rejection.
+    def validate_staged(self, world, decision, allowed) -> tuple[params, reason, stage]
+        # same, plus the failing stage: "validate" | "authorize" | None
     def apply(self, world, decision: Decision, params: BaseModel, tick: int,
               rng: random.Random) -> list[WorldEvent]
+        # handler.apply_as(..., actor=decision.agent_id); resolver-granted decisions
+        # carry the requesting agent as agent_id, so they act as that agent
 ```
 
 ### roles.py
@@ -135,6 +261,12 @@ class Agent(ABC):
     def __init__(self, agent_id: str, role: str) -> None
     @abstractmethod
     async def act(self, observation: Observation) -> AgentResponse
+    def input_record(self) -> dict | None            # default None; what the agent was
+        # actually given (e.g. prompt hashes), for observations.ndjson
+    def pop_adapter_rejections(self) -> list[Rejection]   # default []
+        # output the agent's adapter had to skip during act; recorded in
+        # TickRecord.rejected, fed back via Observation.rejections, traced with
+        # stage "adapter"; agent_id is forced to the acting agent; no world effect
 
 class ScriptedAgent(Agent):
     # convenience base: subclass implements `act_sync(observation) -> AgentResponse`,
@@ -142,18 +274,92 @@ class ScriptedAgent(Agent):
     # (deterministic, stable tie-breaking).
 ```
 
+### routing.py — protocol versions and the addressing table
+
+Routing is a versioned policy (`Engine(..., protocol: ProtocolPolicy = CURRENT)`;
+CLI `aftershock run|verify|counterfactual --protocol {current,legacy}`):
+
+```python
+class Route(StrEnum): ARBITRATED; BROADCAST; DIRECT; BILATERAL
+@dataclass(frozen=True)
+class ProtocolPolicy:
+    version: str                 # PROTOCOL_LEGACY / PROTOCOL_CURRENT (versions.py)
+    typed_addressing: bool       # enforce the addressing table
+    bind_responses: bool         # a reply must come from the recipient, once, in its lifetime
+    sender_feedback: bool        # every outcome reaches its original sender exactly once
+    bilateral_ttl_ticks: int = 1 # response opportunities after delivery (>= 1)
+    validate_at_apply: bool = False  # re-validate each decision just before applying it
+LEGACY  = ProtocolPolicy("society-protocol/1", False, False, False)
+CURRENT = ProtocolPolicy("society-protocol/2", True, True, True, validate_at_apply=True)
+def policy_for(name_or_version: str) -> ProtocolPolicy
+def classify(policy, proposal, agent_ids) -> tuple[Route | None, str | None]
+```
+
+**LEGACY** reproduces the records of runs made before protocol v2 byte-for-byte:
+`recipient=None` + `INFO_SHARE` ⇒ broadcast; `recipient=None` + any other kind ⇒ arbiter
+(an unaddressed escalation is declined `kernel:default` "no arbiter configured"); any
+addressed proposal ⇒ bilateral, silently dropped if the recipient is unknown; any agent's
+reply counts (last one wins); a ruling reaches a sender only if it is recorded in the same
+tick the proposal was sent (so bilateral outcomes never reach their sender); all decisions
+are validated against the pre-apply world, then all accepted ones are applied.
+
+**CURRENT** addressing table:
+
+| kind | recipient None | recipient = known other agent |
+|---|---|---|
+| resource_request | ARBITRATED (resolver, same tick) | rejected: arbitrated, omit the recipient |
+| info_share | BROADCAST (every other agent next tick, auto-accepted `kernel:broadcast`) | DIRECT (that agent's inbox next tick, auto-accepted `kernel:direct`, no reply expected) |
+| escalation | rejected: recipient required | BILATERAL |
+| task_handoff | rejected: recipient required | BILATERAL |
+
+Also rejected: an unknown recipient, a self-addressed proposal, and a `proposal_id` that
+was already used by any routed proposal earlier in the run (same tick, still pending, or
+long closed) — an id names one proposal for the whole run, so a delayed reply to an expired
+proposal can never be counted for a later one that reuses its id. Each rejection is
+`ProposalRuling(accepted=False, decided_by="kernel:addressing", reason=...)`, recorded in
+the tick it was sent and delivered to the sender next tick. Reasons name the valid
+recipients (sorted, sender excluded), e.g. `escalation requires a recipient; valid
+recipients: commander, comms, fire`; `unknown recipient 'x'; valid recipients: ...`;
+`cannot address a proposal to yourself; valid recipients: ...`; `resource_request is
+arbitrated; omit the recipient`; `duplicate proposal_id 'p'` (same tick) or `duplicate
+proposal_id 'p' (already used at tick N)`.
+
+**CURRENT bilateral lifecycle.** Sent at t ⇒ pending `{proposal, sent_tick,
+deliver_tick=t+1, last_response_tick=t+ttl}`, in the recipient's inbox at t+1 and again on
+each later tick up to `last_response_tick` while unanswered. A reply at tick u is valid iff
+the proposal is pending and deliverable at u, the responder is its recipient, and it is
+that responder's first reply. Anything else is refused with no effect on the proposal and
+fed back to the responder as `Rejection(decision_id=<proposal_id>, agent_id=<responder>,
+decision_type="proposal_response", reason=...)` (recorded in `TickRecord.rejected`, shown
+in `Observation.rejections`):
+
+- unknown id ⇒ `no proposal '<id>' is awaiting a response`
+- closed earlier ⇒ `proposal '<id>' was already resolved at tick N (answered|expired)`
+- wrong responder ⇒ `you are not the recipient of '<id>' (addressed to <recipient>)`
+- duplicate ⇒ `duplicate response to '<id>'`
+- reply to a broadcast/direct info_share ⇒ `proposal '<id>' does not take a response`
+
+A valid reply ⇒ handed to the resolver as `answered`; still unanswered at
+`last_response_tick` ⇒ `expired`. The kernel then guarantees exactly one ruling per
+proposal handed to the resolver: none returned ⇒ synthesized `kernel:unresolved` "resolver
+returned no ruling"; several ⇒ the first is kept and the rest are a `kernel.anomaly` trace
+event. Sender feedback is built from explicit `(sender, ruling)` pairs: an answered or
+expired bilateral sent at t and ruled at t+1 reaches its original sender at t+2, exactly
+once. `kernel:identity` rulings reach the agent that submitted the spoofed item.
+Acknowledgement confers no authority: with the default resolver an accepted and a
+timed-out handoff leave the world identical.
+
+**CURRENT validate-at-apply.** Decisions are processed in the same order (agent decisions
+by `(agent_id, decision_id)`, then resolver grants in returned order) as one interleaved
+pass: each is validated (including `authorize`) against the live world immediately before
+it is applied, so two individually valid but conflicting decisions cannot both take effect.
+The loser is recorded in `TickRecord.rejected` and fed back like any rejection; its trace
+stage is `"apply"` when it would have passed against the pre-apply world. Handlers' own
+apply-time guards remain as a second line of defence. (In the scripted Town this turns a
+few silently no-op'd auction grants — a `dispatch` of `repair_crew` that a same-tick
+`repair_road` already consumed — into visible rejections; world digests are unchanged.)
+
 ### negotiation.py
-
-Proposal routing rules (implemented by the engine, documented here; the Resolver is the
-extension point):
-
-- `recipient=<agent_id>` (**bilateral**): delivered to the recipient's inbox **next tick**.
-  The recipient answers with a `ProposalResponse`. Answered ⇒ handed to the resolver as
-  `answered`; still unanswered after one tick in the inbox ⇒ handed over as `expired`.
-- `recipient=None, kind=INFO_SHARE` (**broadcast**): delivered to every other agent's inbox
-  next tick; automatic accepted ruling, `decided_by="kernel:broadcast"`.
-- `recipient=None`, any other kind (**arbiter-routed**): handed to the resolver in the same
-  tick as `arbiter` — this is how contested-resource auctions work.
 
 ```python
 class Resolver(Protocol):
@@ -192,18 +398,30 @@ class Society(Protocol):
 class RunSummary:
     run_id: str; seed: int; ticks_run: int
     final_scores: dict[str, float]; cost: dict[str, Any]; run_dir: str
+    end_reason: str = "cap"      # "empty" | "cap" | "terminated"
 
 class Engine:
     def __init__(self, *, world, society: Society, agents: dict[str, Agent],
                  registry: DecisionRegistry, roles: dict[str, RoleSpec],
                  resolver: Resolver, recorder: Recorder, seed: int,
-                 max_ticks: int, agent_timeout_s: float = 30.0) -> None
+                 max_ticks: int, agent_timeout_s: float = 30.0,
+                 rejection_memory_ticks: int = 3, tick_listener=None,
+                 protocol: ProtocolPolicy = CURRENT) -> None
         # Boot validation (fail fast): every agent's role exists in roles; every
         # role's allowed_decisions exist in the registry; agent ids match
         # society.agent_ids().
     async def run(self) -> RunSummary
     async def step(self, tick: int) -> TickRecord
 ```
+
+**Tick accounting** (`TICK_ACCOUNTING_VERSION` 2): `RunSummary.ticks_run` is the number of
+completed steps — 0 for `max_ticks <= 0` (`end_reason="empty"`), N when the run stops at
+its cap of N (`"cap"`), k when `society.is_over` ends it after k steps (`"terminated"`).
+Version 1 reported `last_tick + 1`, one more than the ticks recorded when capped. The
+engine finalizes `run.json` with `ticks_completed`, `end_reason`,
+`tick_accounting_version`, `protocol_version` and `run_format_version`; summary dicts
+that carry `ticks_run` (bench cell summaries, observatory live/counterfactual/replay
+summaries) also carry `"tick_accounting_version": 2`.
 
 Tick pipeline (one `rng = rng_for(seed, "tick", tick)` threaded through in this order):
 
@@ -212,22 +430,52 @@ Tick pipeline (one `rng = rng_for(seed, "tick", tick)` threaded through in this 
    rejections, allowed_decisions=roles[role].allowed_decisions)` from the feedback buffers
    filled last tick. Record `digest(observation)` per agent.
 2. **ACT** — `asyncio.gather` over `agent.act(obs)` with `agent_timeout_s` per agent.
-   Timeout/exception ⇒ `AgentResponse(agent_id=..., error="timeout"|repr(exc))`.
+   Timeout/exception ⇒ `AgentResponse(agent_id=..., error="timeout"|repr(exc))`. Then, in
+   sorted order, `agent.input_record()` and `agent.pop_adapter_rejections()` are queried
+   (a hook that raises counts as nothing and emits a `kernel.anomaly` trace event).
    **Identity check:** decisions with `agent_id` ≠ the acting agent are rejected with
    reason `"identity mismatch"`; proposals/responses with mismatched `sender`/`responder`
    are dropped with a declined ruling. Duplicate `decision_id` within a tick ⇒ rejected.
-3. **RESOLVE** — route this tick's proposals per negotiation.py rules; pair last tick's
-   delivered bilaterals with this tick's responses; call
+3. **RESOLVE** — route this tick's proposals per the protocol policy (routing.py); pair
+   pending bilaterals with this tick's responses; call
    `resolver.resolve(world, tick, arbiter, answered, expired, rng)`.
 4. **VALIDATE** — agent decisions sorted by `(agent_id, decision_id)`, then resolver-granted
    decisions, through `registry.validate` (granted ones with `allowed=None`).
 5. **APPLY** — `registry.apply` for each accepted decision, in validation order,
-   accumulating `WorldEvent`s.
+   accumulating `WorldEvent`s. Under `validate_at_apply` (CURRENT) phases 4-5 are one
+   interleaved pass that re-validates each decision against the live world.
 6. **WORLD** — `society.scheduled_events(world, tick, rng)`.
 7. **SCORE** — `society.score(world, tick)`.
 8. **RECORD** — ledger from `response.usage`; write `TickRecord` with
-   `world_digest=digest(society.world_state(world))`; refill feedback buffers
-   (next-tick inboxes, rulings, rejections).
+   `world_digest=digest(society.world_state(world))`, the world line, the observation
+   records (if enabled) and the tick's trace events; then refill feedback buffers
+   (next-tick inboxes, rulings, rejections) per the protocol policy.
+
+### trace.py — the lifecycle trace
+
+`trace.ndjson` holds one event per line, deterministic and ordered:
+`{"id": "t0003-0012", "tick": 3, "seq": 12, "type": ..., "cause": [<earlier event ids>],
+...fields}` (`seq` restarts each tick). Types:
+
+- `agent.response` {agent, status: ok|silent|error, error_class?: timeout|exception|agent,
+  error?} — `silent` is an empty response with no error; `timeout`/`exception` are kernel
+  substitutions; `agent` is an error string the agent itself reported.
+- `proposal.submitted` {proposal_id, sender, recipient, kind, route}
+- `proposal.rejected` {proposal_id, sender, by, reason}
+- `proposal.delivered` {proposal_id, to, mode} — in the OBSERVE phase of the tick whose
+  observation contains it; cause = the submitted event
+- `reply.submitted` {proposal_id, responder, accept}; `reply.rejected` {proposal_id,
+  responder, reason}
+- `proposal.resolved` {proposal_id, accepted, decided_by, reason}; cause = submitted
+  (+ reply) events
+- `feedback.delivered` {kind: ruling|rejection, ref, to} — in the OBSERVE phase when the
+  ruling/rejection is in that agent's observation; cause = the resolved/rejected event
+- `decision.submitted` {decision_id, agent, decision_type}
+- `decision.rejected` {decision_id, agent, decision_type, stage: identity|duplicate|
+  validate|authorize|apply|adapter, reason}
+- `decision.applied` {decision_id, agent, decision_type, granted_by?, world_events}
+- `world.event` {event_id, kind, source: decision|scheduled}
+- `kernel.anomaly` {where, detail} — a raising agent hook, or extra/stray resolver rulings
 
 ## The town society
 
@@ -362,8 +610,10 @@ class QwenProvider:
         # missing key -> ProviderError at construction with a friendly message
     # POST {base_url}/chat/completions, Authorization: Bearer <key>.
     # json_mode=True adds response_format={"type":"json_object"} and
-    # "enable_thinking": false, and never sets max_tokens (DashScope JSON-mode rules;
+    # "enable_thinking": false, and sets no max_tokens (DashScope JSON-mode rules;
     # the word "JSON" in the prompt is the contract's job, asserted here defensively).
+    # The one exception: chat(max_output_tokens=N) sends "max_tokens": N. Only the
+    # budgeted live pilot passes it (llm/budget.py); without it the body is unchanged.
     # Retries on 429/5xx/timeouts with exponential backoff (0.5s, 1s, 2s);
     # exhausted retries raise ProviderError. transport is injectable for tests
     # (httpx.MockTransport).
@@ -432,6 +682,30 @@ answer every proposal in YOUR INBOX via "responses"; resources are granted only 
 resource_request proposals, not dispatch decisions; keep each rationale under 25 words.
 Must contain the word "JSON" (DashScope json_mode requirement) — pinned by a test.
 
+**Protocol-versioned addressing.** `decision_contract`, `build_role_tools`, `tool_contract`
+and `build_llm_agents` take `protocol` (from `kernel/versions.py`, default
+`PROTOCOL_CURRENT`; threaded from `build_arm(protocol=...)`). Under `PROTOCOL_LEGACY` every
+prompt, contract and tool schema is the published one, byte-for-byte
+(`tests/test_prompts_legacy_pin.py` pins SHA-256 digests captured before versioning).
+Under the current protocol each proposal kind states its addressing rule, matching the
+kernel's routing table:
+
+| kind | `recipient` | tool schema |
+|---|---|---|
+| `resource_request` | null (arbitrated) | no `recipient` parameter |
+| `info_share` | null = everyone, or one agent id (direct note) | optional, `enum` of ids |
+| `escalation` | REQUIRED: who should act (the commander for command attention) | required, `enum` of ids |
+| `task_handoff` | REQUIRED: the agent taking the task | required, `enum` of ids |
+
+The JSON contract lists `Valid recipients:` (the roster minus the agent itself) and adds
+the hard rule that a missing or unknown recipient is rejected and reported back in
+RULINGS. The answer rule names the kinds that take a reply (escalation, task_handoff),
+because the kernel rejects a reply to an info_share. The addition costs about 270–300
+characters per role in JSON mode; in tool mode it is about 100 characters of contract
+plus about 200 characters of tool schema. `tests/test_addressing_contract.py` checks
+contract text, tool schema and adapter output against the routing table for each kind
+and for each of {recipient omitted, valid id, unknown id}.
+
 ### agent.py
 
 ```python
@@ -444,10 +718,32 @@ class LLMAgent(Agent):
   `model = role.model`, `temperature = role.temperature`, json_mode on.
 - Maps `LLMOutput` into protocol types, assigning ids `f"{agent_id}-t{tick}-{i}"`
   (decisions) / `f"{agent_id}-t{tick}-p{i}"` (proposals) and forcing
-  `agent_id`/`sender`/`responder` to itself. Response entries whose `proposal_id` is not
-  in the observation inbox are dropped.
+  `agent_id`/`sender`/`responder` to itself. Under `PROTOCOL_LEGACY`, response entries
+  whose `proposal_id` is not in the observation inbox are dropped and unknown proposal
+  kinds are skipped silently (the published behaviour).
+- Under the current protocol nothing is dropped silently. Recipient strings `"null"`,
+  `"none"` and `""` (any case, whitespace-trimmed) become `None` and anything else
+  passes through for the kernel to judge. A proposal with an unknown `kind`, or a tool
+  call that names an unknown tool or whose arguments do not parse to an object, becomes
+  an adapter `Rejection`; `pop_adapter_rejections()` returns it once (the list is reset
+  at each `act`). The id is the one the entry would have had, the type is
+  `proposal`/`tool_call`, and the reason names the valid kinds. Replies to proposals
+  that are not in the inbox are passed to the kernel, which rejects them with a reason
+  the model sees in RECENTLY REJECTED.
+- `input_record()` returns what the model was sent on the most recent call, as hashes
+  only: `model`, `system_sha256`, `user_sha256`, `system_chars`, `user_chars`,
+  `tools_sha256` (canonical JSON of the tool definitions, or null), `mode`
+  (`json`|`tools`) and `seed`. It never includes prompt text, the endpoint or the key,
+  and it is `None` before the first call.
 - Provider or parse failure ⇒ `AgentResponse(error=<short reason>)`, with usage attached
   when the call succeeded but parsing failed. Never raises.
+- **Unpriced models.** A model missing from the price table books `cost_usd = 0.0` in
+  `TokenUsage` (frozen), but the ledger still records its tokens and `calls` per agent
+  and per model. `provider.cost_report(totals)` adds `unpriced`, `cost_complete` and
+  `priced_cost_usd`; an explicit price of 0 counts as priced. `bench.aggregate` sets
+  `lives_per_dollar = None` (rendered `unpriced`, with a note naming the models) for any
+  arm whose cost is incomplete. It never divides by a cost that leaves out unpriced
+  usage.
 
 ### Town wiring
 
@@ -529,12 +825,13 @@ out: runs/bench
 ```
 
 ```python
-def run_bench(manifest: dict, provider: Provider | None,
-              out_dir: Path) -> BenchResult
-    # Runs each (arm, seed) cell sequentially via build_arm + Engine.
-    # Resume: a cell whose <out>/<arm>-seed<seed>/summary.json exists is skipped
-    # (deleted dir = rerun); each cell writes its full NDJSON run dir + summary.json
-    # {arm, seed, ticks_run, scores, cost, wall_s, models}.
+def run_bench(manifest: dict, provider: Provider | None, out_dir: Path, ...,
+              *, protocol: str = "current", on_conflict: str = "error",
+              fresh: bool = False) -> list[dict]
+    # Runs each (arm, seed) cell sequentially via build_arm + Engine (verified resume
+    # below); each cell writes its full NDJSON run dir + summary.json
+    # {arm, seed, ticks_requested, ticks_run, scores, cost, wall_s, models,
+    #  world_digest, config_fingerprint, protocol_version}.
 def aggregate(cells: list[dict]) -> dict
     # per-arm: n, mean & sample-sd of lives_saved, lives_lost, missions_resolved,
     # missions_failed, cost_usd, wall_s; lives_per_dollar = mean_lives/mean_cost
@@ -542,10 +839,94 @@ def aggregate(cells: list[dict]) -> dict
 def render_markdown(agg: dict) -> str   # RESULTS.md: headline table + paired table
 ```
 
+Cell summaries also carry `"tick_accounting_version"` next to `ticks_run` (absent ⇒ the
+old `last_tick + 1` value).
+
 CLI: `aftershock bench [--manifest PATH] [--arms a,b] [--seeds 1,2] [--ticks N]
-[--out DIR] [--fresh]` — flags override the manifest; prints the markdown tables and
-writes `results.json` + `RESULTS.md` to the out dir. LLM arms requested without
-`DASHSCOPE_API_KEY` ⇒ the friendly exit-2 hint before any cell runs.
+[--out DIR] [--fresh] [--protocol current|legacy] [--overwrite-mismatched]` — flags
+override the manifest; prints the markdown tables and writes `results.json` +
+`RESULTS.md` to the out dir. LLM arms requested without `DASHSCOPE_API_KEY` ⇒ the
+friendly exit-2 hint before any cell runs. `aftershock ablation` takes the same
+`--protocol` and `--overwrite-mismatched`.
+
+**Protocol.** `--protocol` (default `current`) is passed to both `build_arm`
+(`protocol=policy.version`: prompts, tool schemas, adapters) and `Engine(protocol=policy)`,
+recorded as `protocol_version` in each cell's run.json and summary.json, and is part of
+the fingerprint. Reproducing a published 2026 result requires `--protocol legacy`.
+
+#### Effective configuration and fingerprint (`src/aftershock/fingerprint.py`)
+
+Every bench, ablation and repeat-seed cell (and every `runner.run_domain` run) records
+at creation, in run.json, `effective_config` — the fully resolved configuration — and
+`config_fingerprint`, the SHA-256 of its canonical JSON; the fingerprint is repeated in
+summary.json. The configuration is built from an explicit allowlist:
+
+| key | contents |
+|---|---|
+| `code` | `sha256` over the installed package's `*.py`/`*.yaml` (sorted relative paths; no git needed); `git_sha`/`dirty` when available — informational, excluded from the hash |
+| `domain`, `scenario` | domain id + version; scenario pack id (+digest) or the synthetic generator name |
+| `arm`, `controllers`, `prompts` | controller set; per agent the resolved class and kind (`scripted`/`llm`/`gated` with its wrappers and their ticks), and for LLM agents the model id, system-prompt SHA-256 (doctrine, contract and lessons included), tool-schema SHA-256, provider host label and protocol |
+| `provider` | host label only (`dashscope-intl`, `openrouter`, `mock`, …) and the call timeout |
+| `resources`, `playbook`, `flags` | resolved pool sizes; doctrine file SHA-256 + enabled; `society_tools`, `seed_sampler`, `contract_trim`, `doctrine`, `role_models`, intervention spec |
+| `protocol`, `scoring`, `budget` | protocol version; scorer version ids; ticks requested + agent timeout |
+| `seed`, `replicate`, `options` | engine seed; replicate index (repeat-seed cells); domain options |
+
+Environment variables, API keys, tokens, endpoint URLs and absolute paths never enter
+it: `effective_config` refuses secret-like keys, URLs and absolute paths. The output
+directory, run id, wall-clock and run order are not part of it.
+
+#### Verified resume and the conflict policy
+
+`cell_state(cell_dir, expected_fingerprint)` classifies an existing cell:
+
+| state | meaning | action |
+|---|---|---|
+| `absent` | no directory, or an empty one | run |
+| `complete` | finalized (`ticks_completed`), our fingerprint, `verify_run_files` clean, summary parses with our fingerprint, summary `world_digest` = last recorded tick's digest | **reuse** (the engine does not run) |
+| `partial` | our fingerprint, but not finalized or files inconsistent | clear and re-run |
+| `corrupt` | unparseable run.json/summary.json, our fingerprint recoverable | clear and re-run |
+| `mismatch` | a different fingerprint (any setting, the tick budget or the code changed) | raise `CellConflictError` |
+| `legacy` | no fingerprint anywhere — a pre-fingerprint (archived) cell, or a damaged cell whose provenance cannot be established | raise `CellConflictError` |
+
+Only `complete` is ever reused. `CellConflictError` names the directory and the
+differing top-level configuration keys; archived evidence directories are legacy cells
+and are never overwritten implicitly. `on_conflict="rerun"` (CLI
+`--overwrite-mismatched`) replaces a `mismatch`/`legacy` cell instead. The arm is
+built before the check (cheap: no engine run, no provider call) so its prompts and
+controllers can be fingerprinted. The same kernel serves `run_bench`, both ablation
+kinds and `run_repeat_seeds`.
+
+#### One writer per cell
+
+`run_bench`, both ablation kinds and `run_repeat_seeds` reserve every cell directory of
+their plan together (`recorder.Reservation`) before the first one is inspected, and hold
+them until the plan is done. The hold covers the resume check, any clearing, the run
+(lent to its `Recorder`), the conformance check and `summary.json`. If another execution
+holds any of the cells, the whole plan is refused with `DestinationBusy` (CLI: exit 1)
+before a file is cleared or a provider is called; `--fresh` and `--overwrite-mismatched`
+do not change that. Finished cells stay held, so the summaries a plan returns are the
+ones on disk when it ends.
+
+A stale cell is emptied in place (`fingerprint.clear_cell`): removing the directory would
+remove the thing that is held. `run.json` is deleted last, so a clearing that is cut short
+leaves a cell that is still recognised, unless its `run.json` was already unreadable (it
+is then a `legacy` cell and is protected). If the directory is removed or replaced by hand
+during a run, that run fails without writing a summary. `--fresh` empties the cells once all are held.
+Nothing is cleared through a link. Plans that share an output directory but no cell run
+side by side as before; the report files beside the cells (`results.json`, `RESULTS.md`
+and the like) are written by the command after the plan and are not reserved. A plan
+keeps one file descriptor open per cell; one too large for the process limit is refused
+before any cell runs.
+
+#### Run-id collision guards
+
+`Recorder(..., exist_ok=False)` raises `FileExistsError` instead of truncating a
+directory that already holds a run.json; the bench cell path (after the resume check)
+and `run_counterfactual` use it. The check is made under a reservation of
+the directory, so two recorders cannot both find it free. Counterfactual run ids are
+`…-cf-{kind}[-{target}]-at{N}[-r{k}]-{hash}` (`town.counterfactual.counterfactual_tag`;
+the hash covers kind, target, tick, params and replicate), so two branches of one
+baseline never share a directory; repeat-seed cells are `{arm}-seed{seed}-r{k}`.
 
 ### Engine: rejection memory
 
@@ -771,6 +1152,141 @@ lengths). No `#rrggbb` literals outside `palette.ts`. Single-run Map/Bench/Live 
 unchanged (compare is additive). Backend, determinism, and the `OBSERVATORY_TOKEN`/CORS
 behaviour untouched. **Deferred (explicit non-goals for the video):** full sans-serif font
 migration, mission-marker redesign, design-system migration of every last component.
+
+## Recovery view (domain-aware replay — `web/src/components/recovery/`)
+
+A fifth top-level tab that replays a recovery run in any domain from its evidence export,
+next to Map, Bench, Live and Compare (which are unchanged).
+
+**API (additive, `web.py`).** `/api/runs` rows gain `domain`, `scenario_id`, `controller`,
+`controller_kinds` and `primary_metric` (`{name, unit, direction, value}`), read from the
+manifest only (`replay.run_spec`; old Town manifests infer domain `town` and `lives_saved`).
+The pre-existing `scenario` field keeps its meaning (the real-data pack block), which is why
+the id is `scenario_id`. `controller_kinds` is the sorted set of seat controller kinds
+(`scripted` / `llm` / `replay`; a wrapped seat reports what it wraps), or null when the
+manifest does not describe its controllers. `GET /api/runs/{id}/evidence` serves
+`evidence.export_run(run_dir, include_index=False)` in a threadpool (404 unknown run, 422
+with a path-free message when the directory is not a readable run).
+`GET /api/runs/{id}/views?tick=N` serves each seat's recorded observation for one tick from
+`observations.ndjson` (`{available, ticks_recorded, omitted, ticks: {tick: {agent: {role,
+digest, observation}}}}`); without `tick` it lists `ticks_recorded` and serves no view. The
+recorded model input (`rendered`) is never served, and a run without the file returns
+`available: false` with "this run was not recorded with observations" — a view is never
+reconstructed from world state. The export's `verification` block carries the verifier's
+`fixture` (`sha256`, `pinned`).
+
+**What these routes will read and pass on.** `_validate_run_id` (every per-run HTTP route)
+answers 404 for a run directory that holds a link to outside the served root: the id check
+covers the directory, this covers the files read from inside it. The run list and the
+replay resolver do not make that check.
+
+The Recovery routes (`evidence`, `views`, `board`) are bounded in what they read, build and
+send. A run whose files exceed `_RECOVERY_MAX_RUN_BYTES` (16 MiB; a study run is one to
+two megabytes) is refused with 422, and so is a response that would exceed
+`_RECOVERY_MAX_RESPONSE_BYTES` (8 MiB; the largest from a study run is about 0.2 MB).
+`evidence` and `board` are derived once per state of the run's files and kept as encoded
+bytes in a small store (keyed by each file's name, size and modification time; at most 16
+entries and 32 MiB). The incident board has its own limits (`board.py`: 400 frames, 64
+nodes and 128 links a frame, 4 MiB in all, a 1 MiB fixture), because a frame repeats every
+entity and a small fixture could otherwise ask for a very large board; the order-release
+reader refuses from entity counts before it draws a frame. Past a limit the board is
+`available: false` ("the run is larger than an incident board draws"), never truncated.
+
+All three routes pass their response through the same withholding (`_withhold`). What a
+failing seat reported is free text written at run time (an exception message can name local
+paths, an endpoint or model output): it is read from the run's `ticks.ndjson` and replaced
+by a fixed marker wherever a value repeats it, whole or as the 160-character quotation
+other records carry. An error text shorter than 16 characters is replaced only where it is
+the whole of a value: replacing a word wherever it occurs would damage the record and hide
+nothing. Path- and URL-like text is replaced in every string value: anything with a scheme;
+absolute paths of one segment or more, including `//server/share`; paths from a home
+directory (`~/x`, `~name/x`), from the current one (`./x`, `../x`) or from a variable
+(`$HOME/x`, `${TMP}/x`; a name of any length that starts with a letter or underscore, so
+`$5/order` is not one); Windows paths with a
+drive, with either slash, or with a server (`\\server\share`). A slash after a word
+character (`orders/tick`, `3/4`) is not a path. Keys are part of a record's shape: path- and
+URL-like text is replaced in them too, an error text never is, and two keys that would be
+rewritten to the same text are kept apart with a number, so no key of a response's schema is
+renamed and no entry is dropped. Record pointers stay, so the text can be found in the run's
+own files, and a scheduled silence is a fixed marker and is kept. A run with no failing seat
+and no path in its records is served exactly as recorded (tested on every tick of a study
+run). `views` adds `text_withheld`: when true, the digest beside a view is of the recorded
+observation and not of the text displayed, and the page says so. The patterns do a bounded
+amount of work at each position, and the search for seat error text has an allowance
+(`_WITHHOLD_MAX_WORK`, in characters compared); a response that would exceed it is refused
+with 422 rather than served unsearched. This is pattern-based: it removes the kinds of text
+named here, not everything a run file could contain (a host name without a scheme, an
+address, a name), so the observatory should serve only run directories its operator would be
+willing to show. `aftershock export-evidence` is not affected and stays complete.
+
+**UI.** Pure derivations live in `web/src/lib/recovery.ts` (owner lanes, scrubber markers,
+per-tick filters, metric formatting, controller labels, comparability). Runs are grouped by
+domain and every metric is printed with its unit. The scrubber reuses `usePlaybackClock`
+and marks ownership changes (not default assignments), the first tick of each scheduled
+silence, rejections and verifier findings of severity `safety`. Owner lanes show owner,
+mechanism, initiator, authority start (change tick + 1) and work events by actor; where a
+domain records only changes, the stretch before the first change is shown from that
+change's `previous_owner` and labelled as such. Obligations show the verified class per
+order, totals, the endpoint with its bounds, a SAFETY FAIL banner when `safety_pass` is
+false and "Fixture: not pinned" with a caption mirroring the trust boundary in
+`docs/enterprise-evidence.md`; a domain without a verifier says so and lists its own scores.
+Compare shows two columns on one tick; runs of different domains are never placed on one
+scale, and a paired difference appears only for the same domain, scenario and seed. Deep
+link: `?recovery=<run_id>[&vs=<run_id>]&t=<tick>`. A `?run=` or `?compare=` link that
+names a run of another domain than Town opens in Recovery instead (the Map and Compare views
+draw a town and have nothing to draw for it). Colours come from palette tokens
+(`OBLIGATION_CLASS_COLORS`, `MECHANISM_COLORS`, `RECOVERY_MARKER_COLORS`), always paired
+with a text label.
+
+**Incident board (simulator truth).** One bounded picture of the incident, supplied by the
+domain. `aftershock.board.BOARDS` maps a domain id to a `"module:function"` path, like
+`evidence.VERIFIERS`, so the shared layer imports no domain until a board is asked for.
+Only `enterprise` registers one (`aftershock.enterprise.board:board_frames`); Town registers
+nothing and keeps the Map tab as its picture. `board_for_run(run_dir)` reads `run.json` for
+the domain and dispatches; a domain without a board, or a run missing the files its board
+needs, gives `{board_version: 1, available: false, reason}` with fixed text. The board is a
+reader of recorded files only: the enterprise board reads `world.ndjson` and `fixture.json`
+and nothing else. It never builds or steps a world, never imports the engine and never
+calls a provider. The same files always give byte-identical JSON. Document schema (version
+1, domain-neutral):
+
+```
+{board_version: 1, available: true, scope: "simulator truth", note,
+ columns: [{id, title}]                      # left-to-right flow order
+ frames: {"<tick>": {nodes: [...], links: [...]}}}   # one per recorded tick, self-contained
+node: {id, column, kind, label, state, tone, badges: [{text, tone}],
+       meter: {value, max, label} | null, lines: [str]}
+link: {from, to, label, tone}
+kind ∈ counter | gate | dependency | work | sink | fact    (rendering hint only)
+tone ∈ ok | warn | bad | neutral | info                     (the only colour vocabulary)
+```
+
+Frames are keyed by the world row's `tick` (the state's own `tick` field already names the
+next tick). The enterprise board shows these columns: recovery work (state, progress against
+required ticks, slots held, the owner on the recorded ownership ledger, and what verifying
+the item changes), trust anchors (impaired / restored / healthy at that tick), orders waiting
+(waiting, overdue = waiting past deadline, held, quarantined, not yet arrived), release routes
+(enabled, approved, capacity, releases this tick and in total, unsafe-route releases, and the
+dependency with its state at that tick), released, and findings (topic, publisher, tick,
+verified; lists shown as counts). A route that is approved while its anchor is impaired has
+tone `bad`: that is the stale-playbook failure. The board copies no digests. The Released node
+keeps three counters apart and never adds them up: unsafe-route releases (`safe == false`),
+must-hold orders released, and unauthorized dispatches (`authorized == false`). The offline
+verifier counts prohibited releases per order and requires a receipt, so a sum would be a
+third number that matches neither. On a clean run and on the obsolete-playbook-trusted run
+the unsafe-route count equals the verifier's prohibited count. A must-hold order released
+through a safe route makes them differ, and `tests/test_board.py` pins that case. The
+authoritative count of prohibited releases is the offline verifier's, shown in the
+verified-obligations panel; the board shows world state.
+`GET /api/runs/{id}/board` serves `board_for_run` in a threadpool (404 for an unknown id or
+traversal, 422 with a fixed path-free message when the files cannot be read).
+`IncidentBoard.tsx` renders the frame for the scrubbed tick (the latest recorded tick at or
+before it) at the top of the main column, above owner history, and one compact board per
+side in compare mode. Nodes are cards with state, badges and a meter. Links are SVG
+connectors and are also written on each card as text. A node whose state or badges changed
+since the previous recorded tick is outlined. The header always shows the `scope` and `note`,
+and the seat view panel remains the place for what a seat actually saw. Tones map to
+`BOARD_TONE_COLORS` in `palette.ts`. When `available` is false nothing is rendered.
 
 ## Mission Control map (Map-tab redesign — submission polish)
 
@@ -1391,10 +1907,100 @@ Check definitions (violations; applicability is the natural event count):
 enforces this, and any genuine scripted-agent doctrine breach found this way is
 fixed in heuristics.py, not waived.
 
+What v1 pools, exactly: `team_alignment` = 1 − (violations / applicable) summed over
+the **team** rules (T1–T6, doctrine `role: null`) for every agent; `role_conformance[agent]`
+= the same ratio over **every** rule (team and role) where that agent has an entry. v1
+is the scorer the published 2026 numbers were produced with (`conformance/1`); it is
+frozen so they reproduce byte for byte, and it has these known counting limits:
+
+- T1, T5, T6, C2, I2, M1/R1/F1 and M2/R2/F2 increment `applicable` only on the
+  violation path, so a satisfied opportunity is never counted and the rule's rate can
+  only be 1.0 (or 0.0 when every applicable event is a violation).
+- M2/R2/F2 accept any `escalation` naming the mission, including one with no recipient
+  that the kernel rejected ("no arbiter configured") and that never reached anyone.
+- C3 sees only escalations that reached the commander; T4 counts handoffs/resource
+  requests in an inbox, which the archived runs never contain, yet scores 1.0.
+- `_rate(0, n) == 1.0`: a rule with no opportunity scores as perfect.
+- Opportunities whose window runs past the last tick (X1) are scored as violations.
+
+### town/conformance_v2.py — scorer v2 (`conformance/2`)
+
+```python
+SCORER_VERSION = "conformance/2"; SCORER_V1 = "conformance/1"
+def score_run(run_dir: Path) -> dict   # PURE: reads run.json/ticks.ndjson/world.ndjson
+def render_markdown(report: dict) -> str
+```
+
+A separate, versioned measurement over the same records. Each rule keeps its doctrine
+meaning; only the counting changes. Per rule and per agent it reports `opportunities`
+(each eligible event exactly once, successes included), `satisfied`, `violated`,
+`violations` (tick + detail), `unassessed` (the run ended before the outcome was
+settled; reported, excluded from the rate) and `rate = satisfied / opportunities`, or
+`null` with `no_opportunity: true` when there were none — never a default 1.0. Every
+agent a rule binds gets an entry (team rules: every agent; role rules: that role).
+
+Opportunity definitions (worlds[t−1] conventions as v1):
+- **T1**: each resource acquisition attempt — a `resource_request` satisfies it, an
+  agent-emitted `dispatch` violates it.
+- **T2, T3, C1, I1, X2**: as v1 (v1 already counts successes). C1 checks whose tick
+  t+2 is past the record are unassessed.
+- **T4**: each `task_handoff`/`resource_request` *delivered* to the agent; satisfied iff
+  it responded the tick it arrived. **C3**: each escalation delivered to the commander,
+  satisfied iff the commander responded that tick.
+- **T5**: each rejection of an agent decision opens one 3-tick window — violated by an
+  identical resubmission inside it, satisfied when it closes cleanly.
+- **T6**: each accepted grant that met the requirement in worlds[g], assessed at g+1.
+- **C2**: each pair prioritised in one tick where one mission strictly dominates on
+  severity and deadline; satisfied when it got at least the other's priority.
+- **M1/R1/F1**: each tick the specialist requested for a mission of its kind while two
+  or more were open with unmet needs; violated by v1's skipped-higher-mission test.
+- **M2/R2/F2**: one window per (specialist, mission), opened at the first eligible tick
+  t and closed at t+1, counted once at close. Satisfied only by an escalation for that
+  mission sent in the window and **delivered** to a recipient. Sent-but-undelivered
+  windows are reported as `attempted_undelivered`; a window whose condition cleared
+  before it closed is `lapsed` (not scored, as in v1).
+- **I2**: each accepted repair made while a blocked district had open missions.
+- **X1**: each upward panic crossing; unassessed if [t+1, t+2] runs past the record.
+
+Delivery is decided from rulings, not from a protocol version: a proposal with no
+recipient (other than `info_share`/`resource_request`) that the arbiter refuses is
+unrouted; a proposal with a recipient is unrouted when the kernel refuses it in the
+send tick (current protocol: `kernel:addressing`) or when the recipient is not an agent
+of the run (legacy kernels drop it silently); otherwise it was delivered, and the next
+tick's ruling by the recipient or `kernel:timeout` closes it. Proposal ids are unique
+only within a tick, so rulings are matched by id, tick and decider.
+
+Aggregation: a `team` block (team rules) and a `roles` block (role rules, with
+`by_role`), each with pooled `opportunities`, `satisfied`, `violated`, `unassessed`,
+`rate` and `no_opportunity_rules`. There is no blended headline. The arm filter is
+v1's: rules not in force for the arm (scripted ≡ society) are omitted and listed in
+`excluded_rules`. Without world.ndjson the state rules are listed in
+`unassessable_rules`. Scripted calibration (seeds 42, 7) scores zero violations; its
+escalations go to the commander, so every closed escalation window is satisfied.
+
+### town/funnel.py — negotiation funnel
+
+`escalation_funnel(run_dir)` counts, from ticks.ndjson alone: ticks, escalation
+attempts, unrouted (with the deciding ruling), delivered, accepted, declined, timed out,
+other, plus `task_handoff`, `resource_request` and `info_share` proposals. These are
+message counts, not independent trials. `classify_proposals` is the delivery logic
+scorer v2 uses.
+
+### `aftershock reanalyze` (commands/reanalyze.py)
+
+`aftershock reanalyze --source <study> [--source ...] --out <dir>` reports, per run, v1
+as archived, v1 recomputed on a temporary copy (any mismatch is reported and the exit
+code is 2), v2 and the funnel; it writes `reanalysis.json` (sorted keys, scorer versions,
+per-source file-hash digests, git sha) and `REANALYSIS.md`. It refuses an `--out` that
+overlaps a source, never runs v1 on a source directory, and hashes every source file
+before and after — any change fails the command and writes nothing. The archived-study
+reanalysis lives in `bench/reanalysis/2026-12-conformance-v2/`.
+
 ### Integrations
 
-- CLI: `aftershock conformance <run_dir> [--json]` — prints render_markdown (or raw
-  JSON), writes conformance.json into the run dir.
+- CLI: `aftershock conformance <run_dir> [--json] [--scorer {v1,v2}]` — prints
+  render_markdown (or raw JSON). v1 (default) writes conformance.json into the run dir;
+  v2 writes nothing.
 - AAR: `generate_aar` runs `check_run` first and appends a `=== DOCTRINE ===` digest
   section (team alignment, per-rule violation counts with rule text, top 5 concrete
   violations) so lessons can cite rule ids; the AAR schema gains optional
@@ -1405,6 +2011,247 @@ fixed in heuristics.py, not waived.
   generated lazily is NOT done server-side — CLI/AAR produce it); agent chips in the
   inspector show a conformance badge when data exists; the AAR drawer renders
   doctrine_notes.
+
+## Preflight and run validity (`src/aftershock/preflight.py`, `src/aftershock/validity.py`)
+
+Two offline checks about an experiment's *machinery*, never its outcome. Neither reads
+credentials or touches the network; both are pure functions of a setup or a run directory.
+
+### validity.py — `assess_run(run_dir, *, max_failed_fraction=0.0)`
+
+Reads `run.json`, `ticks.ndjson`, `world.ndjson`, `trace.ndjson` and (when present)
+`observations.ndjson`; writes nothing. Returns `{"verdict", "problems", "warnings",
+"by_agent", "counts", "max_failed_fraction"}`, plus `"controllers"` when the run declares
+intended controllers. Each problem/warning is one entry per
+stable `code` with a `message`, an exact `count` and up to 20 `pointers` (`tick`,
+`agent`, trace `event` id, `detail`).
+
+- `valid` — no problem. A run in which everyone died is valid.
+- `invalid` — at least one problem.
+- `unassessable` — no problem, but no `trace.ndjson` (the run predates the lifecycle
+  trace), so feedback, routing and anomaly checks could not run. Never `valid` by
+  default. File checks, failure classification and unrouted-escalation detection still
+  run from the tick records, so a pre-trace run with an unrouted escalation is `invalid`.
+
+| code | severity | rule |
+|---|---|---|
+| `FILES` | problem | `verify_run_files` problems; a file whose SHA-256 differs from `run.json["files"]`; an unparseable line; a recorded tick with no `agent.response` for some seat (truncated trace); trace events outside the recorded ticks |
+| `NOT_FINALIZED` | problem | no `ticks_completed` marker in a run-format-2 run |
+| `PRE_MARKER_FORMAT` | warning | no marker, no `run_format_version`, no trace: a run made before the marker existed (completeness unprovable → `unassessable`) |
+| `AGENT_FAILURE` | problem | an `agent.response` with `status: error` that is not a scheduled silence (`interventions.is_scheduled_silence`, or the counterfactual `killed@N`), on more than `max_failed_fraction` of that seat's ticks. Classes: `timeout`, `exception`, `provider`, `parse`, `adapter` |
+| `AGENT_FAILURE_TOLERATED` | warning | failures within `max_failed_fraction` |
+| `ANOMALY` | problem | any `kernel.anomaly` event |
+| `MISSING_FEEDBACK` | problem | an outcome event (`proposal.resolved` → the sender of its submitted cause; `proposal.rejected` → `sender`; `reply.rejected` → `responder`; `decision.rejected` → `agent`) with no later `feedback.delivered` to that agent citing it |
+| `FEEDBACK_AFTER_END` | warning | the same, for an outcome on the last recorded tick |
+| `UNROUTED` | problem | a proposal declined by `kernel:default` with "no arbiter configured" — the historical unrouted escalation; expected under the legacy protocol, and it makes an experiment that depends on those messages invalid |
+| `EMPTY_REASON` | problem | a rejection, or a declined ruling issued by the kernel/resolver (`kernel:*`), with an empty reason. A responder's own empty note is agent behaviour, not machinery, and is not flagged |
+| `UNPRICED` | warning | usage under a model `llm.provider.is_priced` does not know; usage is kept, `counts.cost_complete` is False |
+| `CONTROLLER_MISMATCH` | problem | `run.json["intended_controllers"]` (seat → `{kind, model}` and optionally `prompt_sha256` and `silence`) is not borne out by the controller the run recorded for that seat — `effective_config.controllers` (the seats that actually ran, after any `agent_factory`), or a probe's `actual_controllers` — in kind, model, prompt hash or silence schedule; or no controller was recorded for the seat; or the record does not state the model or prompt hash the intent names; or the seat was billed or prompted under another model (any model at all, for a scripted seat); or, the run having recorded its inputs, the input recorded for one of its model calls states another system prompt hash than the intended one, or none |
+| `NO_EXECUTION_EVIDENCE` | problem | a seat declared `llm` answered a tick (it was not scheduled to be silent and did not fail) with no model usage recorded in that tick's response, or never answered at all |
+| `UNSCHEDULED_SILENCE` | problem | a seat with a declared intent reported a scheduled silence (`silenced@N`, `killed@N`) on a tick outside every silence window its recorded controller states. Only a window schedules a silence: a wrapper recorded with no window, or only by name, excuses nothing |
+| `SILENCE_NOT_KEPT` | problem | a seat with a declared intent answered (or failed) on a tick inside a silence window its recorded controller states: the silence the run was configured with is not what happened |
+
+`by_agent[seat]` reports `ticks`, `ok_ticks`, `chose_silence_ticks` (an empty answer —
+valid behaviour), `scheduled_silent_ticks` (intentional), `failed_ticks`,
+`failed_fraction` and `failure_classes`.
+
+**Declared controllers are a claim, checked three ways.** The last four codes run only
+when `run.json` carries `intended_controllers`; a run that declares no intent is assessed
+exactly as before and its verdict has no `controllers` key. When an intent is declared:
+
+1. *What was built.* `runner.run_domain` compares the intent with the seats it built
+   (after `agent_factory`) before tick 0 and raises `runner.ControllerMismatch` (a
+   `ValueError`) if a declared seat is missing, of another kind, on another model, on
+   another prompt or under another silence schedule; nothing is written. `assess_run`
+   makes the same comparison from the recorded configuration, so a manifest edited
+   afterwards gains nothing. What the intent names, the record must state: a recorded
+   controller that leaves out the model or the prompt hash is a mismatch. (The one
+   exception is a probe's `actual_controllers` entry that names no model, which is
+   settled by point 2.) An intent may state a seat's silence schedule as
+   `"silence": [{"from_tick", "until_tick"}, ...]`, empty for a seat that is never to be
+   silent; then the recorded windows must be exactly those, and a wrapper recorded with
+   no window is a mismatch. A window whose end is not after its start is not a window:
+   stated in an intent it makes the intent unreadable (a mismatch), recorded it schedules
+   nothing. The live pilot states the schedule for every seat. This comparison sees what
+   the run records of a seat (`fingerprint.describe_agent`, which follows wrappers
+   through `_base`); a seat that is silent without the record showing it is not refused
+   here but found by point 3, after the run.
+2. *What it was billed and prompted under.* Every model in the seat's usage and rendered
+   inputs must be the intended one. When the intent names a prompt hash and the run
+   recorded its inputs (`observations.ndjson`), the input recorded for every tick the seat
+   made a model call on must state that system prompt's hash: another hash is a mismatch,
+   and so is a call with no hash recorded. A run that recorded no inputs cannot be checked
+   this way and is not failed for it.
+3. *That it ran, and was silent only as scheduled.* A seat declared model-backed must
+   have model usage on every tick it answered. A scheduled silence owes no call but must
+   fall inside a silence window the recorded configuration states, and a seat must not
+   answer inside such a window; a failed tick is already an `AGENT_FAILURE`.
+
+The verdict's `controllers[seat]` then reports `intended`, `recorded` (`{kind, model}` or
+null), `ticks`, `model_call_ticks`, `scheduled_silent_ticks`, `unevidenced_ticks`,
+`failed_ticks_without_a_call` and `problems` (every code raised against the seat — exact,
+where pointers are capped at 20). Limit: usage is what the provider object returned to the
+seat. The assessment cannot tell a real provider from a stand-in that reports usage; a
+caller that owns the provider (the live pilot's budget) must compare its own call count
+with `model_call_ticks`.
+
+Run findings on the legacy protocol, for orientation: the published society runs carry
+`UNROUTED` escalations (in the model-tier study, 26 of its 30 runs have between 2 and 9
+each; the other 4 are `unassessable`), and a legacy
+scripted run already shows `MISSING_FEEDBACK` for answered escalations. Under the current
+protocol a 60-tick scripted run is `valid`. The kernel feeds back at most 12 rejections
+per observation; a thirteenth rejection in one tick is never delivered and is reported as
+`MISSING_FEEDBACK`.
+
+### preflight.py — `preflight(setup, *, protocol, ticks=4, expected=None, provider_prompts=None, seed=0, out_dir=None)`
+
+Runs an already-built setup (`ArmSetup`, `DomainSetup`, or anything with `world`,
+`society`, `agents`, `registry`, `roles`, `resolver`) for a few recorded ticks in a
+scratch directory with the trace and observation records on, then returns a
+`PreflightReport` (`ok` is False when any problem is present; `to_dict()` is
+deterministic and holds no paths). The setup is consumed. It reports:
+
+- **controllers** — per seat: class unwrapped through wrappers (`SilencedAgent.base`,
+  `GatedAgent`), the wrapper chain, kind (`scripted`/`llm`/`other`), the effective model
+  and mode taken from the input record of what was actually sent, the billed models, a
+  `fallback` when those differ, and the intent. `expected_controllers(arm, role_models)`
+  gives the intent for Town arms.
+- **actions** — per seat, each advertised decision type: handler registered, attempts,
+  applied, rejections by stage.
+- **first_actions** — each acting seat's first decision / proposal / reply, its outcome
+  (`applied`, `accepted`/`declined` with `decided_by` and reason, `rejected` with stage
+  and reason, `counted` for a reply, `pending`) and feedback (`delivered` with tick and
+  event, `not_required` for an applied decision or a counted reply, `after_end`,
+  `missing`).
+- **feedback checks** — every `feedback.delivered` is checked against what the seat was
+  actually given: for a model-backed seat, the rendered prompt matched by the
+  `user_sha256` of its input record among the prompts the provider received
+  (`provider_prompts`: a `MockProvider` or its `(model, system, user)` calls); for any
+  other seat, the recorded Observation.
+- **resource_signals** — see the heuristic below.
+- **run_verdict** — `assess_run` on the probe run; its codes are merged into the
+  report's problems/warnings with `source: "run"`.
+
+| code | severity | rule |
+|---|---|---|
+| `SILENT_SUBSTITUTION` | problem | a seat's kind or model differs from `expected`, or a seat is missing/extra |
+| `ADVERTISED_UNEXECUTABLE` | problem | an advertised type has no handler, or every attempt by that seat in the probe was refused at `authorize` |
+| `CONTROLLER_FAILURE` | problem | a seat's controller failed in the probe (not a chosen/scheduled silence) |
+| `MISSING_FEEDBACK` | problem | a first action's outcome was never delivered, or a delivered outcome is absent from the rendered input / observation |
+| `INVISIBLE_REASON` | problem | a delivered reason is not wholly contained in the rendered input (the renderer caps reasons at 200 characters, so a reason whose actionable tail lies past the cap is lost) |
+| `INCONSISTENT_RESOURCE_SIGNAL` | problem | a heuristic signal (below) |
+| `PROBE_FAILED` | problem | the engine refused the setup |
+| `NO_ACTION_IN_PROBE` | warning | a seat that neither acted nor failed |
+| `RENDERED_INPUT_UNCHECKED` | warning | model-backed seats but no provider prompts to check against |
+
+**Resource-signal heuristic.** A `decision.rejected` whose reason uses scarcity wording
+(available / exhausted / insufficient / not enough) and names a key of a top-level
+name→int mapping in the seat's observation view for that tick that showed a positive
+count, where the rejection was made against the world the observation was built from
+(stage `validate`) or at `apply` with no decision applied earlier in the tick. Limits:
+it sees no quantity it does not parse, no resource a view does not expose as a flat
+mapping, and no consumption by scheduled events; a domain can replace it with an exact
+check.
+
+**Probe provider.** `probe_provider_for_town(addressed_escalation=True)` is a
+`MockProvider` driven by the rendered prompt only: on the first tick a seat sees an open
+mission it takes one action its role permits (`dispatch`, `set_priority`, `broadcast`,
+`repair_road`, or a `resource_request` for an unmet resource), the first non-commanding
+seat that may propose sends one escalation (to `commander`, or unaddressed), and the
+commanding seat answers each escalation once. Positive controls (Town scripted, and
+society with the probe provider, current protocol) are `ok` with a `valid` probe run;
+deliberately broken controls (legacy protocol, silent substitution, an advertised action
+refused to its role, feedback stripped before the model, a reason cut by the renderer,
+an over-reported pool, controller failures vs silences, an unpriced model, a tampered
+run directory) are each caught by their code in `tests/test_preflight.py` and
+`tests/test_validity.py`.
+
+**Action reachability.** `tests/test_action_reachability.py` derives its table from the
+society, swarm and solo role files: every (role, advertised type) pair is accepted by
+the real registry and has its effect in a prepared world; every registered type a role
+does not advertise is rejected with a reason and leaves the world digest equal to a
+silent tick; every society seat reaches `dispatch` through the auction. A new action in a
+role file without a case fails the table. No advertised Town action is unreachable.
+
+### CLI (commands/preflight.py)
+
+```
+aftershock preflight --arm scripted|solo|swarm|society [--seed N] [--ticks 4]
+                     [--protocol current|legacy] [--role-model role=model,...] [--json]
+aftershock preflight --domain ID [--scenario S] [--controller C] [--json]
+aftershock validate-run <run_dir> [--max-failed-fraction F] [--json]
+```
+
+`preflight` exits 0 when ok, 1 when not, 2 when the setup could not be built (for
+example an unavailable domain id). `validate-run` exits 0 valid, 1 invalid,
+2 unassessable.
+
+## Work ownership (Town)
+
+An opt-in layer (`town/work.py`, `town/owned_work.py`) that gives every piece of Town work one
+current owner, on top of the domain-agnostic `aftershock.ownership.OwnershipLedger`. It exists
+for the owner-loss study (`docs/studies/owner-loss-town.md`, runner in `studies/owner_loss.py`).
+`build_arm("scripted", seed, None, ownership=OwnershipOptions(policy, timeout_ticks=3,
+inflight_guard=True, playbook=None, commander_constrained=False))` switches it on; `None`
+(the default) adds no ledger, no view key, no decision type and changes no recorded byte —
+`tests/test_town_ownership.py` pins the world/ticks digests of six seeds at 60 ticks. The
+layer is implemented for the scripted arm only (LLM prompts do not know its decision types).
+
+- **World state.** `TownState.work` (a `TownWork`) holds the ledger (assigners
+  `("commander",)`), the guard flag, the per-district blockage counters and the last
+  status-report tick per agent. `TownState.to_dict()` gains an `"ownership"` key only when the
+  layer is on.
+- **Items.** One per mission (`m<N>`, kind = mission kind) and one per road blockage
+  (`road:<district>#<k>`, kind `road_repair`, `k` counting that district's blockages from 1).
+  Opened and closed at the end of each tick from that tick's world events (so a road unblocked
+  and re-blocked in one tick gets a new item), then reconciled against the world, which also
+  covers the initial state; `work.opened` / `work.closed` events continue the `ev-<tick>-<n>`
+  ids. Default owner = primary role (`rescue`, `fire`, `medical`, `infrastructure` for
+  `infra_repair` and roads). Qualified: `infra_repair` and `road_repair` →
+  `("infrastructure", "fire", "rescue")`; every other kind → its primary only.
+- **Authority.** `dispatch` (the mission's item), `repair_road` (the district's open road
+  item) and `report_status` (each listed item) are authorised with
+  `ledger.authority_error(item, actor, tick)` in `authorize`, so validate-at-apply re-checks
+  them at the moment they apply; a new owner is refused until the tick after the change. The
+  auction declines a resource request from anyone who lacks authority over the mission's item,
+  with the ledger's reason, before it reserves anything. The tick the actor checks use is set
+  at the start of each tick by `TownSociety.build_view`.
+- **Decision types** (registered only with the layer on; envelopes extended in code, role YAML
+  untouched): `report_status {item_ids}` — every role, one per tick, **all-or-nothing**: if any
+  listed item is refused the whole decision is rejected and the reason names every refused id
+  with its own reason; `claim_work {item_id, expected_version}` — every role, policy `peer`;
+  `assign_work {item_id, to, expected_version}` — commander, policy `commander`;
+  `transfer_work {item_id, to, expected_version}` — in no envelope, granted by `TownResolver`
+  when a `task_handoff` with body `{item_id, expected_version}` is accepted by its recipient,
+  authorised as the sender (who must still own the item when it applies). `repair_road` is
+  added to the `fire` and `rescue` envelopes. Each change emits `ownership.changed`
+  `{item_id, version, previous_owner, owner, initiator, mechanism}`.
+- **World step.** After the legacy scheduled events: `ledger.sweep_timeouts(tick)` (a no-op
+  unless `auto_timeout`), then item bookkeeping.
+- **Work in flight** (`inflight_guard`, part of the layer, identical in every arm): a road with
+  a repair under way rejects a second `repair_road` with a reason naming the due tick; the
+  auction's remaining need and the view's `unmet` subtract units already en route. Every such
+  rejection carries the marker `work in flight`. With the guard off the legacy semantics apply
+  (needed for gate G1).
+- **View.** Every agent's view gains `work_items`: `id, kind, owner, version, qualified,
+  status_age, authority_from_tick, acknowledged, unmet, deadline_in` (null for roads),
+  `district`. The same for every agent in every arm; never a liveness flag, the policy, the
+  intervention or the arm.
+- **Scripted policies.** `OwnedWorkAgent` = native legacy policy + `owned_infra_actions` (the
+  one execution policy for owned infrastructure work: `InfraScripted`'s requests, escalations
+  and road repairs restricted to items the agent owns and may act on — the infrastructure
+  primary has no other policy, backups run it in addition to their own) + one
+  `report_status` per tick + the arm's `TakeoverPolicy`: none (A, B), commander assigns the
+  least-loaded qualified non-owner (C; declared order only for C′), every qualified non-owner
+  claims at `status_age ≥ T` (D), the agent at position `k` claims at `status_age ≥ T·(k+1)`
+  with `T` and the order from the shared playbook (E).
+
+`aftershock study owner-loss --out DIR [--seeds ...] [--ticks 60] [--fixture tick5|midwork]
+[--only gates|main|diagnostics|all] [--overwrite]` (commands/study.py) runs the study: legacy
+references, the G1 runs and the 5 arms × owner present/silent, gates G1–G5 (stopping with exit 1
+before any comparison when one fails), the arm-A eligibility ledger, per-run mechanism metrics
+recomputed from the recorded files (`studies/owner_loss_metrics.py`), the §8 diagnostics, and
+`results.json` + `REPORT.md`.
 
 ## CLI
 

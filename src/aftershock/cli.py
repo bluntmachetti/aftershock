@@ -17,14 +17,14 @@ import argparse
 import asyncio
 import json
 import os
-import shutil
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
 from aftershock.kernel.engine import Engine
-from aftershock.kernel.recorder import Recorder, load_run
+from aftershock.kernel.recorder import DestinationBusy, Recorder, load_run
+from aftershock.kernel.routing import policy_for
 from aftershock.town.arms import ARMS, build_arm
 
 _BENCH_DEFAULT_MANIFEST = Path(__file__).parent.parent.parent / "bench" / "default.yaml"
@@ -68,6 +68,19 @@ def _endpoint_label_for_provider(provider: Any | None) -> str:
     from aftershock.llm.provider import endpoint_label
 
     return endpoint_label(base_url)
+
+
+_PROTOCOL_BENCH_HELP = (
+    "Society protocol for every cell: 'current' (default; typed addressing, bound "
+    "replies, sender feedback, validate-at-apply) or 'legacy'. Reproducing a published "
+    "2026 result requires --protocol legacy. Recorded in each cell's manifest and "
+    "configuration fingerprint."
+)
+_OVERWRITE_MISMATCHED_HELP = (
+    "Replace an existing cell that was produced by a different configuration, or "
+    "recorded before configuration fingerprints. Default: refuse and exit, so archived "
+    "evidence is never overwritten implicitly."
+)
 
 
 def _run_id(seed: int, arm: str) -> str:
@@ -301,12 +314,16 @@ def cmd_run(args: argparse.Namespace) -> int:
             "warning: --pools is ignored with --scenario (a pack defines its own pools)",
             file=sys.stderr,
         )
+    # One protocol version drives both halves: what the kernel enforces and what the
+    # model-facing prompts, tool schemas and adapters are built for.
+    protocol = policy_for(getattr(args, "protocol", "current"))
     setup = build_arm(
         arm, seed, provider, lessons=lessons, scenario=scenario,
         society_tools=getattr(args, "society_tools", False),
         seed_sampler=getattr(args, "seed_sampler", False),
         pool_sizes=pool_sizes,
         role_models=_resolve_role_models(args),
+        protocol=protocol.version,
     )
 
     manifest: dict[str, Any] = {
@@ -314,6 +331,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "seed": seed,
         "ticks": ticks,
         "arm": arm,
+        "protocol_version": protocol.version,
     }
     if scenario is not None:
         # Emit the full provenance block (source, field_provenance, caveat_line,
@@ -323,7 +341,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         from aftershock.web import _scenario_manifest_block
 
         manifest["scenario"] = _scenario_manifest_block(scenario)
-    recorder = Recorder(out_dir, run_id, manifest)
+    try:
+        recorder = Recorder(out_dir, run_id, manifest)
+    except DestinationBusy as exc:
+        # A run with this seed and arm is being written there right now.
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     engine = Engine(
         world=setup.world,
         society=setup.society,
@@ -335,6 +358,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         seed=seed,
         max_ticks=ticks,
         agent_timeout_s=timeout_s,
+        protocol=protocol,
     )
 
     summary = asyncio.run(engine.run())
@@ -377,7 +401,11 @@ def cmd_counterfactual(args: argparse.Namespace) -> int:
     written to a distinct run_id (so it never overwrites a baseline run) and is
     replayable by every observatory surface.
     """
-    from aftershock.town.counterfactual import Intervention, run_counterfactual
+    from aftershock.town.counterfactual import (
+        Intervention,
+        counterfactual_tag,
+        run_counterfactual,
+    )
 
     arm: str = args.arm
     out_dir = Path(args.out)
@@ -416,10 +444,10 @@ def cmd_counterfactual(args: argparse.Namespace) -> int:
     provider = _provider_for_arm(arm, timeout_s)
 
     baseline_run_id = _run_id(seed, arm)
-    # "-at{N}" (not "@{N}") so the run id stays loadable via /api/runs/{id}
-    # (web's _RUN_ID_RE forbids "@").
-    tag = kind if kind == "none" else f"{kind}-at{at_tick}"
-    run_id = f"{baseline_run_id}-cf-{tag}"
+    # The tag carries the target and a hash of the intervention spec, so two branches
+    # of one baseline never share a directory; "-at{N}" (not "@{N}") keeps the id
+    # loadable via /api/runs/{id} (web's _RUN_ID_RE forbids "@").
+    run_id = f"{baseline_run_id}-cf-{counterfactual_tag(intervention)}"
 
     try:
         summary = asyncio.run(
@@ -432,8 +460,12 @@ def cmd_counterfactual(args: argparse.Namespace) -> int:
                 run_id=run_id,
                 provider=provider,
                 baseline_run_id=baseline_run_id,
+                protocol=policy_for(getattr(args, "protocol", "current")),
             )
         )
+    except FileExistsError as exc:
+        print(f"error: {exc}; delete it to re-run this branch", file=sys.stderr)
+        return 1
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -467,6 +499,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
     import yaml  # type: ignore[import-untyped]
 
     from aftershock.bench import aggregate, render_markdown, run_bench
+    from aftershock.fingerprint import CellConflictError
 
     # Load manifest
     manifest_path = Path(args.manifest) if args.manifest else _BENCH_DEFAULT_MANIFEST
@@ -523,6 +556,8 @@ def cmd_bench(args: argparse.Namespace) -> int:
     pool_sizes = _parse_pools(getattr(args, "pools", None))
     role_models = _resolve_role_models(args)
     repeat = getattr(args, "repeat_seeds", 1) or 1
+    protocol = getattr(args, "protocol", "current")
+    on_conflict = "rerun" if getattr(args, "overwrite_mismatched", False) else "error"
 
     # M2: --repeat-seeds N runs each (arm, seed) N times into ...-r{k} cells and
     # reports a within-seed (LLM) vs between-seed (world) variance decomposition.
@@ -546,18 +581,16 @@ def cmd_bench(args: argparse.Namespace) -> int:
         )
 
         seeds_list = manifest.get("seeds", [])
-        if args.fresh:
-            for arm in requested_arms:
-                for seed in seeds_list:
-                    for k in range(repeat):
-                        cell_dir = out_dir / f"{arm}-seed{seed}-r{k}"
-                        if cell_dir.exists():
-                            shutil.rmtree(cell_dir)
-        cells = run_repeat_seeds(
-            requested_arms, seeds_list, repeat, manifest["ticks"],
-            provider, out_dir, society_tools=society_tools, seed_sampler=seed_sampler,
-            pool_sizes=pool_sizes, role_models=role_models,
-        )
+        try:
+            cells = run_repeat_seeds(
+                requested_arms, seeds_list, repeat, manifest["ticks"],
+                provider, out_dir, society_tools=society_tools, seed_sampler=seed_sampler,
+                pool_sizes=pool_sizes, role_models=role_models,
+                protocol=protocol, on_conflict=on_conflict, fresh=args.fresh,
+            )
+        except (CellConflictError, DestinationBusy) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         rep = analyze_repeats(cells, model_endpoint=_endpoint_label_for_provider(provider))
         md = render_repeats_markdown(rep)
         print(md)
@@ -568,19 +601,16 @@ def cmd_bench(args: argparse.Namespace) -> int:
         (out_dir / "REPEATS.md").write_text(md, encoding="utf-8")
         return 0
 
-    # --fresh: wipe each cell directory before running
-    if args.fresh:
-        for arm in requested_arms:
-            for seed in manifest.get("seeds", []):
-                cell_dir = out_dir / f"{arm}-seed{seed}"
-                if cell_dir.exists():
-                    shutil.rmtree(cell_dir)
-
-    cells = run_bench(
-        manifest, provider=provider, out_dir=out_dir,
-        society_tools=society_tools, seed_sampler=seed_sampler, pool_sizes=pool_sizes,
-        role_models=role_models,
-    )
+    try:
+        cells = run_bench(
+            manifest, provider=provider, out_dir=out_dir,
+            society_tools=society_tools, seed_sampler=seed_sampler, pool_sizes=pool_sizes,
+            role_models=role_models, protocol=protocol, on_conflict=on_conflict,
+            fresh=args.fresh,
+        )
+    except (CellConflictError, DestinationBusy) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     agg = aggregate(cells, model_endpoint=_endpoint_label_for_provider(provider))
     md = render_markdown(agg)
 
@@ -625,11 +655,14 @@ def cmd_verify(args: argparse.Namespace) -> int:
             return 1
         ticks = requested_ticks
 
+    protocol = policy_for(getattr(args, "protocol", "current"))
+
     async def _run_into(tmp: Path, tag: str) -> list[str]:
         run_id = f"verify-{tag}"
         setup = build_arm("scripted", seed, None, scenario=scenario)
         manifest: dict[str, Any] = {
             "run_id": run_id, "seed": seed, "ticks": ticks, "arm": "scripted",
+            "protocol_version": protocol.version,
         }
         recorder = Recorder(tmp, run_id, manifest)
         engine = Engine(
@@ -643,6 +676,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
             seed=seed,
             max_ticks=ticks,
             agent_timeout_s=setup.default_timeout_s,
+            protocol=protocol,
         )
         await engine.run()
         _, records, _worlds = load_run(tmp / run_id)
@@ -831,9 +865,15 @@ def cmd_conformance(args: argparse.Namespace) -> int:
         print(f"error: run directory not found: {run_dir}", file=sys.stderr)
         return 1
 
-    from aftershock.town.conformance import check_run, render_markdown
+    if getattr(args, "scorer", "v1") == "v2":
+        # Scorer v2 is pure: it reads the run and writes nothing.
+        from aftershock.town.conformance_v2 import render_markdown, score_run
 
-    report = check_run(run_dir)
+        report = score_run(run_dir)
+    else:
+        from aftershock.town.conformance import check_run, render_markdown
+
+        report = check_run(run_dir)
 
     if getattr(args, "json", False):
         print(json.dumps(report, indent=2, sort_keys=True))
@@ -846,6 +886,7 @@ def cmd_conformance(args: argparse.Namespace) -> int:
 def cmd_ablation(args: argparse.Namespace) -> int:
     """Paired control-vs-treatment ablation with sign test, CI, and power curve (M3)."""
     from aftershock.bench import render_ablation_markdown, run_ablation
+    from aftershock.fingerprint import CellConflictError
 
     control: str = args.control
     treatment: str = args.treatment
@@ -899,14 +940,20 @@ def cmd_ablation(args: argparse.Namespace) -> int:
             print(f"{exc}\n{_KEY_HINT}", file=sys.stderr)
             return 2
 
-    result = run_ablation(
-        control, treatment, seeds, args.ticks, provider, out_dir,
-        ablate=ablate,
-        society_tools=getattr(args, "society_tools", False),
-        seed_sampler=getattr(args, "seed_sampler", False),
-        pool_sizes=_parse_pools(getattr(args, "pools", None)),
-        power_target=args.power, alpha=args.alpha,
-    )
+    try:
+        result = run_ablation(
+            control, treatment, seeds, args.ticks, provider, out_dir,
+            ablate=ablate,
+            society_tools=getattr(args, "society_tools", False),
+            seed_sampler=getattr(args, "seed_sampler", False),
+            pool_sizes=_parse_pools(getattr(args, "pools", None)),
+            power_target=args.power, alpha=args.alpha,
+            protocol=getattr(args, "protocol", "current"),
+            on_conflict="rerun" if getattr(args, "overwrite_mismatched", False) else "error",
+        )
+    except (CellConflictError, DestinationBusy) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     md = render_ablation_markdown(result)
     print(md)
 
@@ -1164,6 +1211,13 @@ def main() -> None:
     p_run.add_argument("--arm", default="scripted", choices=list(ARMS))
     p_run.add_argument("--out", default="runs")
     p_run.add_argument("--quiet", action="store_true")
+    p_run.add_argument(
+        "--protocol", default="current", choices=["current", "legacy"],
+        help=(
+            "Society protocol: 'current' (typed addressing, bound replies, sender "
+            "feedback, validate-at-apply) or 'legacy' (reproduces pre-v2 run records)"
+        ),
+    )
     p_run.add_argument("--timeout", type=float, default=None,
                        help="Agent timeout in seconds (default: arm-specific default)")
     p_run.add_argument(
@@ -1233,6 +1287,13 @@ def main() -> None:
     )
     p_cf.add_argument("--out", default="runs")
     p_cf.add_argument("--quiet", action="store_true")
+    p_cf.add_argument(
+        "--protocol", default="current", choices=["current", "legacy"],
+        help=(
+            "Society protocol: 'current' (typed addressing, bound replies, sender "
+            "feedback, validate-at-apply) or 'legacy' (reproduces pre-v2 run records)"
+        ),
+    )
 
     # bench
     p_bench = sub.add_parser("bench", help="Run the benchmark suite")
@@ -1296,6 +1357,13 @@ def main() -> None:
             "reasoning models served via a DASHSCOPE_BASE_URL aggregator (OpenRouter)."
         ),
     )
+    p_bench.add_argument(
+        "--protocol", default="current", choices=["current", "legacy"],
+        help=_PROTOCOL_BENCH_HELP,
+    )
+    p_bench.add_argument(
+        "--overwrite-mismatched", action="store_true", help=_OVERWRITE_MISMATCHED_HELP,
+    )
 
     # ablation
     p_ablation = sub.add_parser(
@@ -1328,6 +1396,10 @@ def main() -> None:
     p_ablation.add_argument("--timeout", type=float, default=None,
                             help="Per-call LLM timeout in seconds (default 45); raise for "
                                  "slow frontier/reasoning models via an OpenRouter base URL")
+    p_ablation.add_argument("--protocol", default="current", choices=["current", "legacy"],
+                            help=_PROTOCOL_BENCH_HELP)
+    p_ablation.add_argument("--overwrite-mismatched", action="store_true",
+                            help=_OVERWRITE_MISMATCHED_HELP)
 
     # diagnose
     p_diagnose = sub.add_parser(
@@ -1369,6 +1441,13 @@ def main() -> None:
     p_verify.add_argument(
         "--scenario", default=None,
         help="Verify a real-data scenario pack (two-run digest check)",
+    )
+    p_verify.add_argument(
+        "--protocol", default="current", choices=["current", "legacy"],
+        help=(
+            "Society protocol: 'current' (typed addressing, bound replies, sender "
+            "feedback, validate-at-apply) or 'legacy' (reproduces pre-v2 run records)"
+        ),
     )
 
     # replay
@@ -1447,6 +1526,13 @@ def main() -> None:
         action="store_true",
         help="Output raw JSON instead of markdown",
     )
+    p_conformance.add_argument(
+        "--scorer",
+        choices=["v1", "v2"],
+        default="v1",
+        help="v1 (default): legacy scorer, writes conformance.json into the run dir. "
+        "v2: opportunity-counting scorer, read-only (writes nothing)",
+    )
 
     # episodes
     p_episodes = sub.add_parser(
@@ -1493,8 +1579,15 @@ def main() -> None:
         help="Override the compiler_version field (default: git short rev at emit time)",
     )
 
+    # Extension command groups (aftershock.commands.*) register themselves here.
+    from aftershock.commands import register_commands
+
+    extension_handlers = register_commands(sub)
+
     args = parser.parse_args()
 
+    if args.command in extension_handlers:
+        sys.exit(extension_handlers[args.command](args))
     if args.command == "run":
         sys.exit(cmd_run(args))
     elif args.command == "counterfactual":

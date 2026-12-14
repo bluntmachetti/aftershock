@@ -7,7 +7,7 @@ Assertions:
 - Both cells complete (summary.json written)
 - society cell cost_usd > 0
 - aggregate + render_markdown include both arms
-- Resume: second invocation skips cells (build_arm not called again)
+- Resume: second invocation reuses cells (the engine does not run again)
 """
 
 from __future__ import annotations
@@ -322,12 +322,12 @@ def test_bench_e2e_offline_llm_arm(monkeypatch: pytest.MonkeyPatch) -> None:
     - Both cells complete; summary.json written for each
     - society cell cost_usd > 0
     - aggregate and render_markdown include both arms
-    - Resume: second run_bench call skips all cells (build_arm not called)
+    - Resume: second run_bench call reuses all cells (the engine does not run)
     """
     import aftershock.bench as bench_mod
     from aftershock.town.arms import build_arm as real_build_arm
 
-    # Track build_arm call count for resume assertion
+    # Arms built (the society one is swapped onto a MockProvider).
     build_arm_calls: list[str] = []
 
     def _patched_build_arm(
@@ -415,12 +415,19 @@ def test_bench_e2e_offline_llm_arm(monkeypatch: pytest.MonkeyPatch) -> None:
         assert "scripted" in md
         assert "society" in md
 
-        # Resume: second run_bench must skip all cells
-        calls_before_resume = len(build_arm_calls)
-        cells2 = run_bench(manifest, provider=None, out_dir=out_dir, society_tools=True)
-        calls_after_resume = len(build_arm_calls)
+        # Resume: second run_bench must skip all cells. build_arm still runs (the arm
+        # is built to fingerprint its configuration), but the engine must not.
+        engine_runs: list[int] = []
+        real_engine = bench_mod.Engine
 
-        assert calls_after_resume == calls_before_resume, (
-            "build_arm was called during resume — cells were not skipped"
-        )
+        class _CountingEngine(real_engine):  # type: ignore[misc, valid-type]
+            async def run(self, *args: Any, **kwargs: Any) -> Any:
+                engine_runs.append(1)
+                return await super().run(*args, **kwargs)
+
+        monkeypatch.setattr(bench_mod, "Engine", _CountingEngine)
+        cells2 = run_bench(manifest, provider=None, out_dir=out_dir, society_tools=True)
+
+        assert engine_runs == [], "the engine ran during resume — cells were not skipped"
+        assert cells2 == cells
         assert len(cells2) == 2, "Resume should return same 2 cells"

@@ -7,12 +7,37 @@ json_mode requirement).
 
 from __future__ import annotations
 
+from aftershock.kernel.versions import PROTOCOL_CURRENT, PROTOCOL_LEGACY
+
+# Under the current protocol (anything other than PROTOCOL_LEGACY) a contract that
+# documents proposals also states the addressing rule: who the valid recipients are
+# and that a bad recipient is rejected and reported back. The legacy contract is
+# rendered byte-for-byte as published.
+_ADDRESSING_RULE = (
+    "- A proposal with a missing or unknown recipient is rejected and reported back"
+    " in RULINGS; never address yourself."
+)
+
+
+_ANSWER_RULE_LEGACY = '- Answer every proposal in YOUR INBOX via "responses".'
+# The current-protocol kernel rejects a reply to an info_share, so the rule names the
+# kinds that take one.
+_ANSWER_RULE_CURRENT = (
+    '- Answer every escalation and task_handoff in YOUR INBOX via "responses";'
+    " info_share takes no response."
+)
+
 
 def decision_contract(
     allowed: tuple[str, ...],
     decision_docs: dict[str, str],
     proposal_docs: dict[str, str],
     trim: bool = True,
+    protocol: str = PROTOCOL_CURRENT,
+    recipients: tuple[str, ...] = (),
+    *,
+    id_hint: str = "",
+    extra_rules: tuple[str, ...] = (),
 ) -> str:
     """Render the shared output contract for an LLM agent system prompt.
 
@@ -30,8 +55,27 @@ def decision_contract(
     for the contract on/off ablation — FIELD-NOTES §21). Only Sections 1 and 4
     differ; Sections 2 and 3 are identical in both modes (their content comes from
     the caller-supplied decision_docs / proposal_docs).
+
+    ``protocol`` selects the addressing text. Under ``PROTOCOL_LEGACY`` the output is
+    the published contract, byte-for-byte. Under the current protocol, when
+    ``proposal_docs`` is non-empty, Section 3 ends with a ``Valid recipients:`` line
+    listing ``recipients`` (the roster minus this agent, so a model never guesses an
+    id) and Section 4 gains the rule that a missing or unknown recipient is rejected
+    and reported back. Decisions-only contracts (swarm/solo) are identical under
+    both protocols.
+
+    ``id_hint`` and ``extra_rules`` carry the caller's domain wording, so this module
+    names no domain: ``id_hint`` is an example of the ids found in an observation
+    (Town passes ``mission ids like "m3", resource names``) and ``extra_rules`` are
+    further hard rules shown when the contract documents proposals (Town passes its
+    "resources are granted only through resource_request" rule).
     """
+    addressing = protocol != PROTOCOL_LEGACY and bool(proposal_docs)
     lines: list[str] = []
+    id_examples = ", ".join(
+        part for part in (id_hint, "proposal ids" if proposal_docs else "") if part
+    )
+    ids_clause = f" ({id_examples})" if id_examples else ""
 
     if trim:
         # --- Section 1: JSON schema (compact single-line forms keep the same field
@@ -115,6 +159,8 @@ def decision_contract(
         lines.append("")
         for _kind, doc in sorted(proposal_docs.items()):
             lines.append(f"- {doc}")
+        if addressing and recipients:
+            lines.append(f"Valid recipients: {', '.join(recipients)}.")
         lines.append("")
 
     if trim:
@@ -122,43 +168,28 @@ def decision_contract(
         # 25-word cap in the schema; FIELD-NOTES §21) ---
         lines.append("## Hard Rules")
         lines.append("")
+        lines.append(f"- Use exact ids from the observation{ids_clause} — never invent ids.")
         if proposal_docs:
-            lines.append(
-                "- Use exact ids from the observation"
-                " (mission ids like \"m3\", resource names, proposal ids) — never invent ids."
-            )
-            lines.append('- Answer every proposal in YOUR INBOX via "responses".')
-            lines.append(
-                "- Resources are granted only through resource_request proposals,"
-                " not dispatch decisions."
-            )
+            lines.append(_ANSWER_RULE_CURRENT if addressing else _ANSWER_RULE_LEGACY)
+            lines.extend(f"- {rule}" for rule in extra_rules)
+            if addressing:
+                lines.append(_ADDRESSING_RULE)
         else:
-            lines.append(
-                "- Use exact ids from the observation"
-                " (mission ids like \"m3\", resource names) — never invent ids."
-            )
             lines.append("- Do not emit proposals or responses.")
     else:
         # --- Section 4: Hard rules (pre-§21 verbose form, before the dedup) ---
         lines.append("## Hard Rules")
         lines.append("")
         lines.append("- Output ONLY a JSON object; no markdown fences, no explanation.")
+        lines.append(
+            f"- Use exact ids exactly as they appear in the observation{ids_clause}"
+            " — never invent ids."
+        )
         if proposal_docs:
-            lines.append(
-                "- Use exact ids exactly as they appear in the observation"
-                " (mission ids like \"m3\", resource names, proposal ids) — never invent ids."
-            )
-        else:
-            lines.append(
-                "- Use exact ids exactly as they appear in the observation"
-                " (mission ids like \"m3\", resource names) — never invent ids."
-            )
-        if proposal_docs:
-            lines.append('- Answer every proposal in YOUR INBOX via "responses".')
-            lines.append(
-                "- Resources are granted only through resource_request proposals,"
-                " not dispatch decisions."
-            )
+            lines.append(_ANSWER_RULE_CURRENT if addressing else _ANSWER_RULE_LEGACY)
+            lines.extend(f"- {rule}" for rule in extra_rules)
+            if addressing:
+                lines.append(_ADDRESSING_RULE)
         else:
             lines.append("- Do not emit proposals or responses.")
         lines.append("- Keep each rationale under 25 words.")

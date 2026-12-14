@@ -1699,3 +1699,31 @@ def test_resolve_replay_dir_prefers_seeded_then_bundled(runs_root: Path) -> None
     assert nested is not None and nested.name == "ep1-seed100-society"
 
     assert web_mod._resolve_replay_dir("does-not-exist-xyz", runs_root) is None
+
+
+def test_cf_run_id_unique_per_target_and_params() -> None:
+    """Two kill_agent branches with different targets from one baseline (same live id)
+    must not share a run directory; params and tick also separate ids."""
+    import re
+
+    from aftershock.web import CounterfactualRequest, _cf_run_id
+
+    def _req(**kw: Any) -> CounterfactualRequest:
+        base: dict[str, Any] = {"arm": "scripted", "seed": 3, "ticks": 12, "at_tick": 5,
+                                "kind": "kill_agent", "target": "medical"}
+        base.update(kw)
+        return CounterfactualRequest(**base)
+
+    live = "0123456789abcdef"
+    ids = {
+        _cf_run_id(live, _req()),
+        _cf_run_id(live, _req(target="fire")),
+        _cf_run_id(live, _req(at_tick=6)),
+        _cf_run_id(live, _req(kind="inject_event", target="market", params={"event": "fire"})),
+        _cf_run_id(live, _req(kind="inject_event", target="market",
+                              params={"event": "road_block"})),
+    }
+    assert len(ids) == 5
+    assert _cf_run_id(live, _req()) == _cf_run_id(live, _req())
+    assert all(i.startswith("cf-01234567-") for i in ids)
+    assert all(re.fullmatch(r"[A-Za-z0-9._-]+", i) for i in ids)

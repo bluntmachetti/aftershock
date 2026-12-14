@@ -312,6 +312,21 @@ export interface RunSummary {
     params: Record<string, unknown>
     branch_of: string | null
   }
+  // ---- Additive domain-aware fields (Recovery view). Read from the manifest;
+  // old Town manifests infer domain "town" and the lives_saved metric. ----
+  domain?: string | null
+  scenario_id?: string | null
+  controller?: string | null
+  controller_kinds?: string[] | null
+  primary_metric?: PrimaryMetric | null
+}
+
+/** A run's primary metric. Values from different domains are never on one scale. */
+export interface PrimaryMetric {
+  name: string
+  unit: string | null
+  direction: string | null
+  value: number | null
 }
 
 /** GET /api/runs/{id} detail. The full scenario manifest block (or null for a
@@ -336,7 +351,8 @@ export interface BenchArm {
   mean_lives_saved: number
   sd_lives_saved: number
   mean_cost_usd: number
-  lives_per_dollar?: number
+  // null when the arm's model is unpriced (cost unknown, so no lives-per-dollar).
+  lives_per_dollar?: number | null
   family?: string
   mean_missions_resolved?: number
   mean_missions_failed?: number
@@ -346,7 +362,8 @@ export interface BenchComparator {
   name: string
   mean_lives_saved: number
   mean_cost_usd: number
-  lives_per_dollar: number
+  // null when the comparator's model is unpriced.
+  lives_per_dollar: number | null
   paired: Record<string, number>
 }
 
@@ -474,7 +491,7 @@ export interface LiveWsMessage {
 
 // ---- UI state ----
 
-export type TabId = 'map' | 'bench' | 'live' | 'compare'
+export type TabId = 'map' | 'bench' | 'live' | 'compare' | 'recovery'
 
 export interface TimelineState {
   runId: string | null
@@ -488,3 +505,253 @@ export interface TimelineState {
   loading: boolean
   error: string | null
 }
+
+// ---- Recovery view: evidence export (GET /api/runs/{id}/evidence) ----
+// Mirrors aftershock.evidence.export_run(include_index=False).
+
+/** A pointer at the record a fact came from: file + 1-based line (+ ids). */
+export interface RecordPointer {
+  file: string
+  line: number
+  event_id?: string
+  id?: string
+  tick?: number
+  agent?: string
+  detail?: string
+  seq?: number
+}
+
+export interface EvidenceOwnershipChange {
+  tick: number
+  item_id: string
+  version: number | null
+  previous_owner: string | null
+  owner: string | null
+  initiator: string | null
+  mechanism: string | null
+  record: RecordPointer
+}
+
+export interface EvidenceWorkEvent {
+  tick: number
+  kind: string
+  item_id: string | null
+  actor: string | null
+  record: RecordPointer
+}
+
+export interface EvidenceRejection {
+  tick: number
+  agent: string
+  decision_type: string
+  reason: string
+  decision_id: string
+  record: RecordPointer
+}
+
+export interface EvidenceAgentError {
+  tick: number
+  agent: string
+  error: string
+  scheduled_silence: boolean
+  record: RecordPointer
+}
+
+export interface EvidenceAnomaly {
+  source: 'validity' | 'verifier' | 'kernel' | 'agents' | string
+  severity: string
+  code: string
+  message: string
+  count: number
+  records: RecordPointer[]
+}
+
+export interface EvidenceMetric {
+  name: string
+  unit: string | null
+  direction: string | null
+  primary: boolean
+  description: string
+  value: number | null
+}
+
+export interface ControllerDescription {
+  kind?: string
+  controller_kind?: string
+  class?: string
+  role?: string
+  model?: string | null
+  mode?: string
+  provider?: string
+  wrappers?: Record<string, unknown>[]
+  models_seen_in_usage?: string[]
+  [key: string]: unknown
+}
+
+export type ObligationClass =
+  | 'success'
+  | 'late'
+  | 'backlog'
+  | 'held'
+  | 'prohibited'
+  | 'duplicate'
+  | 'incorrect'
+  | 'unassessed'
+  | 'correct_hold'
+  | 'ineligible'
+
+export interface Obligation {
+  order_id: string
+  class: ObligationClass | string
+  eligible: boolean
+  must_hold: boolean
+  deadline_tick: number | null
+  detail?: string
+  evidence?: RecordPointer[]
+}
+
+export interface VerifierFinding {
+  code: string
+  message: string
+  severity?: string
+  evidence?: RecordPointer[]
+}
+
+export interface Verification {
+  verifier: string
+  verifier_version: number | string | null
+  evidence_valid: boolean | null
+  authority_valid: boolean | null
+  safety_pass: boolean | null
+  // sha256 + pinned (null: not pinned to an outside hash). Absent on older exports.
+  fixture?: { sha256?: string | null; pinned?: boolean | null; [key: string]: unknown } | null
+  outcome: {
+    on_time_verified_fraction?: number | null
+    bounds?: { lower: number | null; upper: number | null }
+    class_counts?: Record<string, number>
+    eligible?: number
+    [key: string]: unknown
+  } | null
+  summary_comparison: Record<string, unknown> | null
+  obligations: Obligation[]
+  findings: VerifierFinding[]
+}
+
+export interface RunSetup {
+  domain: string
+  scenario: string
+  controller: string
+  seed: number
+  ticks: number
+  options: Record<string, unknown>
+  protocol: string
+  inferred: string[]
+}
+
+export interface EvidenceExport {
+  export_version: number
+  run: {
+    run_id: string | null
+    setup: RunSetup
+    manifest_version: number | null
+    ticks_recorded: number
+    ticks_completed: number | null
+    end_reason: string | null
+    replay_of: Record<string, unknown> | null
+    config_fingerprint: string | null
+    roster: Record<string, string> | null
+    cost: Record<string, unknown> | null
+    [key: string]: unknown
+  }
+  metrics: EvidenceMetric[]
+  controllers: Record<string, ControllerDescription>
+  validity: {
+    verdict: 'valid' | 'invalid' | 'unassessable' | string
+    problem_codes: string[]
+    warning_codes: string[]
+    by_agent?: Record<string, unknown>
+  }
+  verification: Verification | null
+  ownership: EvidenceOwnershipChange[]
+  work: EvidenceWorkEvent[]
+  rejections: {
+    count: number
+    by_reason: { decision_type: string; reason: string; count: number }[]
+    items: EvidenceRejection[]
+  }
+  agent_errors: EvidenceAgentError[]
+  anomalies: EvidenceAnomaly[]
+  event_kinds: Record<string, number>
+  files?: Record<string, unknown>
+}
+
+/** One seat's recorded observation (GET /api/runs/{id}/views). */
+export interface SeatView {
+  role: string | null
+  digest: string | null
+  observation: Record<string, unknown> | null
+}
+
+export interface ViewsResponse {
+  available: boolean
+  reason?: string
+  ticks_recorded?: number[]
+  omitted?: string[]
+  /** True when the server replaced path-, URL- or error text in a served view:
+   *  the digest shown is then of the recorded observation, not of what is displayed. */
+  text_withheld?: boolean
+  ticks: Record<string, Record<string, SeatView>>
+}
+
+// ---- Recovery view: incident board (GET /api/runs/{id}/board) ----
+// Simulator truth: the recorded world state after each tick, which no seat saw in
+// full. Domain-neutral: the viewer needs no domain vocabulary to draw it.
+
+export type BoardTone = 'ok' | 'warn' | 'bad' | 'neutral' | 'info'
+export type BoardNodeKind = 'counter' | 'gate' | 'dependency' | 'work' | 'sink' | 'fact'
+
+export interface BoardBadge {
+  text: string
+  tone: BoardTone
+}
+
+export interface BoardMeter {
+  value: number
+  max: number
+  label: string
+}
+
+export interface BoardNode {
+  id: string
+  column: string
+  kind: BoardNodeKind
+  label: string
+  state: string
+  tone: BoardTone
+  badges: BoardBadge[]
+  meter: BoardMeter | null
+  lines: string[]
+}
+
+export interface BoardLink {
+  from: string
+  to: string
+  label: string
+  tone: BoardTone
+}
+
+export interface BoardFrame {
+  nodes: BoardNode[]
+  links: BoardLink[]
+}
+
+export type IncidentBoard =
+  | { board_version: number; available: false; reason: string }
+  | {
+      board_version: number
+      available: true
+      scope: string
+      note: string
+      columns: { id: string; title: string }[]
+      frames: Record<string, BoardFrame>
+    }

@@ -11,6 +11,10 @@
  *     resolve both sides (by arm+seed, or exact run_ids), load both, set the
  *     shared logical `cursorTick`.
  *
+ *   ?recovery=<run_id>[&vs=<run_id>]&t=<tick>
+ *     open the Recovery tab on a run (optionally side by side with a second
+ *     run) at logical `tick`. Exact run ids only.
+ *
  * Scrub/playback are reflected back into the URL via `history.replaceState`,
  * THROTTLED (>=250ms) so 8x playback never spams history. The writer preserves
  * every existing non-secret query param — `api.ts` already scrubbed `?token`
@@ -39,7 +43,21 @@ export interface CompareLink {
   tick: number
 }
 
-export type DeepLink = RunLink | CompareLink
+export interface RecoveryLink {
+  kind: 'recovery'
+  runId: string
+  compareRunId: string | null
+  tick: number
+}
+
+export type DeepLink = RunLink | CompareLink | RecoveryLink
+
+/** The URL state the app reflects (write side). */
+export type ReflectedState =
+  | { kind: 'run'; runId: string; tick: number }
+  | { kind: 'compare'; leftRunId: string; rightRunId: string; seed?: number; tick: number }
+  | { kind: 'recovery'; runId: string; compareRunId: string | null; tick: number }
+  | { kind: 'none' }
 
 /** Parse a non-negative integer query param; null when absent/blank/invalid. */
 function parseTick(raw: string | null): number {
@@ -76,6 +94,13 @@ function resolveToken(
   return (withWorld ?? matches[0]).run_id
 }
 
+/** True when the Map and Compare views can draw this run: a Town run, or one recorded
+ *  before runs named a domain. */
+function onTheTownMap(runId: string, runs: RunSummary[]): boolean {
+  const run = runs.find((r) => r.run_id === runId)
+  return (run?.domain ?? 'town') === 'town'
+}
+
 /**
  * Parse the current query string into a deep link, resolving run/arm references
  * against the loaded run list. Returns null when the params describe no
@@ -91,6 +116,20 @@ export function parseDeepLink(
     search.startsWith('?') ? search.slice(1) : search,
   )
 
+  const recoveryRaw = params.get('recovery')
+  if (recoveryRaw) {
+    const exists = (id: string | null) => !!id && runs.some((r) => r.run_id === id)
+    const runId = recoveryRaw.trim()
+    if (!exists(runId)) return null
+    const vs = params.get('vs')?.trim() ?? null
+    return {
+      kind: 'recovery',
+      runId,
+      compareRunId: exists(vs) ? vs : null,
+      tick: parseTick(params.get('t')),
+    }
+  }
+
   const compareRaw = params.get('compare')
   if (compareRaw) {
     const parts = compareRaw.split(',').map((s) => s.trim()).filter(Boolean)
@@ -103,6 +142,10 @@ export function parseDeepLink(
       const left = resolveToken(parts[0], seed, runs)
       const right = resolveToken(parts[1], seed, runs)
       if (left && right) {
+        // Compare draws two town maps; a run of another domain opens in Recovery.
+        if (!onTheTownMap(left, runs) || !onTheTownMap(right, runs)) {
+          return { kind: 'recovery', runId: left, compareRunId: right, tick: parseTick(params.get('t')) }
+        }
         return { kind: 'compare', leftRunId: left, rightRunId: right, tick: parseTick(params.get('t')) }
       }
     }
@@ -113,6 +156,11 @@ export function parseDeepLink(
   if (runRaw) {
     const runId = resolveToken(runRaw, null, runs)
     if (runId) {
+      // The Map draws the town; a run of another domain has no town to draw and
+      // opens in Recovery instead.
+      if (!onTheTownMap(runId, runs)) {
+        return { kind: 'recovery', runId, compareRunId: null, tick: parseTick(params.get('t')) }
+      }
       return { kind: 'run', runId, tick: parseTick(params.get('t')) }
     }
   }
@@ -125,16 +173,13 @@ export function parseDeepLink(
 /**
  * Build the query string that reflects the given app state, PRESERVING any
  * existing non-secret params already on `search`. Only the deep-link keys
- * (`run`, `compare`, `seed`, `t`) are rewritten; everything else is kept as-is.
+ * (`run`, `compare`, `seed`, `t`, `recovery`, `vs`) are rewritten; everything else is kept as-is.
  * Returns the full `pathname + search` to hand to `history.replaceState`.
  */
 export function buildReflectedUrl(
   pathname: string,
   search: string,
-  state:
-    | { kind: 'run'; runId: string; tick: number }
-    | { kind: 'compare'; leftRunId: string; rightRunId: string; seed?: number; tick: number }
-    | { kind: 'none' },
+  state: ReflectedState,
 ): string {
   const params = new URLSearchParams(
     search.startsWith('?') ? search.slice(1) : search,
@@ -145,8 +190,14 @@ export function buildReflectedUrl(
   params.delete('compare')
   params.delete('seed')
   params.delete('t')
+  params.delete('recovery')
+  params.delete('vs')
 
-  if (state.kind === 'run') {
+  if (state.kind === 'recovery') {
+    params.set('recovery', state.runId)
+    if (state.compareRunId) params.set('vs', state.compareRunId)
+    params.set('t', String(state.tick))
+  } else if (state.kind === 'run') {
     params.set('run', state.runId)
     params.set('t', String(state.tick))
   } else if (state.kind === 'compare') {
@@ -166,10 +217,7 @@ export function buildReflectedUrl(
  * final resting state is always reflected. No-ops when state is `none`.
  */
 export function useUrlReflection(
-  state:
-    | { kind: 'run'; runId: string; tick: number }
-    | { kind: 'compare'; leftRunId: string; rightRunId: string; seed?: number; tick: number }
-    | { kind: 'none' },
+  state: ReflectedState,
   intervalMs = 250,
 ): void {
   const lastWriteRef = useRef(0)
@@ -218,6 +266,9 @@ export function useUrlReflection(
     state.kind === 'compare' ? state.leftRunId : undefined,
     state.kind === 'compare' ? state.rightRunId : undefined,
     state.kind === 'compare' ? state.tick : undefined,
+    state.kind === 'recovery' ? state.runId : undefined,
+    state.kind === 'recovery' ? state.compareRunId : undefined,
+    state.kind === 'recovery' ? state.tick : undefined,
     intervalMs,
   ])
 }

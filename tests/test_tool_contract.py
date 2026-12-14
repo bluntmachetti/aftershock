@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 from aftershock.kernel.protocol import AgentResponse, ProposalKind
+from aftershock.kernel.versions import PROTOCOL_LEGACY
 from aftershock.town.tool_contract import (
     build_role_tools,
     map_tool_calls,
@@ -243,6 +244,7 @@ class TestMapToolCalls:
             agent_id="medical",
             tick=2,
             inbox_ids=frozenset({"real-id"}),
+            protocol=PROTOCOL_LEGACY,  # the inbox filter is legacy-only
         )
         assert result.responses == ()
         # A recognized-but-inbox-filtered call is NOT a model failure: the model

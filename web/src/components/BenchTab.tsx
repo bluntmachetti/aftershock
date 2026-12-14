@@ -176,9 +176,12 @@ function CostTable({ arms }: { arms: Record<string, BenchArm> }) {
                   {arm.mean_cost_usd > 0 ? `$${arm.mean_cost_usd.toFixed(4)}` : '—'}
                 </td>
                 <td className="py-1 px-2 tabular-nums text-signal-green">
-                  {arm.lives_per_dollar != null
-                    ? arm.lives_per_dollar.toFixed(1)
-                    : '∞'}
+                  {/* absent = free arm (no cost); null = unpriced model (cost unknown) */}
+                  {arm.lives_per_dollar === null
+                    ? 'unpriced'
+                    : arm.lives_per_dollar !== undefined && Number.isFinite(arm.lives_per_dollar)
+                      ? arm.lives_per_dollar.toFixed(1)
+                      : '∞'}
                 </td>
               </tr>
             )
@@ -402,7 +405,10 @@ function FrontierPanel({ result }: { result: BenchResult }) {
             <div className="text-[9px] uppercase tracking-widest text-eoc-secondary">Qwen society reference</div>
             <div className="text-signal-cyan text-sm">{comparator.mean_lives_saved.toFixed(1)} lives</div>
             <div className="text-[10px] text-eoc-secondary">
-              ${comparator.mean_cost_usd.toFixed(4)}/run · {comparator.lives_per_dollar.toFixed(0)} lives/$
+              ${comparator.mean_cost_usd.toFixed(4)}/run ·{' '}
+              {comparator.lives_per_dollar != null && Number.isFinite(comparator.lives_per_dollar)
+                ? `${comparator.lives_per_dollar.toFixed(0)} lives/$`
+                : 'unpriced lives/$'}
             </div>
           </div>
         </div>

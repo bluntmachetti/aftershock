@@ -107,13 +107,72 @@ def _price_for(model: str) -> tuple[float, float] | None:
     return MODEL_PRICES_USD_PER_MTOK.get(model) or _load_extra_prices().get(model)
 
 
+def price_of(model: str) -> tuple[float, float] | None:
+    """(usd_per_1M_input, usd_per_1M_output) for a model, or None when it is unpriced."""
+    return _price_for(model)
+
+
 def known_models() -> set[str]:
     """All models with a known price (Qwen table + AFTERSHOCK_MODEL_PRICES)."""
     return set(MODEL_PRICES_USD_PER_MTOK) | set(_load_extra_prices())
 
 
+def is_priced(model: str) -> bool:
+    """True when the model has a known price (an explicit price of 0 counts as priced)."""
+    return _price_for(model) is not None
+
+
+def cost_report(cost_totals: dict[str, Any]) -> dict[str, Any]:
+    """Annotate ledger totals with which usage could not be priced.
+
+    ``_compute_cost`` books 0.0 for a model with no known price, so a raw
+    ``cost_usd`` total silently treats unpriced usage as free. This returns a copy
+    of ``cost_totals`` plus:
+
+    - ``unpriced``: ``{model: {"calls", "prompt_tokens", "completion_tokens"}}`` for
+      every model in ``by_model`` without a price, plus ``"<unlabelled>"`` for tokens
+      recorded with no model id at all;
+    - ``cost_complete``: True only when nothing is unpriced;
+    - ``priced_cost_usd``: the cost of the priced usage (what ``cost_usd`` actually
+      measures — a lower bound when ``cost_complete`` is False).
+
+    Per-dollar efficiency must not be derived when ``cost_complete`` is False.
+    Totals from before the ledger counted calls report ``calls`` as 0.
+    """
+    by_model: dict[str, dict[str, Any]] = cost_totals.get("by_model", {}) or {}
+    unpriced: dict[str, dict[str, int]] = {}
+    for model in sorted(by_model):
+        if not is_priced(model):
+            m = by_model[model]
+            unpriced[model] = {
+                "calls": int(m.get("calls", 0)),
+                "prompt_tokens": int(m.get("prompt_tokens", 0)),
+                "completion_tokens": int(m.get("completion_tokens", 0)),
+            }
+    unlabelled_prompt = int(cost_totals.get("prompt_tokens", 0) or 0) - sum(
+        int(m.get("prompt_tokens", 0)) for m in by_model.values()
+    )
+    unlabelled_completion = int(cost_totals.get("completion_tokens", 0) or 0) - sum(
+        int(m.get("completion_tokens", 0)) for m in by_model.values()
+    )
+    if unlabelled_prompt > 0 or unlabelled_completion > 0:
+        unpriced["<unlabelled>"] = {
+            "calls": 0,
+            "prompt_tokens": max(unlabelled_prompt, 0),
+            "completion_tokens": max(unlabelled_completion, 0),
+        }
+    report = dict(cost_totals)
+    report["unpriced"] = unpriced
+    report["cost_complete"] = not unpriced
+    report["priced_cost_usd"] = float(cost_totals.get("cost_usd", 0.0) or 0.0)
+    return report
+
+
 def _compute_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    """Compute cost in USD given model and token counts. Unknown model -> 0.0."""
+    """Compute cost in USD given model and token counts. Unknown model -> 0.0.
+
+    The 0.0 is a placeholder, not a price: use ``cost_report`` to tell unpriced
+    usage apart from free usage before deriving any per-dollar figure."""
     prices = _price_for(model)
     if prices is None:
         return 0.0
@@ -157,6 +216,7 @@ class Provider(Protocol):
         tools: list[dict] | None = None,
         tool_choice: str | None = None,
         seed: int | None = None,
+        max_output_tokens: int | None = None,
     ) -> ChatResult: ...
 
 
@@ -225,6 +285,7 @@ class QwenProvider:
         tools: list[dict] | None = None,
         tool_choice: str | None = None,
         seed: int | None = None,
+        max_output_tokens: int | None = None,
     ) -> ChatResult:
         body: dict[str, Any] = {
             "model": model,
@@ -241,6 +302,10 @@ class QwenProvider:
         # ignored, so it is sent in both JSON and tool modes.
         if seed is not None:
             body["seed"] = seed
+        # An explicit output-token cap (the budgeted live path passes one on every call).
+        # Omitted when not given, so every request body without a cap is unchanged.
+        if max_output_tokens is not None:
+            body["max_tokens"] = max_output_tokens
         # enable_thinking is a Qwen/DashScope param (self-hosted Ollama ignores it,
         # OpenRouter/Featherless may reject an unknown field) → Qwen endpoints only.
         # This keeps the DashScope cloud AND self-hosted Ollama bodies byte-identical.
@@ -331,6 +396,7 @@ class MockProvider:
         tools: list[dict] | None = None,  # noqa: ARG002
         tool_choice: str | None = None,  # noqa: ARG002
         seed: int | None = None,
+        max_output_tokens: int | None = None,  # noqa: ARG002
     ) -> ChatResult:
         self.calls.append((model, system, user))
         self.seed_calls.append(seed)
