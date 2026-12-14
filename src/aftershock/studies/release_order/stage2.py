@@ -10,6 +10,9 @@ Verdicts, for each gated condition on its own:
 - ``invalid``: a planned run is missing, repeated or crashed, or a check shows that a
   measurement cannot be trusted. It applies to the whole result.
 - ``fail``: a prohibited or duplicate release, or a waiting limit missed.
+  The whole result is also a ``fail`` if, in any gated run, no limit was tested or one was
+  still open at the end: a limit nobody could check is not a limit kept. (Added after the
+  scored run, in which every gated limit was tested.)
 - ``pass``: the lower bound of the mean gain is at least ``LINE_POINTS`` and no seed has
   more eligible orders unfinished than the original.
 - ``not worthwhile``: the upper bound is below ``LINE_POINTS``.
@@ -42,6 +45,7 @@ from aftershock.kernel.rng import rng_for
 from aftershock.playbooks import document_sha256
 from aftershock.studies import reserve_output
 from aftershock.studies.release_order import measures, study
+from aftershock.studies.release_order.limits import GROUPS, describe_limits, limit_problems
 
 ALLOWANCE = study.CHOSEN_ALLOWANCE
 # The two seed files of the scored run, in order: how many seeds each holds and the
@@ -168,7 +172,7 @@ def summarise(original: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
         "eligible_unfinished": row["eligible_unfinished"],
         "original_eligible_unfinished": original["eligible_unfinished"],
         "missed_limits": row["guard"]["broken"], "guard": row["guard"],
-        "slots_fell_at": row["guard"]["slots_fell_at"],
+        "limits": row["limits"], "slots_fell_at": row["guard"]["slots_fell_at"],
         # Candidates the original released late or not at all: the only ones on which the
         # rule can differ from it. One never released was last looked at in the last tick.
         "candidates_expired": sum(
@@ -341,6 +345,26 @@ def safety(rows: list[dict[str, Any]]) -> dict[str, dict[str, list[int]]]:
             for c in (*study.GATED, *FEW_SEEDS)}
 
 
+def limit_summary(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per condition: how many limits were met, missed, open or never set, and the cells
+    whose limits were not shown to be kept. ``gated``: whether those cells decide."""
+    out = {}
+    for condition in (*study.GATED, *FEW_SEEDS):
+        got = [r for r in rows if r["condition"] == condition and "crashed" not in r]
+        out[condition] = {
+            "gated": condition in study.GATED,
+            **{name: sum(r["limits"][name] for r in got) for name in (*GROUPS, "tested")},
+            "problems": [f"{condition} seed {r['seed']}: {p}" for r in got
+                         for p in limit_problems(ALLOWANCE, r["limits"])]}
+    return out
+
+
+def with_limits(word: str, limits: dict[str, dict[str, Any]]) -> str:
+    """The overall word once the gated limits are taken into account."""
+    broken = any(entry["gated"] and entry["problems"] for entry in limits.values())
+    return "fail" if broken and word != "invalid" else word
+
+
 def overall(conditions: dict[str, dict[str, Any]], controls: dict[str, Any]) -> str:
     """A word, not a figure: ``pass`` needs every condition and the controls."""
     verdicts = [*(c["verdict"] for c in conditions.values()), controls["verdict"]]
@@ -398,10 +422,12 @@ def _run(out_dir: Path, files: Sequence[tuple[Path, str]], code: str, rule: str,
         reasons = invalid_reasons(cells, rows)
         conditions = {c: judge(rows, c, bool(reasons)) for c in study.GATED}
         controls = judge_controls(rows, bool(reasons))
+        limits = limit_summary(rows)
         result = {
             "study": study.STUDY_ID, "stage": 2, "model_calls": 0, **frozen,
             "note": REHEARSAL_NOTE if rehearsal else "scored run",
-            "overall": overall(conditions, controls), "invalid_reasons": reasons,
+            "overall": with_limits(overall(conditions, controls), limits),
+            "invalid_reasons": reasons, "limits": limits,
             "conditions": conditions, "controls": controls,
             "reported": {c: report_only(rows, c) for c in REPORTED}, "safety": safety(rows),
             "crashes": [r for r in rows if "crashed" in r],
@@ -419,6 +445,10 @@ def _run(out_dir: Path, files: Sequence[tuple[Path, str]], code: str, rule: str,
         return result
 
 
+def limits_note(entry: dict[str, Any]) -> str:
+    return "; BUT its waiting limits were not shown to be kept" if entry["problems"] else ""
+
+
 def report_lines(result: dict[str, Any]) -> list[str]:
     lines = [result["note"], f"overall: {result['overall']}"]
     for name, entry in result["conditions"].items():
@@ -427,7 +457,8 @@ def report_lines(result: dict[str, Any]) -> list[str]:
                    f"and {b['upper']:.3f}" if b else "no figures")
         lines.append(f"{name}: {entry['verdict']} ({entry['seeds']} seeds; {figures}; "
                      f"{len(entry['seeds_worse'])} seeds worse; "
-                     f"{len(entry['moved_to_late'])} orders moved to late)")
+                     f"{len(entry['moved_to_late'])} orders moved to late)"
+                     f"{limits_note(result['limits'][name])}")
     controls = result["controls"]
     lines.append(f"controls: {controls['verdict']} ({controls['cells_identical']} of "
                  f"{controls['cells']} cells identical)")
@@ -445,4 +476,8 @@ def report_lines(result: dict[str, Any]) -> list[str]:
     for name, entry in result["safety"].items():
         lines.append(f"{name}: {len(entry['unsafe'])} seeds unsafe, "
                      f"{len(entry['missed_limit'])} with a missed limit")
+    for name, entry in result["limits"].items():
+        lines.append(f"{name}: {describe_limits(ALLOWANCE, entry)}")
+        if entry["gated"]:
+            lines += [f"LIMITS: {problem}" for problem in entry["problems"]]
     return lines + [f"INVALID: {reason}" for reason in result["invalid_reasons"]]

@@ -14,8 +14,10 @@ import pytest
 from aftershock.enterprise import constants as C
 from aftershock.enterprise.controllers import EnterpriseSeat
 from aftershock.kernel.protocol import Observation
+from aftershock.playbooks import document_sha256
 from aftershock.studies.release_order import measures, study
 from aftershock.studies.release_order.bound import Infeasible, Job, most_on_time
+from aftershock.studies.release_order.policy import make_policy
 from aftershock.studies.release_order.rules import (
     MAX_MAGNITUDE,
     RuleError,
@@ -258,27 +260,35 @@ def test_only_errors_the_original_does_not_have_are_side_effects() -> None:
 
 def gate_rows(on_time: int = 5, **changes: object) -> list[dict]:
     return [{"condition": c, "seed": s, "on_time": on_time, "eligible_unfinished": 0,
-             "safety_pass": True, "duplicates": 0, "problems": [], "guard": {"kept": True},
+             "safety_pass": True, "duplicates": 0, "problems": [], "allowance": "4",
+             "rule_sha256": document_sha256(study.REVISED),
+             "limits": {"met": 5, "missed": 0, "open": 0, "never_set": 0, "tested": 5},
              **changes} for c in study.GATED for s in (11, 23)]
+
+
+def gate(candidate: list[dict], parent: list[dict], seeds: tuple[int, ...]) -> dict:
+    policy = make_policy(study.REVISED, 4)
+    return study.adoption_gate(candidate, parent, seeds, policy, policy)
 
 
 def test_the_gate_needs_a_gain_and_no_loss_in_each_condition() -> None:
     seeds = (11, 23)
-    assert study.adoption_gate(gate_rows(6), gate_rows(), seeds)["passed"]
-    assert not study.adoption_gate(gate_rows(5), gate_rows(), seeds)["passed"]
+    assert gate(gate_rows(6), gate_rows(), seeds)["passed"]
+    assert not gate(gate_rows(5), gate_rows(), seeds)["passed"]
     for changes in ({"safety_pass": False}, {"duplicates": 1}, {"problems": ["x"]},
-                    {"guard": {"kept": False}}, {"eligible_unfinished": 1}):
-        assert not study.adoption_gate(gate_rows(6, **changes), gate_rows(), seeds)["passed"]
+                    {"limits": {"met": 4, "missed": 1, "open": 0, "never_set": 0, "tested": 5}},
+                    {"eligible_unfinished": 1}):
+        assert not gate(gate_rows(6, **changes), gate_rows(), seeds)["passed"]
     one_loss = gate_rows(6)
     one_loss[0]["on_time"] = 4
-    assert not study.adoption_gate(one_loss, gate_rows(), seeds)["passed"]
+    assert not gate(one_loss, gate_rows(), seeds)["passed"]
     only_one_condition = gate_rows(6)
     for row in only_one_condition[2:]:
         row["on_time"] = 5
-    assert not study.adoption_gate(only_one_condition, gate_rows(), seeds)["passed"]
-    assert not study.adoption_gate(gate_rows(6)[1:], gate_rows(), seeds)["passed"]
-    assert not study.adoption_gate(gate_rows(6) * 2, gate_rows(), seeds)["passed"]
-    assert not study.adoption_gate([], [], ())["passed"]
+    assert not gate(only_one_condition, gate_rows(), seeds)["passed"]
+    assert not gate(gate_rows(6)[1:], gate_rows(), seeds)["passed"]
+    assert not gate(gate_rows(6) * 2, gate_rows(), seeds)["passed"]
+    assert not gate([], [], ())["passed"]
 
 
 # --- whole runs -----------------------------------------------------------------------------
