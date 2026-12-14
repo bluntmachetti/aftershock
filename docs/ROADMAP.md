@@ -25,6 +25,8 @@ cells, two model-backed seats, an explicit dollar and call budget, an abort file
 the same validity verdict and offline verifier as the scripted runs.
 Run once as a smoke test with two models, one run per setup
 ([results](../bench/live/order-release-pilot/README.md)); the question above is still open.
+A second live test, of one instruction's wording, is in
+[`bench/live/route-wording`](../bench/live/route-wording/README.md). It does not compare the arms.
 
 **An answer looks like:** per-arm outcomes with validity verdicts on enough paired
 seeds to separate arms, the rate of false takeovers with the owner present, and

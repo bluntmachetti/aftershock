@@ -1,6 +1,7 @@
 # Does explaining "shared" stop the models using the unsafe route? — study specification
 
-Status: **frozen**. Committed before any run of this study. Later changes go in the amendment log at
+Status: **frozen**. Committed before any run of this study. Results:
+[`bench/live/route-wording`](../../bench/live/route-wording/README.md). Later changes go in the amendment log at
 the end, with the reason and what was already known.
 
 ## Question
