@@ -245,7 +245,14 @@ show what the mechanisms can do under ideal seats, not how language models behav
 | Owner loss, order release ([spec](docs/studies/owner-loss-enterprise.md)) | Same question in a synthetic enterprise incident, outcome recomputed by an offline verifier | On-time verified releases 0.997 → 0.257 with no takeover; fully recovered when the remaining work is short, 0.742 vs 0.879 when it is long; a routine outage could not discriminate |
 | Stale playbook ([spec](docs/studies/playbook-enterprise.md)) | Is an out-of-date shared procedure worse than none? | Trusted and obsolete: prohibited releases in all 24 changed-world runs (four conditions over the same six seeds). Checked against the current revision: identical to no playbook. A current playbook, in the stable world, brought one approval forward (tick 5 → 0) and left the outcome measure unchanged |
 
-Three things to keep in mind when reading those numbers:
+A fourth, later study changes the order in which waiting orders are released: those that can
+still be on time go first, and none waits more than 4 ticks longer than before. On 400 unseen
+seeds of one simulated outage, on-time releases rose by 3.6 points with the owner present and
+9.6 with a peer takeover. The orders that were still late waited longer: total lateness roughly
+doubled in the first case and rose by two thirds in the second. Its test plan was not committed
+before the runs. [Report](bench/studies/order-release-rule/RESULTS.md).
+
+Three things to keep in mind when reading the numbers in the table:
 
 - **Timer, commander and peer takeover tie exactly on every seed.** That is designed in (matched
   clocks, scripted seats with no attention limit), and it means the simplest mechanism was

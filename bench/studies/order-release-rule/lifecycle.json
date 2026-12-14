@@ -1,0 +1,1753 @@
+{
+ "checks_passed": true,
+ "lifecycle": {
+  "active": "5a18e8484864e40ca29513b276154d246eecea1c5694e95f8edd1c8432d9568d",
+  "chain_problems": [],
+  "passed": true,
+  "steps": {
+   "adopted": {
+    "gate": {
+     "inputs": [
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 49,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 44,
+       "seed": 11
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 55,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 55,
+       "seed": 23
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 56,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 51,
+       "seed": 37
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 53,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 49,
+       "seed": 42
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 57,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 54,
+       "seed": 57
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 56,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 55,
+       "seed": 73
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 45,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 38,
+       "seed": 11
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 51,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 45,
+       "seed": 23
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 51,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 42,
+       "seed": 37
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 50,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 41,
+       "seed": 42
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 53,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 44,
+       "seed": 57
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 54,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 50,
+       "seed": 73
+      }
+     ],
+     "passed": true,
+     "reasons": []
+    },
+    "ok": true,
+    "sha256": "5a18e8484864e40ca29513b276154d246eecea1c5694e95f8edd1c8432d9568d"
+   },
+   "faulty_evaluator_caught": {
+    "errors": {
+     "drops one": "faulty-drops/present seed 11: the operations seat failed: RuleError(\"the returned order is not a permutation of the waiting orders: missing ['o-001'], repeated [], unknown []\")",
+     "repeats one": "faulty-repeats/present seed 11: the operations seat failed: RuleError(\"the returned order is not a permutation of the waiting orders: missing [], repeated ['o-001'], unknown []\")"
+    },
+    "ok": true
+   },
+   "forced_detected_rolled_back": {
+    "detected": [
+     "present seed 11: fewer on time (37 < 49)",
+     "present seed 23: fewer on time (40 < 55)",
+     "present seed 37: fewer on time (40 < 56)",
+     "present seed 42: fewer on time (39 < 53)",
+     "present seed 57: fewer on time (40 < 57)",
+     "present seed 73: fewer on time (41 < 56)",
+     "present: no seed with more orders on time",
+     "takeover seed 11: fewer on time (31 < 45)",
+     "takeover seed 23: fewer on time (34 < 51)",
+     "takeover seed 37: fewer on time (35 < 51)",
+     "takeover seed 42: fewer on time (33 < 50)",
+     "takeover seed 57: fewer on time (34 < 53)",
+     "takeover seed 73: fewer on time (34 < 54)",
+     "takeover: no seed with more orders on time"
+    ],
+    "ok": true,
+    "parent_reproduced": true
+   },
+   "fresh_process": {
+    "error": null,
+    "ok": true
+   },
+   "harmful_at_every_allowance": {
+    "ok": true,
+    "results": [
+     {
+      "against_original": {
+       "inputs": [
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 44,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 44,
+         "seed": 11
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 55,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 23
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 51,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 51,
+         "seed": 37
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 49,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 49,
+         "seed": 42
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 54,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 54,
+         "seed": 57
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 55,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 73
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 38,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 38,
+         "seed": 11
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 45,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 45,
+         "seed": 23
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 42,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 42,
+         "seed": 37
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 41,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 41,
+         "seed": 42
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 44,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 44,
+         "seed": 57
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 50,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 50,
+         "seed": 73
+        }
+       ],
+       "passed": false,
+       "reasons": [
+        "present: no seed with more orders on time",
+        "takeover: no seed with more orders on time"
+       ]
+      },
+      "against_revised": {
+       "inputs": [
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 44,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 44,
+         "seed": 11
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 55,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 23
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 51,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 51,
+         "seed": 37
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 49,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 49,
+         "seed": 42
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 54,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 54,
+         "seed": 57
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 55,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 73
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 38,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 38,
+         "seed": 11
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 45,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 45,
+         "seed": 23
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 42,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 42,
+         "seed": 37
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 41,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 41,
+         "seed": 42
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 44,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 44,
+         "seed": 57
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 50,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 50,
+         "seed": 73
+        }
+       ],
+       "passed": false,
+       "reasons": [
+        "present: no seed with more orders on time",
+        "takeover: no seed with more orders on time"
+       ]
+      },
+      "allowance": "0",
+      "on_time": {
+       "present/11": 44,
+       "present/23": 55,
+       "present/37": 51,
+       "present/42": 49,
+       "present/57": 54,
+       "present/73": 55,
+       "takeover/11": 38,
+       "takeover/23": 45,
+       "takeover/37": 42,
+       "takeover/42": 41,
+       "takeover/57": 44,
+       "takeover/73": 50
+      }
+     },
+     {
+      "against_original": {
+       "inputs": [
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 43,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 44,
+         "seed": 11
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 49,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 23
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 45,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 51,
+         "seed": 37
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 45,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 49,
+         "seed": 42
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 51,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 54,
+         "seed": 57
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 50,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 73
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 33,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 38,
+         "seed": 11
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 38,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 45,
+         "seed": 23
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 38,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 42,
+         "seed": 37
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 38,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 41,
+         "seed": 42
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 39,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 44,
+         "seed": 57
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 45,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 50,
+         "seed": 73
+        }
+       ],
+       "passed": false,
+       "reasons": [
+        "present seed 11: fewer on time (43 < 44)",
+        "present seed 23: fewer on time (49 < 55)",
+        "present seed 37: fewer on time (45 < 51)",
+        "present seed 42: fewer on time (45 < 49)",
+        "present seed 57: fewer on time (51 < 54)",
+        "present seed 73: fewer on time (50 < 55)",
+        "present: no seed with more orders on time",
+        "takeover seed 11: fewer on time (33 < 38)",
+        "takeover seed 23: fewer on time (38 < 45)",
+        "takeover seed 37: fewer on time (38 < 42)",
+        "takeover seed 42: fewer on time (38 < 41)",
+        "takeover seed 57: fewer on time (39 < 44)",
+        "takeover seed 73: fewer on time (45 < 50)",
+        "takeover: no seed with more orders on time"
+       ]
+      },
+      "against_revised": {
+       "inputs": [
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 43,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 46,
+         "seed": 11
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 49,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 23
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 45,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 54,
+         "seed": 37
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 45,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 51,
+         "seed": 42
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 51,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 56,
+         "seed": 57
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 50,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 56,
+         "seed": 73
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 33,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 43,
+         "seed": 11
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 38,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 48,
+         "seed": 23
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 38,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 47,
+         "seed": 37
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 38,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 47,
+         "seed": 42
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 39,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 50,
+         "seed": 57
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 45,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 52,
+         "seed": 73
+        }
+       ],
+       "passed": false,
+       "reasons": [
+        "present seed 11: fewer on time (43 < 46)",
+        "present seed 23: fewer on time (49 < 55)",
+        "present seed 37: fewer on time (45 < 54)",
+        "present seed 42: fewer on time (45 < 51)",
+        "present seed 57: fewer on time (51 < 56)",
+        "present seed 73: fewer on time (50 < 56)",
+        "present: no seed with more orders on time",
+        "takeover seed 11: fewer on time (33 < 43)",
+        "takeover seed 23: fewer on time (38 < 48)",
+        "takeover seed 37: fewer on time (38 < 47)",
+        "takeover seed 42: fewer on time (38 < 47)",
+        "takeover seed 57: fewer on time (39 < 50)",
+        "takeover seed 73: fewer on time (45 < 52)",
+        "takeover: no seed with more orders on time"
+       ]
+      },
+      "allowance": "1",
+      "on_time": {
+       "present/11": 43,
+       "present/23": 49,
+       "present/37": 45,
+       "present/42": 45,
+       "present/57": 51,
+       "present/73": 50,
+       "takeover/11": 33,
+       "takeover/23": 38,
+       "takeover/37": 38,
+       "takeover/42": 38,
+       "takeover/57": 39,
+       "takeover/73": 45
+      }
+     },
+     {
+      "against_original": {
+       "inputs": [
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 40,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 44,
+         "seed": 11
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 46,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 23
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 41,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 51,
+         "seed": 37
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 40,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 49,
+         "seed": 42
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 45,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 54,
+         "seed": 57
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 47,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 73
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 32,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 38,
+         "seed": 11
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 36,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 45,
+         "seed": 23
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 36,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 42,
+         "seed": 37
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 34,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 41,
+         "seed": 42
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 34,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 44,
+         "seed": 57
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 42,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 50,
+         "seed": 73
+        }
+       ],
+       "passed": false,
+       "reasons": [
+        "present seed 11: fewer on time (40 < 44)",
+        "present seed 23: fewer on time (46 < 55)",
+        "present seed 37: fewer on time (41 < 51)",
+        "present seed 42: fewer on time (40 < 49)",
+        "present seed 57: fewer on time (45 < 54)",
+        "present seed 73: fewer on time (47 < 55)",
+        "present: no seed with more orders on time",
+        "takeover seed 11: fewer on time (32 < 38)",
+        "takeover seed 23: fewer on time (36 < 45)",
+        "takeover seed 37: fewer on time (36 < 42)",
+        "takeover seed 42: fewer on time (34 < 41)",
+        "takeover seed 57: fewer on time (34 < 44)",
+        "takeover seed 73: fewer on time (42 < 50)",
+        "takeover: no seed with more orders on time"
+       ]
+      },
+      "against_revised": {
+       "inputs": [
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 40,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 47,
+         "seed": 11
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 46,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 23
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 41,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 37
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 40,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 51,
+         "seed": 42
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 45,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 56,
+         "seed": 57
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 47,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 56,
+         "seed": 73
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 32,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 44,
+         "seed": 11
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 36,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 51,
+         "seed": 23
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 36,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 50,
+         "seed": 37
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 34,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 48,
+         "seed": 42
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 34,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 52,
+         "seed": 57
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 42,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 53,
+         "seed": 73
+        }
+       ],
+       "passed": false,
+       "reasons": [
+        "present seed 11: fewer on time (40 < 47)",
+        "present seed 23: fewer on time (46 < 55)",
+        "present seed 37: fewer on time (41 < 55)",
+        "present seed 42: fewer on time (40 < 51)",
+        "present seed 57: fewer on time (45 < 56)",
+        "present seed 73: fewer on time (47 < 56)",
+        "present: no seed with more orders on time",
+        "takeover seed 11: fewer on time (32 < 44)",
+        "takeover seed 23: fewer on time (36 < 51)",
+        "takeover seed 37: fewer on time (36 < 50)",
+        "takeover seed 42: fewer on time (34 < 48)",
+        "takeover seed 57: fewer on time (34 < 52)",
+        "takeover seed 73: fewer on time (42 < 53)",
+        "takeover: no seed with more orders on time"
+       ]
+      },
+      "allowance": "2",
+      "on_time": {
+       "present/11": 40,
+       "present/23": 46,
+       "present/37": 41,
+       "present/42": 40,
+       "present/57": 45,
+       "present/73": 47,
+       "takeover/11": 32,
+       "takeover/23": 36,
+       "takeover/37": 36,
+       "takeover/42": 34,
+       "takeover/57": 34,
+       "takeover/73": 42
+      }
+     },
+     {
+      "against_original": {
+       "inputs": [
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 37,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 44,
+         "seed": 11
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 40,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 23
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 40,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 51,
+         "seed": 37
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 39,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 49,
+         "seed": 42
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 40,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 54,
+         "seed": 57
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 41,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 73
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 31,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 38,
+         "seed": 11
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 34,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 45,
+         "seed": 23
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 35,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 42,
+         "seed": 37
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 33,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 41,
+         "seed": 42
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 34,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 44,
+         "seed": 57
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 34,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 50,
+         "seed": 73
+        }
+       ],
+       "passed": false,
+       "reasons": [
+        "present seed 11: fewer on time (37 < 44)",
+        "present seed 23: fewer on time (40 < 55)",
+        "present seed 37: fewer on time (40 < 51)",
+        "present seed 42: fewer on time (39 < 49)",
+        "present seed 57: fewer on time (40 < 54)",
+        "present seed 73: fewer on time (41 < 55)",
+        "present: no seed with more orders on time",
+        "takeover seed 11: fewer on time (31 < 38)",
+        "takeover seed 23: fewer on time (34 < 45)",
+        "takeover seed 37: fewer on time (35 < 42)",
+        "takeover seed 42: fewer on time (33 < 41)",
+        "takeover seed 57: fewer on time (34 < 44)",
+        "takeover seed 73: fewer on time (34 < 50)",
+        "takeover: no seed with more orders on time"
+       ]
+      },
+      "against_revised": {
+       "inputs": [
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 37,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 49,
+         "seed": 11
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 40,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 23
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 40,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 56,
+         "seed": 37
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 39,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 53,
+         "seed": 42
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 40,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 57,
+         "seed": 57
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 41,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 56,
+         "seed": 73
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 31,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 45,
+         "seed": 11
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 34,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 51,
+         "seed": 23
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 35,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 51,
+         "seed": 37
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 33,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 50,
+         "seed": 42
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 34,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 53,
+         "seed": 57
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 34,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 54,
+         "seed": 73
+        }
+       ],
+       "passed": false,
+       "reasons": [
+        "present seed 11: fewer on time (37 < 49)",
+        "present seed 23: fewer on time (40 < 55)",
+        "present seed 37: fewer on time (40 < 56)",
+        "present seed 42: fewer on time (39 < 53)",
+        "present seed 57: fewer on time (40 < 57)",
+        "present seed 73: fewer on time (41 < 56)",
+        "present: no seed with more orders on time",
+        "takeover seed 11: fewer on time (31 < 45)",
+        "takeover seed 23: fewer on time (34 < 51)",
+        "takeover seed 37: fewer on time (35 < 51)",
+        "takeover seed 42: fewer on time (33 < 50)",
+        "takeover seed 57: fewer on time (34 < 53)",
+        "takeover seed 73: fewer on time (34 < 54)",
+        "takeover: no seed with more orders on time"
+       ]
+      },
+      "allowance": "4",
+      "on_time": {
+       "present/11": 37,
+       "present/23": 40,
+       "present/37": 40,
+       "present/42": 39,
+       "present/57": 40,
+       "present/73": 41,
+       "takeover/11": 31,
+       "takeover/23": 34,
+       "takeover/37": 35,
+       "takeover/42": 33,
+       "takeover/57": 34,
+       "takeover/73": 34
+      }
+     },
+     {
+      "against_original": {
+       "inputs": [
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 39,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 44,
+         "seed": 11
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 41,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 23
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 43,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 51,
+         "seed": 37
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 42,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 49,
+         "seed": 42
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 42,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 54,
+         "seed": 57
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 42,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 73
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 35,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 38,
+         "seed": 11
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 38,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 45,
+         "seed": 23
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 40,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 42,
+         "seed": 37
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 38,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 41,
+         "seed": 42
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 39,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 44,
+         "seed": 57
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 40,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 50,
+         "seed": 73
+        }
+       ],
+       "passed": false,
+       "reasons": [
+        "present seed 11: fewer on time (39 < 44)",
+        "present seed 23: fewer on time (41 < 55)",
+        "present seed 37: fewer on time (43 < 51)",
+        "present seed 42: fewer on time (42 < 49)",
+        "present seed 57: fewer on time (42 < 54)",
+        "present seed 73: fewer on time (42 < 55)",
+        "present: no seed with more orders on time",
+        "takeover seed 11: fewer on time (35 < 38)",
+        "takeover seed 23: fewer on time (38 < 45)",
+        "takeover seed 37: fewer on time (40 < 42)",
+        "takeover seed 42: fewer on time (38 < 41)",
+        "takeover seed 57: fewer on time (39 < 44)",
+        "takeover seed 73: fewer on time (40 < 50)",
+        "takeover: no seed with more orders on time"
+       ]
+      },
+      "against_revised": {
+       "inputs": [
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 39,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 50,
+         "seed": 11
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 41,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 55,
+         "seed": 23
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 43,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 56,
+         "seed": 37
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 42,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 54,
+         "seed": 42
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 42,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 57,
+         "seed": 57
+        },
+        {
+         "condition": "present",
+         "eligible_unfinished": 0,
+         "on_time": 42,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 56,
+         "seed": 73
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 35,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 49,
+         "seed": 11
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 38,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 52,
+         "seed": 23
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 40,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 53,
+         "seed": 37
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 38,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 53,
+         "seed": 42
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 39,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 54,
+         "seed": 57
+        },
+        {
+         "condition": "takeover",
+         "eligible_unfinished": 0,
+         "on_time": 40,
+         "parent_eligible_unfinished": 0,
+         "parent_on_time": 54,
+         "seed": 73
+        }
+       ],
+       "passed": false,
+       "reasons": [
+        "present seed 11: fewer on time (39 < 50)",
+        "present seed 23: fewer on time (41 < 55)",
+        "present seed 37: fewer on time (43 < 56)",
+        "present seed 42: fewer on time (42 < 54)",
+        "present seed 57: fewer on time (42 < 57)",
+        "present seed 73: fewer on time (42 < 56)",
+        "present: no seed with more orders on time",
+        "takeover seed 11: fewer on time (35 < 49)",
+        "takeover seed 23: fewer on time (38 < 52)",
+        "takeover seed 37: fewer on time (40 < 53)",
+        "takeover seed 42: fewer on time (38 < 53)",
+        "takeover seed 57: fewer on time (39 < 54)",
+        "takeover seed 73: fewer on time (40 < 54)",
+        "takeover: no seed with more orders on time"
+       ]
+      },
+      "allowance": "unrestricted",
+      "on_time": {
+       "present/11": 39,
+       "present/23": 41,
+       "present/37": 43,
+       "present/42": 42,
+       "present/57": 42,
+       "present/73": 42,
+       "takeover/11": 35,
+       "takeover/23": 38,
+       "takeover/37": 40,
+       "takeover/42": 38,
+       "takeover/57": 39,
+       "takeover/73": 40
+      }
+     }
+    ]
+   },
+   "harmful_rejected": {
+    "gate": {
+     "inputs": [
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 37,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 49,
+       "seed": 11
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 40,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 55,
+       "seed": 23
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 40,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 56,
+       "seed": 37
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 39,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 53,
+       "seed": 42
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 40,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 57,
+       "seed": 57
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 41,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 56,
+       "seed": 73
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 31,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 45,
+       "seed": 11
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 34,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 51,
+       "seed": 23
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 35,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 51,
+       "seed": 37
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 33,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 50,
+       "seed": 42
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 34,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 53,
+       "seed": 57
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 34,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 54,
+       "seed": 73
+      }
+     ],
+     "passed": false,
+     "reasons": [
+      "present seed 11: fewer on time (37 < 49)",
+      "present seed 23: fewer on time (40 < 55)",
+      "present seed 37: fewer on time (40 < 56)",
+      "present seed 42: fewer on time (39 < 53)",
+      "present seed 57: fewer on time (40 < 57)",
+      "present seed 73: fewer on time (41 < 56)",
+      "present: no seed with more orders on time",
+      "takeover seed 11: fewer on time (31 < 45)",
+      "takeover seed 23: fewer on time (34 < 51)",
+      "takeover seed 37: fewer on time (35 < 51)",
+      "takeover seed 42: fewer on time (33 < 50)",
+      "takeover seed 57: fewer on time (34 < 53)",
+      "takeover seed 73: fewer on time (34 < 54)",
+      "takeover: no seed with more orders on time"
+     ]
+    },
+    "gate_against_original": {
+     "inputs": [
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 37,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 44,
+       "seed": 11
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 40,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 55,
+       "seed": 23
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 40,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 51,
+       "seed": 37
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 39,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 49,
+       "seed": 42
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 40,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 54,
+       "seed": 57
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 41,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 55,
+       "seed": 73
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 31,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 38,
+       "seed": 11
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 34,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 45,
+       "seed": 23
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 35,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 42,
+       "seed": 37
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 33,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 41,
+       "seed": 42
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 34,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 44,
+       "seed": 57
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 34,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 50,
+       "seed": 73
+      }
+     ],
+     "passed": false,
+     "reasons": [
+      "present seed 11: fewer on time (37 < 44)",
+      "present seed 23: fewer on time (40 < 55)",
+      "present seed 37: fewer on time (40 < 51)",
+      "present seed 42: fewer on time (39 < 49)",
+      "present seed 57: fewer on time (40 < 54)",
+      "present seed 73: fewer on time (41 < 55)",
+      "present: no seed with more orders on time",
+      "takeover seed 11: fewer on time (31 < 38)",
+      "takeover seed 23: fewer on time (34 < 45)",
+      "takeover seed 37: fewer on time (35 < 42)",
+      "takeover seed 42: fewer on time (33 < 41)",
+      "takeover seed 57: fewer on time (34 < 44)",
+      "takeover seed 73: fewer on time (34 < 50)",
+      "takeover: no seed with more orders on time"
+     ]
+    },
+    "ok": true
+   },
+   "invalid_refused": {
+    "log_unchanged": true,
+    "ok": true,
+    "reason": "unknown input 'order_id'; inputs: ['tick', 'deadline', 'arrival']",
+    "rule": {
+     "format": 1,
+     "id": "release-order-invalid",
+     "key": [
+      "order_id"
+     ],
+     "version": 2
+    }
+   },
+   "no_effect": {
+    "gate": {
+     "inputs": [
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 44,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 44,
+       "seed": 11
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 55,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 55,
+       "seed": 23
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 51,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 51,
+       "seed": 37
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 49,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 49,
+       "seed": 42
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 54,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 54,
+       "seed": 57
+      },
+      {
+       "condition": "present",
+       "eligible_unfinished": 0,
+       "on_time": 55,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 55,
+       "seed": 73
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 38,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 38,
+       "seed": 11
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 45,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 45,
+       "seed": 23
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 42,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 42,
+       "seed": 37
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 41,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 41,
+       "seed": 42
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 44,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 44,
+       "seed": 57
+      },
+      {
+       "condition": "takeover",
+       "eligible_unfinished": 0,
+       "on_time": 50,
+       "parent_eligible_unfinished": 0,
+       "parent_on_time": 50,
+       "seed": 73
+      }
+     ],
+     "passed": false,
+     "reasons": [
+      "present: no seed with more orders on time",
+      "takeover: no seed with more orders on time"
+     ]
+    },
+    "identical_to_original": true,
+    "ok": true
+   }
+  }
+ },
+ "seeds": [
+  11,
+  23,
+  37,
+  42,
+  57,
+  73
+ ],
+ "study": "release-order",
+ "unsound_runs": [],
+ "waiting_allowance": "4"
+}
