@@ -6,8 +6,9 @@ repeated or left out, and every model reply could be read.
 
 **One sentence saying that `shared` means "not safe until the failed service is restored" cut unsafe
 releases clearly in both models, and neither began refusing the safe route. It did not make either
-model good at the incident.** Scripted agents release every counted order on time and none unsafely on
-the same incidents.
+model good at the incident:** with it, 38% of orders (flash) and 28% (plus) went out safely and on time,
+and for plus that is fewer than without it. Scripted agents release every counted order on time and
+none unsafely on the same 15 incidents (command below).
 
 ## Unsafe second route (`integrity-shared`, 10 paired seeds per model)
 
@@ -36,7 +37,7 @@ Mean share of counted orders. The first row is the primary measure.
 | released safely and on time | 96% | 99% | 99% | 100% |
 
 "Kept open" allows the route to be shut for some of the time. A high on-time share is not evidence
-against over-caution: a stand-in that never opened this route also released every order of one seed on time.
+against over-caution, because orders can also go out in time once the main route is repaired.
 
 ## Reading
 
@@ -48,12 +49,12 @@ By the rule fixed beforehand, for both models: **the wording was a main cause.**
 - Both models approved the route in every run before its check was in view, with either wording. That
   is a separate fault, an instruction not followed, and the sentence was not expected to change it.
 
-Two things seen in the results that were not tested and were not looked for in advance:
+Two things in the results that were not tested and play no part in the reading:
 
 - With qwen3.5-flash the repair was taken over in 2 runs instead of 9, and the main route never came
   back in an explained run. It came back in 6 of the 10 original runs.
-- With qwen3.5-plus fewer orders were on time. Orders no longer released unsafely were mostly late or
-  not released, not released safely.
+- With qwen3.5-plus fewer orders were on time. With the explained wording 55% of orders were released
+  safely but late, and 9% were not released.
 
 ## Limits
 
@@ -69,4 +70,13 @@ with each other. The test does not show that a longer or different explanation w
 ```bash
 mkdir -p /var/tmp/route-wording && tar -xJf bench/live/route-wording/runs.tar.xz -C /var/tmp/route-wording
 uv run python -m aftershock.studies.route_wording analyse --out /var/tmp/route-wording/live   # free
+```
+
+The scripted comparison is free. For seeds 101 to 110 of `integrity-shared`, and 101 to 105 of
+`integrity-independent`:
+
+```bash
+uv run aftershock sim --domain enterprise --scenario integrity-shared --seed 101 --ticks 40 \
+  --out /var/tmp/route-wording-scripted --option ownership_policy=peer \
+  --option 'silence=[{"agent":"platform","from_tick":3}]'
 ```
