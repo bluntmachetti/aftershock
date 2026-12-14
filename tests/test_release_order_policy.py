@@ -210,6 +210,32 @@ def test_the_gate_does_not_drop_or_loosen_a_limit() -> None:
     assert gate(gate_rows(tighter, 6), tighter, W4)["passed"]
 
 
+def test_a_version_is_judged_against_the_policy_in_service() -> None:
+    registry = PlaybookRegistry(validate_policy)
+    original = registry.create(ORIGINAL, None, "t")
+    registry.propose(original)
+    with pytest.raises(study.StudyError, match="in service"):
+        study.decide(registry, original, gate_rows(ORIGINAL, 5), [], (11,))
+    registry.promote(original, "t")
+    limited = registry.create(W4, original, "t")
+    registry.propose(limited)
+    assert study.decide(registry, limited, gate_rows(W4, 6), gate_rows(ORIGINAL, 5),
+                        (11,))["passed"]
+    # A child of the original, which has no limit, does not replace the one that has.
+    free = registry.create(FREE, original, "t")
+    registry.propose(free)
+    refused = study.decide(registry, free, gate_rows(FREE, 7), gate_rows(W4, 6), (11,))
+    assert refused["reasons"] == ["the waiting limit is loosened from 4 to unrestricted"]
+    assert registry.active() == limited and registry.status(free) == "rejected"
+
+
+def test_a_forced_policy_is_then_judged_on_its_results() -> None:
+    for on_time, passed in ((6, True), (4, False)):
+        result = study.adoption_gate(gate_rows(FREE, on_time), gate_rows(W4, 5), (11,), FREE,
+                                     W4, in_service=True)
+        assert result["passed"] is passed
+
+
 def test_a_limit_too_long_to_act_does_not_pass(tmp_path: Path) -> None:
     policy = make_policy(study.REVISED, study.HORIZON)
 
