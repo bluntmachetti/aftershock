@@ -73,8 +73,11 @@ def main(argv: list[str] | None = None) -> int:
                 args.out, [(Path(path), digest) for path, digest in args.seeds],
                 code=args.code_sha256, rule=args.rule_sha256, allowance=args.allowance,
                 rehearsal=args.rehearsal, workers=args.workers, progress=_say)
-        except (stage2.Refused, OSError) as exc:
-            print(f"refused: {exc}", file=sys.stderr)
+        except stage2.Unfinished as exc:
+            print(f"started but not finished; do not run again: {exc}", file=sys.stderr)
+            return 3
+        except (ValueError, OSError) as exc:
+            print(f"refused, nothing was run: {exc}", file=sys.stderr)
             return 2
         print("\n".join(stage2.report_lines(result)))
         return 1 if result["overall"] == "invalid" else 0

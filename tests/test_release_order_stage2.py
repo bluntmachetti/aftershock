@@ -25,7 +25,9 @@ def row(condition: str = GATED[0], seed: int = 100, gain: int = 10, **changes: A
             "original_on_time": 50, "on_time": 50 + gain, "unsafe": False,
             "original_unsafe": False, "eligible_unfinished": 0,
             "original_eligible_unfinished": 0, "missed_limits": [], "slots_fell_at": [],
-            "candidates_expired": 3, "files_identical": False, "to_late": [], **changes}
+            "candidates_expired": 3, "files_identical": False, "to_late": [],
+            "measures": {"lateness": {"total": 7, "worst": 5}},
+            "original_measures": {"lateness": {"total": 4, "worst": 3}}, **changes}
 
 
 def rows(gains: list[int], condition: str = GATED[0]) -> list[dict[str, Any]]:
@@ -123,6 +125,33 @@ def test_controls() -> None:
     assert stage2.judge_controls([], False)["verdict"] == "invalid"
 
 
+def test_the_reported_condition_is_shown_and_decides_nothing() -> None:
+    (name,) = stage2.REPORTED
+    assert name == "no-takeover"
+    bad = [row(name, 100, -2, unsafe=True, missed_limits=[{"order_id": "o"}],
+               eligible_unfinished=3, original_eligible_unfinished=1,
+               to_late=[{"order_id": "o-1"}]), row(name, 101, 4)]
+    shown = stage2.report_only(bad, name)
+    assert "verdict" not in shown and shown["label"] == "reported, not gated"
+    assert (shown["mean_gain_points"], shown["seeds_better"], shown["seeds_worse"]) == (
+        1.0, 1, [100])
+    assert shown["moved_to_late"] == [{"seed": 100, "order_id": "o-1"}]
+    assert shown["eligible_unfinished"] == {"original": 1, "rule": 3}
+    assert shown["lateness_total"] == {"original": 8, "rule": 14}
+    assert shown["lateness_worst"] == {"original": 3, "rule": 5}
+    assert stage2.safety(bad)[name] == {"unsafe": [100], "missed_limit": [100]}
+    good = rows([10] * 40)
+    assert stage2.judge(good + bad, GATED[0], False) == stage2.judge(good, GATED[0], False)
+    control = [row(stage2.CONTROLS[0], gain=0)]
+    assert stage2.judge_controls(control + bad, False) == stage2.judge_controls(control, False)
+    assert stage2.report_only([], name)["mean_gain_points"] is None
+    # An unsafe reported run is no reason for INVALID; one that cannot be trusted is.
+    cells = [(name, 100), (name, 101)]
+    assert stage2.invalid_reasons(cells, bad) == []
+    assert stage2.invalid_reasons(cells, bad[:1])
+    assert stage2.invalid_reasons(cells, [bad[0], {**bad[1], "distrust": ["x"]}])
+
+
 @pytest.mark.parametrize(("first", "second", "controls", "expected"), [
     ("pass", "pass", "pass", "pass"), ("pass", "inconclusive", "pass", "not passed"),
     ("not worthwhile", "pass", "pass", "not passed"), ("pass", "fail", "pass", "fail"),
@@ -218,12 +247,62 @@ def test_rehearsal_from_the_command_line(tmp_path: Path, capsys: pytest.CaptureF
     result = json.loads((tmp_path / "out" / "REHEARSAL-results.json").read_text())
     assert result["rehearsal"] is True and "not a result" in result["note"]
     assert not (tmp_path / "out" / "results.json").exists()
-    assert not result["invalid_reasons"] and result["runs_planned"] == 20
+    assert not result["invalid_reasons"] and result["runs_planned"] == 24
+    assert result["overall"] != "invalid"
+    assert result["reported"]["no-takeover"]["seeds"] == 2
     assert result["controls"]["cells_identical"] == result["controls"]["cells"] == 6
     cells = json.loads((tmp_path / "out" / "REHEARSAL-cells.json").read_text())
     on_time = {(c["condition"], c["seed"]): c["on_time"] for c in cells}
     assert [on_time[c, s] for c in GATED for s in (11, 23)] == [49, 55, 45, 51]
     assert main([*arguments, "--rehearsal"]) == 2  # the directory is used once
+
+
+def finish_all(cells: Any, runs_dir: Path, workers: int, progress: Any = None) -> Any:
+    return [row(c, s, releases={}, **({"unsafe": True, "distrust": ["x"]} if s == 23 else {}))
+            for c, s in cells]
+
+
+def test_a_failure_after_the_start_is_not_called_a_refusal(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    path, digest = seed_file(tmp_path / "s.json", [11, 23])
+    now = stage2.identity()
+
+    def run(out: str) -> int:
+        return main(["stage2", "--rehearsal", "--seeds", str(path), digest, "--code-sha256",
+                     now["code_sha256"], "--rule-sha256", now["rule_sha256"], "--allowance",
+                     "4", "--out", str(tmp_path / out)])
+
+    write = stage2._write
+
+    def full_disk(at: str) -> Any:
+        def fail(path: Path, value: Any) -> None:
+            if path.name.endswith(at):
+                raise OSError(28, "No space left on device")
+            write(path, value)
+        return fail
+
+    monkeypatch.setattr(stage2, "run_all", finish_all)
+    monkeypatch.setattr(stage2, "_write", full_disk("results.json"))
+    assert run("last") == 3
+    said = capsys.readouterr().err
+    assert "started but not finished; do not run again" in said and "refused" not in said
+    assert (tmp_path / "last" / "REHEARSAL-orders.json").exists()
+    monkeypatch.setattr(stage2, "_write", full_disk("started.json"))
+    assert run("first") == 2
+    assert "refused, nothing was run" in capsys.readouterr().err
+    monkeypatch.setattr(stage2, "_write", write)
+
+    def interrupted(*_: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(stage2, "run_all", interrupted)
+    assert run("interrupted") == 3
+    monkeypatch.setattr(stage2, "run_all", finish_all)
+    capsys.readouterr()
+    assert run("invalid") == 1  # the safety counts show although the result is INVALID
+    said = capsys.readouterr().out
+    for condition in (*GATED, *stage2.CONTROLS, *stage2.REPORTED):
+        assert f"{condition}: 1 seeds unsafe, 0 with a missed limit" in said
 
 
 def crash_on_23(condition: str, seed: int, runs_dir: Path) -> dict[str, Any]:
@@ -275,6 +354,20 @@ def test_untrusted_measurements_are_named(tmp_path: Path) -> None:
             target = target[key]
         target[path[-1]] = value
         assert any(word in d for d in stage2.summarise(original, changed)["distrust"]), word
+
+
+def test_an_order_due_in_the_last_tick_and_never_released_did_not_expire(
+        tmp_path: Path) -> None:
+    original = study.execute(study.job("plain", GATED[0], 11, None), tmp_path)
+    ruled = study.execute(study.job("x", GATED[0], 11, study.REVISED, 4), tmp_path)
+    before = stage2.summarise(original, ruled)["candidates_expired"]
+    queue, orders = ruled["queue"], ruled["read"]["orders"]
+    on_time = next(i for i in sorted(queue["first_seen"])
+                   if queue["shadow"][i] <= orders[i]["deadline"])
+    del queue["shadow"][on_time]
+    for deadline, expired in ((study.HORIZON - 1, 0), (study.HORIZON - 2, 1)):
+        orders[on_time]["deadline"] = deadline
+        assert stage2.summarise(original, ruled)["candidates_expired"] == before + expired
 
 
 def test_the_harmful_rule_must_lose_orders_at_the_chosen_allowance(
